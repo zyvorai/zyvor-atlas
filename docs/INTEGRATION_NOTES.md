@@ -5,8 +5,10 @@
 This branch combines work that was developed on separate branches. **It has been tested on the lab
 host, with the results in [Test results](#test-results) and the exceptions in
 [Open findings](#open-findings) and [Not run](#not-run).** It has not been released, deployed,
-benchmarked, tried on a cluster of separate hosts or upgraded from an older release. One test was
-loosened by a merged branch and one behaviour it covers is still unfixed.
+benchmarked, tried on a cluster of separate hosts or upgraded from an older release. A snapshot
+could hold half of a concurrent truncate; row 30 fixes that and makes the test a merged branch had
+loosened strict again. A failure part-way through a truncate can still leave half of it (open
+finding 1).
 
 ## What is in it
 
@@ -50,6 +52,7 @@ their finished commits were merged afterwards:
 | 27 | `feat/fold-batching` | `668227f7` | none |
 | 28 | `feat/fuse-keep-cache` | `0151c25c` | none |
 | 29 | `feat/small-write-concurrency` | `b0bf856b` | one comment in `engine.rs` |
+| 30 | `fix/snapshot-model-test` (snapshot and truncate fix) | `afefc3d2` | `raft.rs` |
 
 `feat/preallocation` (`98aa5d62`) has the same tree as the snapshot in row 4; nothing was merged.
 The bucket-settings console work finished on `feat/ui-apple` (`c29f0875`); its content is here
@@ -58,8 +61,8 @@ branch's additions were kept (the three route entries in `authz.rs`; the new con
 `fault_tests.rs`).
 
 `origin/main` (`637cd863`) is contained. `origin/fix/native-sync-error` (`2f1e1801`) was already
-contained through `feat/native-delta-writes`, which has since gained one merge commit
-(`fddba3ce`, row 21's content) that is not merged here.
+contained through `feat/native-delta-writes`; its later merge commit `fddba3ce` (row 21's content)
+came in with row 30.
 
 ### Pull requests
 
@@ -121,6 +124,9 @@ Both sides were kept in every case. Rows refer to the table above.
 - **Row 9, agent-bench**
    - `atlas-entry.sh`: preallocation's `ATLAS_DATA_EXTRA` and the agent bench's
      `ATLAS_DATA_NODE_EXTRA` / `ATLAS_NODE_EXTRA` all kept; `settings.txt` prints both forms.
+- **Row 30, snapshot and truncate fix**
+   - `raft.rs`, `RaftConfig::new`: `capabilities: CAPABILITIES` kept; it already holds the two bits
+     the incoming side named (`CAP_DELTA`, `CAP_RENAME_IF`).
 
 ## Changes made beyond conflict markers (judgement calls)
 
@@ -152,22 +158,31 @@ made even if since removed. The role table in `NATIVE_NODE.md` covers all three 
   `type_complexity` in `api_tokens.rs`); the finished branches carry the same repairs.
 - `01b1cf6b`: the role of the changes listing (above) and its test.
 
-No test was removed, skipped, ignored or loosened by the integration itself. See the first open
-finding for the one loosened by a merged branch.
+No test was removed, skipped, ignored or loosened by the integration itself. The one a merged
+branch (row 29) had loosened is strict again since row 30.
 
 ## Open findings
 
-1. **A snapshot can hold half of a truncate (unfixed; present on `main`).** Truncating into the
-   middle of an extent is two commands: the extent without its tail, then the new size. A filesystem
-   snapshot taken with delta writes off does not wait for the write lock, so it can hold the old
-   size with a zeroed tail, a state the file never had. Reproduced with a throwaway probe test (one
-   writer rewriting 8 KiB and truncating to 100 bytes, up to 600 snapshots, local metadata
-   backend): bad snapshots **143 of 600 on `main` `637cd863`**, 1 of 600 on `cfa2fa05`, 2 of 600 on
-   the combined tree. `concurrent_writers_stay_linearizable_under_snapshots` failed in every run
-   of it on this branch until `b0bf856b` (merged in row 29) **loosened the test** to accept that
-   state when delta writes are off. The test passing therefore does not mean the behaviour is gone.
-   Fixing it (the snapshot taking the write lock, or truncate becoming one command) is a design
-   decision and was not made.
+1. **A failure part-way through a truncate can leave half of it (open; the concurrent case is
+   fixed).** Truncating into the middle of an extent is two commands: the extent without its tail,
+   then the new size.
+   - **Fixed in row 30: a snapshot taken during a truncate.** A filesystem snapshot taken with delta
+     writes off did not wait for the write lock, so it could hold the old size with a zeroed tail, a
+     state the file never had. A truncate now holds a lock across both commands that filesystem
+     snapshots share, and `concurrent_writers_stay_linearizable_under_snapshots` requires whole
+     truncates again (`b0bf856b`, row 29, had loosened it). Before the fix a throwaway probe test
+     (one writer rewriting 8 KiB and truncating to 100 bytes, up to 600 snapshots, local metadata
+     backend) found bad snapshots in 143 of 600 on `main` `637cd863`, 1 of 600 on `cfa2fa05` and 2
+     of 600 on the combined tree before row 30. `main` `637cd863` still has this; its port of the
+     fix (`a4762c0d`, branch `fix/native-snapshot-truncate-main`) is not merged.
+   - **Open: the second command is never made.** If the leader stops or loses its term between the
+     two, the first command times out but applies later, or a process on a local log crashes, the
+     file keeps its old size with zeros from the new end to the end of that extent. Reads and later
+     snapshots see that until the truncate is repeated, and a snapshot taken meanwhile keeps it.
+     Reproduced on a three-node metadata group by stopping the leader between the commands; the
+     other two causes are from reading the code. No lock can close this: it needs one command that
+     does both, behind a capability bit. Not built.
+   - A read of the live file made during a truncate can also see that state. Not changed.
 2. **`aligned_writes::partial_writes_stay_serialized` fails with the `concurrent-commits-test`
    feature** (alone, with all four test features, and with `io-uring` added). It asserts one
    device write at a time for partial writes, and saw four: with concurrent commits, a write that
@@ -241,7 +256,8 @@ Earlier runs on this branch, before the finished branches were merged, failed fi
 `only_an_undecided_batch_keeps_its_space`, `replay_reload_and_snapshot_transfer_reach_the_same_state`
 and `batches_wait_until_every_metadata_node_decodes_them` (fixed by row 27),
 `keep_cache_follows_a_leader_failover_and_a_restore` (fixed by row 28) and
-`concurrent_writers_stay_linearizable_under_snapshots` (open finding 1).
+`concurrent_writers_stay_linearizable_under_snapshots` (the part of open finding 1 that row 30
+fixed).
 
 ### Repeats for flakiness (`4dcb241a`; the only later code change is one test file)
 
@@ -272,6 +288,36 @@ and `batches_wait_until_every_metadata_node_decodes_them` (fixed by row 27),
 | `deploy/native/writeback-error-lab.sh` (device-mapper over a loop device on its own file) | `WRITEBACK_LAB_EXIT=0`: 9 tests and the remount check passed; teardown left no device |
 | `deploy/native/keep-cache-lab.py` | full run `EXIT=0`, 39 checks; concurrent section alone 10 of 10 runs passed (the one EIO seen on its branch did not recur) |
 | `deploy/native/s3-conditional-check.sh`, two S3 gateways, aws-cli 2.42.5 | `passed=43 failed=0` |
+
+### After row 30 (`a5a54c0b`)
+
+The tables above were run before row 30. These ran afterwards on the same host (toolchain and
+build settings as above except `CARGO_BUILD_JOBS=6`, the host's engine builder image), on the code
+of `a5a54c0b`; the commit after it changes only this file.
+
+| Check | Result |
+|---|---|
+| `cargo clippy --all-targets -- -D warnings`: `CLIPPY_workspace`, `_fuse`, `_fuse-delta`, `_io-uring`, `_io-uring-delta`, `_delta`, `_delta-others`, `_concurrent`, `_allfour` | all `EXIT=0` |
+| License headers (1198 files) | `HEADERS_EXIT=0` |
+| `cargo fmt -p atlas-native -p atlas-native-fuse --check` | `EXIT=1`; none of the listed places is a line row 30 changed |
+| `concurrent_writers_stay_linearizable_under_snapshots`, 25 runs with `concurrent-commits-test` and `parallel-log-sync-test`, 25 without | 25 of 25 and 25 of 25 passed |
+| The throwaway truncate probe of open finding 1, three runs of 600 snapshots | `half_truncated=0` in each |
+
+| Set | Exit | Passed | Failed | Ignored |
+|---|---:|---:|---:|---:|
+| `TEST_workspace` (delta writes off) | 0 | 1296 | 0 | 33 |
+| `TEST_delta` | 0 | 591 | 0 | 25 |
+| `TEST_delta-others` | 0 | 40 | 0 | 0 |
+| `TEST_fuse` | 0 | 87 | 0 | 4 |
+| `TEST_fuse-delta` | 0 | 87 | 0 | 4 |
+| `TEST_io-uring` | 0 | 509 | 0 | 21 |
+| `TEST_io-uring-delta` | 0 | 509 | 0 | 21 |
+| `TEST_concurrent` | 101 | 590 | 1 | 25 |
+| `TEST_allfour` | 101 | 630 | 1 | 25 |
+
+The failure in the last two is open finding 2. Not rerun after row 30: the other feature builds, the
+`parallelsync`, `prealloc`, `allfour-uring` and `mcp` sets, the flakiness repeats, the other CI
+steps and the real-kernel scripts.
 
 ## Not run
 
