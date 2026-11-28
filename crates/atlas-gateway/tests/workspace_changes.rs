@@ -296,6 +296,7 @@ impl Node {
             dedup: false,
             cross_group_dedup: false,
             concurrent_commits: None,
+            atomic_truncate: None,
             parallel_log_sync: None,
             delta_writes: Default::default(),
             rebuild_delay_secs: 60,

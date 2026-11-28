@@ -167,6 +167,12 @@ pub struct MetadataRole {
     /// commits"); off by default. It takes effect on the node that leads a group.
     #[serde(default)]
     pub concurrent_commits: Option<bool>,
+    /// A truncate into an extent is one metadata command once every metadata node decodes it,
+    /// so no failure leaves half of it (`docs/NATIVE_FS.md`, "Atomic truncate"); off by
+    /// default, because a build without the command cannot read a log that holds one. It takes
+    /// effect on the node that leads a group.
+    #[serde(default)]
+    pub atomic_truncate: Option<bool>,
     #[serde(default = "default_extent_bytes")]
     pub extent_bytes: usize,
     #[serde(default = "default_tick_ms")]
@@ -786,6 +792,9 @@ impl NativeNode {
                     ecfg.cross_group_dedup = m.cross_group_dedup;
                     if let Some(on) = m.concurrent_commits {
                         ecfg.concurrent_commits = on;
+                    }
+                    if let Some(on) = m.atomic_truncate {
+                        ecfg.atomic_truncate = on;
                     }
                     ecfg.delta_writes = m.delta_writes.clone();
                     ecfg.grant_key = grant_key.clone();
@@ -2176,6 +2185,38 @@ mod tests {
         assert_eq!(
             engine.concurrent_commits,
             cfg!(feature = "concurrent-commits-test")
+        );
+        assert_eq!(cfg(Some(true)), Some(true));
+        assert_eq!(cfg(Some(false)), Some(false));
+    }
+
+    #[test]
+    fn the_atomic_truncate_is_configured_per_node_and_off_unless_asked_for() {
+        let cfg = |value: Option<bool>| {
+            let mut metadata = serde_json::json!({
+                "listen": "127.0.0.1:0",
+                "peers": {},
+                "data_nodes": [{ "id": "d1", "addr": "d1:7000" }],
+                "replicas": 1,
+            });
+            if let Some(v) = value {
+                metadata["atomic_truncate"] = v.into();
+            }
+            let node: super::NodeConfig = serde_json::from_value(serde_json::json!({
+                "node_id": "m1",
+                "data_dir": "/tmp/x",
+                "http_listen": "127.0.0.1:0",
+                "metadata": metadata,
+            }))
+            .unwrap();
+            node.metadata.unwrap().atomic_truncate
+        };
+        // Unset takes the engine default, which is off.
+        assert_eq!(cfg(None), None);
+        let engine = crate::engine::EngineConfig::new("/tmp/x");
+        assert_eq!(
+            engine.atomic_truncate,
+            cfg!(feature = "atomic-truncate-test")
         );
         assert_eq!(cfg(Some(true)), Some(true));
         assert_eq!(cfg(Some(false)), Some(false));

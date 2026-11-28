@@ -68,7 +68,7 @@ pub use direct::{
 pub use export::{check_export_name, ExportExtent, ExportInfo, ExportManifest, ExportStats};
 pub use files::{
     Attr, DirEntry, FileLayout, FsInfo, FsSnapshotInfo, FsStat, LayoutEc, LayoutExtent,
-    LayoutReplica, NewNode,
+    LayoutReplica, NewNode, TruncatePoint,
 };
 pub use fold_batch::MAX_FOLD_BATCH;
 pub(crate) use folder::nap;
@@ -281,6 +281,11 @@ pub struct EngineConfig {
     /// hold the write lock only to propose, not while they wait for the commit
     /// (`docs/NATIVE_METADATA.md`, "Concurrent commits"). Off by default.
     pub concurrent_commits: bool,
+    /// Make a truncate into an extent one metadata command instead of two, so that no failure
+    /// leaves half of it, once every metadata node decodes the command. Off by default: a
+    /// build without it cannot read a log that holds one (`docs/NATIVE_FS.md`, "Atomic
+    /// truncate").
+    pub atomic_truncate: bool,
 }
 
 /// See [`NativeEngine::data_reduction`].
@@ -324,6 +329,7 @@ impl EngineConfig {
             delta_writes: DeltaConfig::default(),
             // The test feature runs the existing tests with it on.
             concurrent_commits: cfg!(feature = "concurrent-commits-test"),
+            atomic_truncate: cfg!(feature = "atomic-truncate-test"),
         }
     }
 }

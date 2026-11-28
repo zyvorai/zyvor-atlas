@@ -69,8 +69,12 @@ pub const CAP_DELTA: u64 = 1;
 pub const CAP_FOLD_BATCH: u64 = 2;
 /// Capability bit: this build decodes the conditional rename ([`crate::FsOp::RenameIf`]).
 pub const CAP_RENAME_IF: u64 = 1 << 4;
+/// Capability bit: this build decodes the one-command truncate
+/// ([`crate::FsOp::TruncateExtent`]). A leader proposes it only with
+/// `metadata.atomic_truncate` on and once every replica it feeds has advertised it.
+pub const CAP_ATOMIC_TRUNCATE: u64 = 1 << 5;
 /// Every capability of this build.
-pub const CAPABILITIES: u64 = CAP_DELTA | CAP_FOLD_BATCH | CAP_RENAME_IF;
+pub const CAPABILITIES: u64 = CAP_DELTA | CAP_FOLD_BATCH | CAP_RENAME_IF | CAP_ATOMIC_TRUNCATE;
 
 #[derive(Debug, thiserror::Error)]
 pub enum RaftError {

@@ -13,24 +13,36 @@ use crate::{
     metadata::{Catalog, MetaCommand, MetaError, SnapshotId},
     namespace::{
         ConditionalRename, FsId, FsMeta, FsOp, FsQuota, Inode, InodeKind, NodeType, ReplicaState,
-        SetAttr, XattrMode,
+        SetAttr, TruncateExtent, XattrMode,
     },
-    raft::CAP_RENAME_IF,
+    raft::{CAP_ATOMIC_TRUNCATE, CAP_RENAME_IF},
 };
 
 /// File extent grid for new filesystems: a 4 KiB write rewrites at most this much.
 pub const DEFAULT_FS_EXTENT_BYTES: u64 = 1 << 20;
 
-type TruncateHook = Arc<dyn Fn() + Send + Sync>;
+/// A step of a truncate into an extent, for tests that act between steps.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TruncatePoint {
+    /// Two commits: the shortened extent is installed, the new size is not proposed.
+    Between,
+    /// One command: the data is on the data nodes, nothing is proposed.
+    BeforePropose,
+    /// One command: proposed, perhaps not applied.
+    Proposed,
+}
+
+type TruncateHook = Arc<dyn Fn(TruncatePoint) + Send + Sync>;
 
 /// Orders truncates into an extent against filesystem snapshots.
 #[derive(Default)]
 pub(super) struct Truncates {
     /// Held by a truncate into an extent across its two commits (the extent without its tail,
     /// then the size) and shared by filesystem snapshots, which therefore hold both or neither.
-    /// Taken after `write_lock` where both are held, never before it.
+    /// Taken after `write_lock` where both are held, never before it. A truncate made with one
+    /// command needs no such order.
     commits: RwLock<()>,
-    /// Runs between those two commits, for tests.
     hook: Mutex<Option<TruncateHook>>,
 }
 
@@ -559,24 +571,71 @@ impl NativeEngine {
     }
 
     #[doc(hidden)]
-    pub fn set_truncate_hook(&self, hook: Option<Arc<dyn Fn() + Send + Sync>>) {
+    pub fn set_truncate_hook(&self, hook: Option<Arc<dyn Fn(TruncatePoint) + Send + Sync>>) {
         if let Ok(mut h) = self.truncates.hook.lock() {
             *h = hook;
         }
     }
 
-    fn between_truncate_commits(&self) {
+    fn truncate_point(&self, point: TruncatePoint) {
         let hook = self.truncates.hook.lock().ok().and_then(|h| h.clone());
         if let Some(hook) = hook {
-            hook();
+            hook(point);
         }
+    }
+
+    /// Whether every metadata node this leader replicates to decodes the one-command truncate,
+    /// as of its answers in this term: one that has not answered since the election counts as
+    /// not.
+    pub fn atomic_truncate_supported(&self) -> Result<bool, NativeError> {
+        Ok(match &self.meta {
+            Meta::Local { .. } => true,
+            Meta::Raft { server, .. } => server.peers_support(CAP_ATOMIC_TRUNCATE)?,
+        })
+    }
+
+    /// A truncate into an extent as one command: places `cut`, the extent at `cell` without
+    /// its tail, and commits it together with `attr`, in `term`.
+    fn truncate_in_one(
+        &self,
+        fs: &str,
+        ino: u64,
+        cell: u64,
+        cut: &[u8],
+        attr: SetAttr,
+        term: u64,
+    ) -> Result<(), NativeError> {
+        let alloc = self.lease(term)?;
+        let mut extent = self.place_extent(cut, term, &alloc)?;
+        extent.logical_offset = cell;
+        let op = FsOp::TruncateExtent(TruncateExtent {
+            fs: fs.into(),
+            ino,
+            logical_offset: cell,
+            extent,
+            attr,
+            now_ns: now_ns(),
+        });
+        self.truncate_point(TruncatePoint::BeforePropose);
+        let proposed = self
+            .commit_with(term, |_| Some(MetaCommand::Fs { op }))
+            .inspect_err(|e| alloc.settle(e))?;
+        self.truncate_point(TruncatePoint::Proposed);
+        self.await_commit(proposed)
+            .inspect_err(|e| alloc.settle(e))?;
+        self.telemetry.record_write(cut.len());
+        Ok(())
     }
 
     /// Changes attributes. Truncating into the middle of an extent first rewrites that extent
     /// (folding any deltas on it) without its tail, so growing the file again later reads zeros
-    /// there, not stale bytes. That and the new size are two commits: no snapshot taken by this
-    /// engine falls between them, but a failure after the first (a lost leadership, a crash)
-    /// leaves the old size over the shortened extent until the truncate is repeated.
+    /// there, not stale bytes.
+    ///
+    /// With [`super::EngineConfig::atomic_truncate`], once every metadata node decodes it, the
+    /// shortened extent and the new size are one command. Otherwise they are two commits: no
+    /// snapshot taken by this engine falls between them, but a failure after the first (a lost
+    /// leadership, a crash) leaves the old size over the shortened extent until the truncate is
+    /// repeated.
     pub fn fs_setattr(&self, fs: &str, ino: u64, attr: SetAttr) -> Result<Attr, NativeError> {
         writable(fs)?;
         // With concurrent commits only a change of size needs ordering against writes: nothing
@@ -605,6 +664,10 @@ impl NativeEngine {
                     if cell + view.base.len() as u64 > size {
                         let (_, mut buf) = self.read_view(view, Some(&target))?;
                         buf.truncate((size - cell) as usize);
+                        if self.cfg.atomic_truncate && self.atomic_truncate_supported()? {
+                            self.truncate_in_one(fs, ino, cell, &buf, attr, term)?;
+                            return self.fs_getattr(fs, ino);
+                        }
                         between = Some(
                             self.truncates
                                 .commits
@@ -612,7 +675,7 @@ impl NativeEngine {
                                 .map_err(|_| NativeError::Poisoned("truncate"))?,
                         );
                         self.install_extent(&target, cell, &buf, term)?;
-                        self.between_truncate_commits();
+                        self.truncate_point(TruncatePoint::Between);
                     }
                 }
             }

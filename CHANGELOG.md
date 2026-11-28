@@ -9,6 +9,14 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Added (native filesystems)
+
+- Opt-in `metadata.atomic_truncate` (off by default): a truncate into an extent is one replicated command, so no failure leaves the file half truncated. It is used only while every metadata node advertises it. Upgrade note: once it has been on, do not downgrade a metadata node or add an older one while a metadata log may hold the command; older builds cannot replay it (`docs/NATIVE_FS.md`, "Atomic truncate").
+
+### Fixed (native filesystems)
+
+- A filesystem snapshot taken during a truncate into an extent could hold the old size with a zeroed tail.
+
 ### Added (native S3)
 
 - Conditional writes on the native S3 gateway (`If-None-Match: *`, `If-Match` on put, copy and multipart completion) are atomic across gateway replicas, through a new replicated compare-and-swap rename that also enforces retention locks atomically against writes. Object tagging (`Put/Get/DeleteObjectTagging`, `x-amz-tagging`). Conditional deletes and other unsupported condition forms now return `NotImplemented` instead of being ignored. Upgrade note: once the cluster has applied one such rename (the first S3 write after every metadata node is upgraded), do not downgrade metadata nodes (`docs/NATIVE_S3.md`, "Conditional writes").

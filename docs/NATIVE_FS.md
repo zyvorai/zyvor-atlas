@@ -32,15 +32,46 @@ with `atlas-native-mount`; the Atlas gateway creates, snapshots and clones files
   **Clones** start a new filesystem from a snapshot. Writes on either side allocate new extents, so a
   filesystem, its snapshots and its clones never see each other's changes. Each survives deleting the
   others; extents are freed by GC once nothing references them.
-- **A truncate into an extent is two metadata commits**: the extent without its tail, then the new
-  size. The leader takes no filesystem snapshot between them, so a snapshot holds the file from
-  before the truncate or from after it (a read of the live file made meanwhile can still see zeros
-  past the new end under the old size). The pair is not atomic across a failure. If the second commit
-  is never made (the leader stops or loses its term, the first commit times out but applies later, or
-  a process on a local log crashes), the file keeps its old size with zeros from the new end to the end
-  of that extent, and reads and later snapshots see exactly that until the truncate is repeated. The
-  call has not succeeded then; `atlas-native-mount` retries it on the next leader for as long as it
-  retries any request (30 s by default), but a snapshot taken before the retry stays as it was.
+- **A truncate into an extent is two metadata commits** unless [atomic
+  truncate](#atomic-truncate-opt-in) is in use: the extent without its tail, then the new size. The
+  leader takes no filesystem snapshot between them, so a snapshot holds the file from before the
+  truncate or from after it (a read of the live file made meanwhile can still see zeros past the new
+  end under the old size). The pair is not atomic across a failure. If the second commit is never
+  made (the leader stops or loses its term, the first commit times out but applies later, or a process
+  on a local log crashes), the file keeps its old size with zeros from the new end to the end of that
+  extent, and reads and later snapshots see exactly that until the truncate is repeated. The call has
+  not succeeded then; `atlas-native-mount` retries it on the next leader for as long as it retries
+  any request (30 s by default), but a snapshot taken before the retry stays as it was.
+
+## Atomic truncate (opt-in)
+
+With `metadata.atomic_truncate` on, a truncate into an extent is one metadata command
+(`truncate_extent`) holding the shortened extent and the attribute change, so after any failure the
+file is wholly as before or wholly as after, in reads and in snapshots. A call that failed may or may
+not have applied; repeating it is harmless. Off by default. Not measured.
+
+- **When it is used.** The group's leader has the switch on, and every metadata node it replicates to
+  has advertised the command in the leader's current term. Otherwise the truncate takes the two
+  commits above, with their failure window. A node that has not answered since the election counts as
+  lacking it, so **after a leader change with a metadata node down, truncates take two commits until
+  that node answers**: the protection covers the failure that happens while the whole group is
+  healthy, not a further one while it is degraded. Nothing reports which way a truncate went; the
+  catalog only records that at least one `truncate_extent` has been applied.
+- A truncate that cuts no extent (to an extent boundary, into a hole, or growing the file) is a single
+  command either way.
+
+### Upgrading and downgrading
+
+- Upgrade every metadata node to a build that has the command, then set `metadata.atomic_truncate` on
+  every metadata node (the leader's setting applies) and restart them one at a time.
+- With the switch off everywhere, no new command reaches the log. The only difference an older node
+  sees is one more capability bit (32) in Raft replies.
+- **Once the switch has been on, do not downgrade a metadata node, or add one running an older build,
+  while a metadata log may hold a `truncate_extent`**: an older build cannot decode it and so cannot
+  replay that log. To go back, turn the switch off on every node and restart them, then let every
+  node's Raft log compact past the last such command before changing builds. The command adds nothing
+  to the catalog but a bit in its feature set. Atlas does not enforce any of this, and no downgrade
+  has been run.
 
 ## Node API
 

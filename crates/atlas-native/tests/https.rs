@@ -145,6 +145,7 @@ fn start_node(root: &Path, server: &(String, String), client_ca: &str) -> Native
             dedup: false,
             cross_group_dedup: false,
             concurrent_commits: None,
+            atomic_truncate: None,
             delta_writes: Default::default(),
             rebuild_delay_secs: 60,
             rebuild_bytes_per_sec: 0,

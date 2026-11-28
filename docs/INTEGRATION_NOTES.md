@@ -175,14 +175,17 @@ branch (row 29) had loosened is strict again since row 30.
      backend) found bad snapshots in 143 of 600 on `main` `637cd863`, 1 of 600 on `cfa2fa05` and 2
      of 600 on the combined tree before row 30. `main` `637cd863` still has this; its port of the
      fix (`a4762c0d`, branch `fix/native-snapshot-truncate-main`) is not merged.
-   - **Open: the second command is never made.** If the leader stops or loses its term between the
-     two, the first command times out but applies later, or a process on a local log crashes, the
-     file keeps its old size with zeros from the new end to the end of that extent. Reads and later
-     snapshots see that until the truncate is repeated, and a snapshot taken meanwhile keeps it.
-     Reproduced on a three-node metadata group by stopping the leader between the commands; the
-     other two causes are from reading the code. No lock can close this: it needs one command that
-     does both, behind a capability bit. Not built.
-   - A read of the live file made during a truncate can also see that state. Not changed.
+   - **Open by default: the second command is never made.** If the leader stops or loses its term
+     between the two, the first command times out but applies later, or a process on a local log
+     crashes, the file keeps its old size with zeros from the new end to the end of that extent.
+     Reads and later snapshots see that until the truncate is repeated, and a snapshot taken
+     meanwhile keeps it. Reproduced on a three-node metadata group by stopping the leader between
+     the commands; the other two causes are from reading the code. No lock can close this.
+   - `metadata.atomic_truncate` (added after this integration, off by default) closes it with one
+     command behind capability bit 32, **only while every metadata node advertises it**: after a
+     leader change with a node down, truncates take the two commands again until it answers. Rules
+     for enabling and downgrading: [`NATIVE_FS.md`](NATIVE_FS.md#atomic-truncate-opt-in).
+   - With the two commands, a read of the live file made during a truncate can also see that state.
 2. **`aligned_writes::partial_writes_stay_serialized` fails with the `concurrent-commits-test`
    feature** (alone, with all four test features, and with `io-uring` added). It asserts one
    device write at a time for partial writes, and saw four: with concurrent commits, a write that
@@ -318,6 +321,42 @@ of `a5a54c0b`; the commit after it changes only this file.
 The failure in the last two is open finding 2. Not rerun after row 30: the other feature builds, the
 `parallelsync`, `prealloc`, `allfour-uring` and `mcp` sets, the flakiness repeats, the other CI
 steps and the real-kernel scripts.
+
+### Atomic truncate (on top of row 30)
+
+Run on the same host and builder image as above, on the tree of the commit that adds
+`metadata.atomic_truncate`; only this subsection was written afterwards. "Atomic" sets turn the
+switch on by default with the `atomic-truncate-test` feature.
+
+| Check | Result |
+|---|---|
+| `cargo clippy --all-targets -- -D warnings`: the nine sets of the row 30 table and `_atomic`, `_atomic-delta`, `_atomic-fuse`, `_atomic-io-uring`, `_atomic-allfive` | all `EXIT=0` |
+| License headers (1200 files) | `HEADERS_EXIT=0` |
+| `cargo fmt -p atlas-native -p atlas-native-fuse --check` | `EXIT=1`; none of the listed places is a line this change touched |
+| `concurrent_writers_stay_linearizable_under_snapshots`, 25 runs in each of four sets: concurrency test features on or off, atomic truncate on or off | 25 of 25 in each |
+| `tests/atomic_truncate.rs` (10 tests), 25 runs with the switch default off and 25 with it on | 25 of 25 in each |
+| `a_snapshot_never*` truncate tests in `tests/fs.rs` (8 tests), 25 runs | 25 of 25 |
+| New unit tests (`namespace::truncate` and the node config test, 5) | `EXIT=0` |
+| The new tests against three deliberately broken builds: leader stopped between the two commits, no capability check, switch ignored | each made one or more tests fail, as it should |
+
+| Set | Exit | Passed | Failed | Ignored |
+|---|---:|---:|---:|---:|
+| `TEST_workspace` (switch off, the default) | 0 | 1315 | 0 | 33 |
+| `TEST_delta` | 0 | 610 | 0 | 25 |
+| `TEST_delta-others` | 0 | 40 | 0 | 0 |
+| `TEST_fuse`, `TEST_fuse-delta` | 0 | 87 each | 0 | 4 each |
+| `TEST_io-uring`, `TEST_io-uring-delta` | 0 | 528 each | 0 | 21 each |
+| `TEST_concurrent` | 101 | 609 | 1 | 25 |
+| `TEST_allfour` | 101 | 649 | 1 | 25 |
+| `TEST_atomic`, `TEST_atomic-delta` | 0 | 650 each | 0 | 25 each |
+| `TEST_atomic-fuse`, `TEST_atomic-fuse-delta` | 0 | 87 each | 0 | 4 each |
+| `TEST_atomic-io-uring`, `TEST_atomic-io-uring-delta` | 0 | 528 each | 0 | 21 each |
+| `TEST_atomic-allfive` | 101 | 649 | 1 | 25 |
+
+The failure in the three sets with exit 101 is open finding 2. Not run for this change: the other
+feature builds (`mcp`, `rdma`, `ublk`, tiering `s3` and the rest), the `parallelsync`, `prealloc`
+and `allfour-uring` sets, Postgres, the other CI steps, the real-kernel scripts, any deployment,
+upgrade or downgrade, and any measurement.
 
 ## Not run
 

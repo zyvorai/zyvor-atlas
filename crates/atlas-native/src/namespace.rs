@@ -20,8 +20,10 @@ use crate::{
 
 mod conditional;
 mod replica;
+mod truncate;
 
 pub use conditional::{ConditionalRename, RenameExpect};
+pub use truncate::TruncateExtent;
 
 pub type FsId = String;
 
@@ -437,6 +439,10 @@ pub enum FsOp {
     AppendDeltas {
         items: Vec<DeltaItem>,
     },
+    /// A truncate into an extent as one command ([`TruncateExtent`]). Proposed only with
+    /// `metadata.atomic_truncate` on, once every replica decodes it
+    /// ([`crate::raft::CAP_ATOMIC_TRUNCATE`]).
+    TruncateExtent(TruncateExtent),
 }
 
 fn is_false(b: &bool) -> bool {
@@ -461,6 +467,7 @@ impl FsOp {
             | FsOp::InstallFileExtents {
                 fs, replica: false, ..
             } => vec![fs],
+            FsOp::TruncateExtent(t) => vec![&t.fs],
             FsOp::RenameIf(r) => vec![&r.fs],
             FsOp::AppendDeltas { items } => items
                 .iter()
@@ -1526,6 +1533,7 @@ impl Catalog {
                 self.replica_demote(fs, snapshot, base, gc)?
             }
             FsOp::AppendDeltas { items } => self.append_deltas(items, false)?,
+            FsOp::TruncateExtent(t) => self.truncate_extent(t, gc)?,
         }
         Ok(())
     }
