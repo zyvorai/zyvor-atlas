@@ -358,6 +358,44 @@ feature builds (`mcp`, `rdma`, `ublk`, tiering `s3` and the rest), the `parallel
 and `allfour-uring` sets, Postgres, the other CI steps, the real-kernel scripts, any deployment,
 upgrade or downgrade, and any measurement.
 
+### Spread placement and degraded writes (on top of atomic truncate)
+
+`d2f9bc9f` adds `metadata.spread_placement`, `250e6341` adds `metadata.min_replicas`; both are off
+by default ([`NATIVE_METADATA.md`](NATIVE_METADATA.md#spread-placement-opt-in)). Same host and
+builder image as above; only this subsection was written afterwards.
+
+| Check on `250e6341` | Result |
+|---|---|
+| `cargo clippy --all-targets -- -D warnings`: workspace, `fuse`, and the native crates with the five concurrency and truncate test features | all `EXIT=0` |
+| License headers | `EXIT=0` |
+| `cargo fmt -p atlas-native --check` | `EXIT=1`; no file these two commits added is listed |
+| Workspace tests | 1338 passed, 0 failed, 33 ignored |
+| Native crates, `delta-writes-test` | 673 passed, 0 failed, 25 ignored |
+| `atlas-native-fuse`, `fuse` | 87 passed, 0 failed, 4 ignored |
+| Native crates, the five test features | 672 passed, 1 failed (open finding 2), 25 ignored |
+| `tests/degraded.rs` (10 tests), 25 runs | 25 of 25 |
+| Those tests against three broken builds: every copy still required, no healing, capability never recorded | each made 5 or more of them fail, as it should |
+
+| Check on `d2f9bc9f` | Result |
+|---|---|
+| Clippy: workspace, `fuse`, delta and atomic truncate features | all `EXIT=0` |
+| Workspace tests | 1323 passed, **1 failed**, 33 ignored (below) |
+| Native crates, `delta-writes-test`; `fuse` | 659 and 87 passed, 0 failed |
+| `tests/spread.rs`, 25 runs | 25 of 25 |
+| `atlas-native` and `atlas-native-fuse` with the default flipped to on, without and with `delta-writes-test` | 611 and 528 passed, 8 and 7 failed (below) |
+
+- The one workspace failure was `the_node_logs_denials_and_never_a_token`: its node was not ready
+  within 30 s while other builds were running on the host. It passed 25 of 25 repeat runs of its
+  file on the same tree, and in the `250e6341` workspace run. The cause was not established.
+- With spread placement forced on, one failure is the test that asserts it is off by default. The
+  others, in `tests/erasure.rs`, `tests/health.rs` and `tests/rebuild.rs`, assert which node holds
+  data (or, in one, that nothing is rebuildable because particular nodes hold every copy). Read one
+  by one; a test that stopped at such an assertion did not check what follows it. They were not
+  changed and run as before with the default.
+- Not run for these two commits: `io_uring`, `mcp`, `rdma`, `ublk` and tiering `s3` feature
+  builds, Postgres, the UI, the real-kernel scripts, any deployment on separate hosts, upgrade or
+  downgrade, and any performance measurement.
+
 ## Not run
 
 - `cargo-deny` (reported to fail on `main` too), `npm audit`, the website audit, coverage, the
