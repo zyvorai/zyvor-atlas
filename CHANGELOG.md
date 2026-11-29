@@ -11,6 +11,7 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ### Changed
 
+- Supply-chain gate (`cargo deny`, failing on `main`): `kube` crates 5.1.0 to 5.2.0 in `Cargo.lock` (RUSTSEC-2026-0600 in `kube-client`); `deny.toml` allows this workspace's own licence, `LicenseRef-Zyvor-Production-2.0`, and ignores RUSTSEC-2026-0543 (`chrono` is unmaintained; moving to another library is not done).
 - Dependency pass 2: `cargo update` (ahash, const-random, crypto-common, hyper 1.13 and others) and `kube` requirement 5.0 to 5.1 (the only newer release `cargo upgrade --incompatible` found; no major bumps are available). License header fix: `crates/atlas-io/src/gpu.rs`, `crates/atlas-io/tests/gpu.rs`, `docs/GPU.md` and `CHANGELOG.md` carried the wrong SPDX identifier, so `scripts/check-license-headers.sh` failed on main.
 - Dependency upgrade pass (`cargo update` plus majors, verified with clippy `-D warnings` on the workspace with `atlas-gateway/mcp`, the gateway lib and auth/MCP/gRPC/IdP tests, and `cargo check` of `kafka-lag`):
   - Major bumps: `jsonwebtoken` 11 to 12 (`EncodingKey::from_secret` / `DecodingKey::from_secret` now return `Result` and refuse an empty HMAC secret: the token mint and decode paths turn that into an error instead of signing with an empty key), `rdkafka` 0.39 to 0.40 (`kafka-lag` feature).
