@@ -514,6 +514,34 @@ its old range (across reopen), reporting an extent with no good copy, and `Repla
 validation. `tests/data_node.rs` also repairs a lost replica on a Raft leader and checks every
 replica's engine reads through the new copy.
 
+### Spread placement (opt-in)
+
+A new extent's replicas (or shards) go to the nodes preferred by the placement order, within the
+host and rack rules. By default that order is `free_bytes`, most first, then node id. `free_bytes`
+is the configured value (1 TiB unless set) and nothing updates it, so nodes configured alike are
+always preferred in the same order: only as many of them as there are replicas receive data.
+
+With `metadata.spread_placement` on, each extent gets its own order by weighted rendezvous hashing:
+every eligible node can be picked, in proportion to its configured `free_bytes`. Set `free_bytes`
+to each node's capacity if capacities differ. The rules and failover are unchanged; rebuild, scrub
+repairs and direct writes use the same order, so rebuilt data also spreads over the survivors.
+
+It is a decision of the leader alone. No log record or catalog format changes, so it can be turned
+on or off at any time; set it on every metadata node so a leader change does not change it.
+
+Limits:
+
+- **Existing data does not move**, when it is turned on or when a node is added. Nodes even out only
+  as new data arrives and old data is freed. There is no rebalance or drain.
+- The weight is the configured capacity, not the space in use: a node that is already fuller than
+  the others is not avoided, and no full threshold exists.
+- With rack or host rules, or when a node's weight is large next to the others', shares are not
+  exactly proportional: a node holds at most one replica of an extent.
+- A node added to the configuration needs every metadata node restarted.
+
+Tested in process (`tests/spread.rs`, the `placement` unit tests). Not run on a cluster of
+separate hosts, and no performance was measured.
+
 ### Mutual TLS (`tls` module)
 
 Both transports take an optional `TlsIdentity` (`RaftServer::start_with`,

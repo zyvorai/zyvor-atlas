@@ -9,6 +9,10 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Added (atlas-native spread placement)
+
+- `metadata.spread_placement` (off by default): new extents are spread over all eligible data nodes in proportion to their configured `free_bytes` (weighted rendezvous hashing), instead of always going to the same nodes when those values are equal. Existing data does not move; there is no rebalance. In-process tests only (`docs/NATIVE_METADATA.md`).
+
 ### Added (native filesystems)
 
 - Opt-in `metadata.atomic_truncate` (off by default): a truncate into an extent is one replicated command, so no failure leaves the file half truncated. It is used only while every metadata node advertises it. Upgrade note: once it has been on, do not downgrade a metadata node or add an older one while a metadata log may hold the command; older builds cannot replay it (`docs/NATIVE_FS.md`, "Atomic truncate").

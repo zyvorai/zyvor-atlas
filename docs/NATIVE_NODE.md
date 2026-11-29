@@ -79,6 +79,7 @@ data-node addresses are `host:port` and resolved on every connect, so DNS names 
 | `metadata.erasure_min_bytes` | 64 KiB | Smaller extents (file tails, small files) are still replicated. |
 | `metadata.concurrent_commits` | off | Writes of new or completely replaced extents commit concurrently ([Concurrent commits](NATIVE_METADATA.md#concurrent-commits-opt-in)). Acts on a group's leader; set it on every metadata node. Not measured. |
 | `metadata.atomic_truncate` | off | A truncate into an extent is one metadata command once every metadata node decodes it ([Atomic truncate](NATIVE_FS.md#atomic-truncate-opt-in)). Acts on a group's leader; set it on every metadata node, after reading the [upgrade and downgrade rules](NATIVE_FS.md#upgrading-and-downgrading): **older builds cannot replay a log that holds the command**. Not measured. |
+| `metadata.spread_placement` | off | Spread new data over all data nodes in proportion to `free_bytes` ([Spread placement](NATIVE_METADATA.md#spread-placement-opt-in)). Acts on a group's leader; set it on every metadata node. Not measured. |
 | `metadata.dedup` | `false` | Store identical extents once; see [`NATIVE_DATA_REDUCTION.md`](NATIVE_DATA_REDUCTION.md). |
 | `metadata.compression` | `false` | LZ4-compress new extents that shrink by at least 12.5%; see [`NATIVE_DATA_REDUCTION.md`](NATIVE_DATA_REDUCTION.md). |
 | `metadata.extent_bytes` | 4 MiB | Writes are split into extents of this size. |

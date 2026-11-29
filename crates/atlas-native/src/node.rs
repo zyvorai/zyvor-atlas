@@ -173,6 +173,10 @@ pub struct MetadataRole {
     /// effect on the node that leads a group.
     #[serde(default)]
     pub atomic_truncate: Option<bool>,
+    /// Spread new data over all data nodes ([`EngineConfig::spread_placement`]). Unset takes
+    /// the engine default, which is off.
+    #[serde(default)]
+    pub spread_placement: Option<bool>,
     #[serde(default = "default_extent_bytes")]
     pub extent_bytes: usize,
     #[serde(default = "default_tick_ms")]
@@ -795,6 +799,9 @@ impl NativeNode {
                     }
                     if let Some(on) = m.atomic_truncate {
                         ecfg.atomic_truncate = on;
+                    }
+                    if let Some(on) = m.spread_placement {
+                        ecfg.spread_placement = on;
                     }
                     ecfg.delta_writes = m.delta_writes.clone();
                     ecfg.grant_key = grant_key.clone();
@@ -2186,6 +2193,33 @@ mod tests {
             engine.concurrent_commits,
             cfg!(feature = "concurrent-commits-test")
         );
+        assert_eq!(cfg(Some(true)), Some(true));
+        assert_eq!(cfg(Some(false)), Some(false));
+    }
+
+    #[test]
+    fn spread_placement_is_configured_per_node_and_off_unless_asked_for() {
+        let cfg = |value: Option<bool>| {
+            let mut metadata = serde_json::json!({
+                "listen": "127.0.0.1:0",
+                "peers": {},
+                "data_nodes": [{ "id": "d1", "addr": "d1:7000" }],
+                "replicas": 1,
+            });
+            if let Some(v) = value {
+                metadata["spread_placement"] = v.into();
+            }
+            let node: super::NodeConfig = serde_json::from_value(serde_json::json!({
+                "node_id": "m1",
+                "data_dir": "/tmp/x",
+                "http_listen": "127.0.0.1:0",
+                "metadata": metadata,
+            }))
+            .unwrap();
+            node.metadata.unwrap().spread_placement
+        };
+        assert_eq!(cfg(None), None);
+        assert!(!crate::engine::EngineConfig::new("/tmp/x").spread_placement);
         assert_eq!(cfg(Some(true)), Some(true));
         assert_eq!(cfg(Some(false)), Some(false));
     }

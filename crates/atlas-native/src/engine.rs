@@ -26,7 +26,7 @@ use crate::{
     metrics::PromText,
     namespace::{FsOp, InodeKind},
     object::ObjectStore,
-    placement::{select_replicas, Node, PlacementPolicy},
+    placement::{select_replicas, select_replicas_spread, Node, PlacementPolicy},
     raft::RaftError,
     raft_server::RaftServer,
     store::{
@@ -286,6 +286,11 @@ pub struct EngineConfig {
     /// build without it cannot read a log that holds one (`docs/NATIVE_FS.md`, "Atomic
     /// truncate").
     pub atomic_truncate: bool,
+    /// Spread new data over all eligible nodes in proportion to their configured `free_bytes`
+    /// ([`crate::placement::select_replicas_spread`]). Off by default: nodes with equal
+    /// `free_bytes` are then always preferred in id order. Data already stored does not move
+    /// when this changes or a node is added (`docs/NATIVE_METADATA.md`, "Spread placement").
+    pub spread_placement: bool,
 }
 
 /// See [`NativeEngine::data_reduction`].
@@ -330,6 +335,7 @@ impl EngineConfig {
             // The test feature runs the existing tests with it on.
             concurrent_commits: cfg!(feature = "concurrent-commits-test"),
             atomic_truncate: cfg!(feature = "atomic-truncate-test"),
+            spread_placement: false,
         }
     }
 }
@@ -2138,7 +2144,12 @@ impl NativeEngine {
             replicas: specs.len(),
             ..self.cfg.placement
         };
-        select_replicas(&specs, len, policy)
+        if self.cfg.spread_placement {
+            // A key of its own for every extent placed.
+            select_replicas_spread(&specs, len, policy, Uuid::new_v4().as_bytes())
+        } else {
+            select_replicas(&specs, len, policy)
+        }
     }
 
     /// Writes one replica of `data` to a device of `node_id`, reusing free space when there is
