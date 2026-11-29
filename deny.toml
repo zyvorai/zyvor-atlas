@@ -31,6 +31,10 @@ ignore = [
     # attacker positioned to observe response-time variance; both call sites here talk to a
     # server-configured IdP/DB endpoint, not an arbitrary untrusted peer.
     "RUSTSEC-2023-0071",
+    # chrono unmaintained (RUSTSEC-2026-0543): a maintenance notice, not a vulnerability. No
+    # release clears it; the advisory suggests moving to `jiff` or `time`. The workspace crates use
+    # chrono directly, so that migration is separate work. Remove this entry once it is done.
+    "RUSTSEC-2026-0543",
     # (RUSTSEC-2024-0384, `instant` unmaintained, is no longer ignored: the crate is still listed in
     # Cargo.lock but nothing in the checked graph depends on it, so cargo-deny reported the ignore as
     # unmatched. An ignore for a crate that is not built only hides a future regression; re-add it
@@ -53,6 +57,8 @@ allow = [
     # webpki-root-certs (Mozilla's CA bundle as data, via rustls-platform-verifier) — a permissive data
     # license, not a code license.
     "CDLA-Permissive-2.0",
+    # This workspace's own crates (see LICENSE and docs/LICENSING.md).
+    "LicenseRef-Zyvor-Production-2.0",
 ]
 confidence-threshold = 0.8
 
