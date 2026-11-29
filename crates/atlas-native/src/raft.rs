@@ -9,7 +9,16 @@
 //! [`RaftNode::step`] and delivers whatever [`RaftNode::take_messages`] returns. Transport is the
 //! caller's concern. Durability is not: the vote is fsynced before any reply, log entries are
 //! fsynced before they are acknowledged or counted toward the leader's own quorum vote, and
-//! the catalog is checkpointed to its store before the log is compacted past it.
+//! the catalog is checkpointed to its store before the log is compacted past it. After any of
+//! those writes fails the node refuses to tick, step, propose or release messages until it is
+//! reopened: a repeated fsync would succeed without the data being on disk.
+//!
+//! A leader may send an entry before its own copy is durable. By default it syncs its log inside
+//! the node, when a follower answers or at the next tick. After
+//! [`RaftNode::sync_leader_log_externally`] the caller runs those syncs without borrowing the
+//! node ([`RaftNode::begin_log_sync`], [`RaftNode::finish_log_sync`]), so they overlap the
+//! followers' writes; an entry may then commit on the followers' copies alone when they are a
+//! quorum without the leader.
 //!
 //! Pre-vote keeps a partitioned node from inflating its term: it only starts a real election after
 //! a majority confirms it could win. Check-quorum makes a leader that has not heard from a
@@ -40,16 +49,37 @@ use crate::{
     durable,
     membership::Membership,
     metadata::{Catalog, MetaCommand, MetaError},
+    metrics::HistogramSnapshot,
     raft_snapshot::{remove_staging, Incoming, Outgoing, SnapshotChunk},
     store::{
         load_checkpoint, remove_legacy_catalog, CatalogStore, CATALOG_STORE, DEFAULT_CACHE_INODES,
         DEFAULT_STORE_CACHE_BYTES,
     },
-    wal::{Wal, WalError, WalRecord},
+    wal::{LogSync, LogSynced, Wal, WalError, WalRecord},
 };
 
 pub type NodeId = String;
 pub type Entry = WalRecord<MetaCommand>;
+
+/// Capability bit: this build decodes the delta commands and keeps the delta fields of a
+/// catalog. A leader proposes neither until every replica it feeds has advertised it.
+pub const CAP_DELTA: u64 = 1;
+/// Capability bit: this build decodes [`MetaCommand::FoldCells`]. A leader proposes it only
+/// once every replica it feeds has advertised it.
+pub const CAP_FOLD_BATCH: u64 = 2;
+/// Capability bit: this build decodes the conditional rename ([`crate::FsOp::RenameIf`]).
+pub const CAP_RENAME_IF: u64 = 1 << 4;
+/// Capability bit: this build decodes the one-command truncate
+/// ([`crate::FsOp::TruncateExtent`]). A leader proposes it only with
+/// `metadata.atomic_truncate` on and once every replica it feeds has advertised it.
+pub const CAP_ATOMIC_TRUNCATE: u64 = 1 << 5;
+/// Capability bit: this build decodes [`MetaCommand::AllowDegradedWrites`] and
+/// [`MetaCommand::AddReplica`]. A leader proposes the first only with `metadata.min_replicas`
+/// below `metadata.replicas` and once every replica it feeds has advertised it.
+pub const CAP_DEGRADED_WRITES: u64 = 1 << 6;
+/// Every capability of this build.
+pub const CAPABILITIES: u64 =
+    CAP_DELTA | CAP_FOLD_BATCH | CAP_RENAME_IF | CAP_ATOMIC_TRUNCATE | CAP_DEGRADED_WRITES;
 
 #[derive(Debug, thiserror::Error)]
 pub enum RaftError {
@@ -59,6 +89,8 @@ pub enum RaftError {
     Json(#[from] serde_json::Error),
     #[error("wal error: {0}")]
     Wal(#[from] WalError),
+    #[error("storage failed earlier, the replica must be reopened: {0}")]
+    StorageFailed(String),
     #[error("not the leader (leader hint: {leader:?})")]
     NotLeader { leader: Option<NodeId> },
     #[error("rejected by the metadata state machine: {0}")]
@@ -101,6 +133,13 @@ pub struct RaftConfig {
     pub catalog_cache_inodes: usize,
     /// The catalog store's page cache.
     pub catalog_cache_bytes: usize,
+    /// Capability bits this node advertises to a leader ([`CAPABILITIES`]; tests clear them to
+    /// stand in for an older build).
+    pub capabilities: u64,
+    /// [`crate::RaftServer`] only: sync the leader's log on a thread of its own, in parallel
+    /// with replication ([`RaftNode::sync_leader_log_externally`]). Off by default. A
+    /// [`RaftNode`] driven directly ignores it.
+    pub parallel_log_sync: bool,
 }
 
 impl RaftConfig {
@@ -116,6 +155,9 @@ impl RaftConfig {
             compact_after: 1024,
             catalog_cache_inodes: DEFAULT_CACHE_INODES,
             catalog_cache_bytes: DEFAULT_STORE_CACHE_BYTES,
+            capabilities: CAPABILITIES,
+            // The test feature runs the existing tests with it on.
+            parallel_log_sync: cfg!(feature = "parallel-log-sync-test"),
         }
     }
 }
@@ -172,6 +214,10 @@ pub enum Message {
         match_index: u64,
         #[serde(default, skip_serializing_if = "is_zero")]
         read_seq: u64,
+        /// The responder's capability bits. Builds from before them send none, and ignore the
+        /// field when they receive it.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        caps: u64,
     },
     /// Chunk `seq` of the leader's applied catalog as of `index` (see [`crate::raft_snapshot`]);
     /// the header's `applied_index`/`current_term` are the snapshot's last included index/term.
@@ -289,6 +335,8 @@ pub struct RaftCounters {
     pub leader_terms: u64,
     /// `AppendEntries` rejections received while leader (log-consistency backoffs).
     pub append_rejections: u64,
+    /// Log syncs reported through [`RaftNode::finish_log_sync`].
+    pub external_log_syncs: u64,
 }
 
 /// A read barrier the leader is confirming: `index` is its commit index when the barrier was
@@ -324,12 +372,18 @@ pub struct RaftNode {
     /// so a proposal is validated without copying the catalog. Built on first use in a term.
     spec: Option<Catalog>,
     wal: Wal,
+    /// The leader's log is synced by the caller ([`Self::sync_leader_log_externally`]).
+    external_sync: bool,
     store: CatalogStore,
+    /// The first failed write of durable state outside the log (the log remembers its own).
+    storage_failed: Option<String>,
     votes: BTreeSet<NodeId>,
     next_index: BTreeMap<NodeId, u64>,
     match_index: BTreeMap<NodeId, u64>,
     /// Peers that answered the leader since the last check-quorum round.
     recent_active: BTreeSet<NodeId>,
+    /// Leader only: what each peer advertised in its last answer this term.
+    peer_caps: BTreeMap<NodeId, u64>,
     check_quorum_elapsed: u64,
     election_elapsed: u64,
     election_timeout: u64,
@@ -424,6 +478,7 @@ impl RaftNode {
             }
             None => Membership::stable(cfg.peers.iter().cloned().chain([cfg.id.clone()])),
         };
+        let persisted = hard_path.exists();
         let mut node = Self {
             membership: initial.clone(),
             initial,
@@ -438,11 +493,14 @@ impl RaftNode {
             catalog,
             spec: None,
             wal,
+            external_sync: false,
             store,
+            storage_failed: None,
             votes: BTreeSet::new(),
             next_index: BTreeMap::new(),
             match_index: BTreeMap::new(),
             recent_active: BTreeSet::new(),
+            peer_caps: BTreeMap::new(),
             check_quorum_elapsed: 0,
             election_elapsed: 0,
             election_timeout: 0,
@@ -461,6 +519,11 @@ impl RaftNode {
             lease_now_ms: 0,
             cfg,
         };
+        // The term and vote just read may be a write whose directory sync failed, which only
+        // the cache holds. This node is about to act on them, so write them again first.
+        if persisted {
+            node.persist_hard()?;
+        }
         node.refresh_membership();
         node.reset_election_timer();
         Ok(node)
@@ -492,6 +555,26 @@ impl RaftNode {
     }
     pub fn catalog(&self) -> &Catalog {
         &self.catalog
+    }
+    /// Leader only: the applied catalog plus every logged entry, which a command proposed now
+    /// would apply on.
+    pub fn speculative(&mut self) -> Result<&Catalog, RaftError> {
+        if self.role != Role::Leader {
+            return Err(RaftError::NotLeader {
+                leader: self.leader.clone(),
+            });
+        }
+        Ok(self.spec_mut())
+    }
+    /// Whether this node leads and it, and every replica it feeds, has capability `cap` (each
+    /// peer as of its last answer in this term).
+    pub fn peers_support(&self, cap: u64) -> bool {
+        self.role == Role::Leader
+            && self.cfg.capabilities & cap == cap
+            && self
+                .peers()
+                .iter()
+                .all(|p| self.peer_caps.get(p).is_some_and(|have| have & cap == cap))
     }
     pub fn last_index(&self) -> u64 {
         self.log
@@ -594,6 +677,7 @@ impl RaftNode {
         voters: BTreeSet<NodeId>,
         addrs: BTreeMap<NodeId, String>,
     ) -> Result<u64, RaftError> {
+        self.check_storage()?;
         if self.role != Role::Leader {
             return Err(RaftError::NotLeader {
                 leader: self.leader.clone(),
@@ -767,8 +851,9 @@ impl RaftNode {
         Some(lease.index())
     }
 
-    /// Records a leader lease covering `index` after a confirmed ReadIndex or a check-quorum
-    /// round. Refuses unless this node is leader, the clock is enabled, `index` is the current
+    /// Records a leader lease covering `index` after a confirmed ReadIndex. The caller's lease
+    /// clock must read the time the ReadIndex was *sent*: the quorum proof is only that fresh.
+    /// Refuses unless this node is leader, the clock is enabled, `index` is the current
     /// commit index of this term, and that index is applied. Returns whether a lease is held.
     pub fn grant_read_lease(&mut self, index: u64) -> bool {
         if self.lease_tick_ms == 0 || !self.is_leader() || index != self.commit_index {
@@ -860,6 +945,60 @@ impl RaftNode {
     pub fn counters(&self) -> RaftCounters {
         self.counters
     }
+    /// Count and latency of the log's fsyncs since this node was opened.
+    pub fn wal_sync_latency(&self) -> HistogramSnapshot {
+        self.wal.sync_latency()
+    }
+    #[cfg(test)]
+    pub(crate) fn wal_mut(&mut self) -> &mut Wal {
+        &mut self.wal
+    }
+    /// Highest log index this node's own disk durably holds.
+    pub fn log_synced_index(&self) -> u64 {
+        self.wal.synced_index()
+    }
+
+    /// From now on a leader's log is not synced inside this node: the caller runs
+    /// [`Self::begin_log_sync`] whenever [`Self::log_sync_due`], runs the returned sync without
+    /// borrowing the node and reports it to [`Self::finish_log_sync`]. The leader counts itself
+    /// towards a quorum only up to what was so reported (or synced here by a role change or a
+    /// compaction). A node that does not lead syncs its log itself, as before.
+    pub fn sync_leader_log_externally(&mut self) {
+        self.external_sync = true;
+    }
+
+    /// Whether [`Self::begin_log_sync`] has something to hand out.
+    pub fn log_sync_due(&self) -> bool {
+        self.external_sync
+            && self.role == Role::Leader
+            && self.wal.synced_index() < self.wal.last_index()
+    }
+
+    /// The next sync of the leader's log, if one is due.
+    pub fn begin_log_sync(&mut self) -> Result<Option<LogSync>, RaftError> {
+        self.check_storage()?;
+        if !self.log_sync_due() {
+            return Ok(None);
+        }
+        Ok(self.wal.begin_sync()?)
+    }
+
+    /// Records the outcome of a sync [`Self::begin_log_sync`] handed out and commits what it
+    /// allows. After a failed one the node refuses everything until it is reopened.
+    pub fn finish_log_sync(&mut self, synced: LogSynced) -> Result<(), RaftError> {
+        self.wal.finish_sync(synced)?;
+        self.check_storage()?;
+        self.counters.external_log_syncs += 1;
+        self.advance_commit()
+    }
+
+    /// Syncs the leader's log here, unless the caller does it.
+    fn leader_sync(&mut self) -> Result<(), RaftError> {
+        if !self.external_sync {
+            self.wal.sync()?;
+        }
+        Ok(())
+    }
     /// Highest log index known to be replicated on each peer; empty unless leader.
     pub fn peer_match_index(&self) -> BTreeMap<NodeId, u64> {
         if self.role == Role::Leader {
@@ -878,6 +1017,7 @@ impl RaftNode {
     /// The messages to send. A non-leader's log is made durable first: its outbox may hold
     /// AppendEntries acknowledgements for entries that were only written.
     pub fn take_messages(&mut self) -> Result<Vec<Envelope>, RaftError> {
+        self.check_storage()?;
         if self.role != Role::Leader {
             self.wal.sync()?;
         }
@@ -885,9 +1025,10 @@ impl RaftNode {
     }
 
     pub fn tick(&mut self) -> Result<(), RaftError> {
+        self.check_storage()?;
         self.ticks += 1;
         if self.role == Role::Leader {
-            if self.wal.synced_index() < self.last_index() {
+            if !self.external_sync && self.wal.synced_index() < self.last_index() {
                 self.wal.sync()?;
                 self.advance_commit()?;
             }
@@ -899,9 +1040,8 @@ impl RaftNode {
                 if !self.membership.has_quorum(&active) {
                     return self.become_follower(self.hard.term, None);
                 }
-                // The majority answered within an election timeout. That is the leader proof a
-                // read lease needs; a later commit drops it again.
-                self.grant_read_lease(self.commit_index);
+                // No read lease from this round: its answers may be almost an election timeout
+                // old, and a majority cut off since then can already have elected a new leader.
             }
             self.heartbeat_elapsed += 1;
             if self.heartbeat_elapsed >= self.cfg.heartbeat_ticks {
@@ -921,6 +1061,7 @@ impl RaftNode {
     /// `applied_index() >= index`. Validated against the leader's applied state plus every
     /// uncommitted entry, so a command that cannot apply is rejected here instead of being logged.
     pub fn propose(&mut self, command: MetaCommand) -> Result<u64, RaftError> {
+        self.check_storage()?;
         if self.role != Role::Leader {
             return Err(RaftError::NotLeader {
                 leader: self.leader.clone(),
@@ -958,6 +1099,7 @@ impl RaftNode {
     }
 
     pub fn step(&mut self, env: Envelope) -> Result<(), RaftError> {
+        self.check_storage()?;
         let from = env.from;
         let term = env.msg.term();
         match env.msg {
@@ -1046,6 +1188,7 @@ impl RaftNode {
                             success: false,
                             match_index: 0,
                             read_seq,
+                            caps: self.cfg.capabilities,
                         },
                     );
                     return Ok(());
@@ -1064,6 +1207,7 @@ impl RaftNode {
                         success,
                         match_index,
                         read_seq,
+                        caps: self.cfg.capabilities,
                     },
                 );
             }
@@ -1072,6 +1216,7 @@ impl RaftNode {
                 success,
                 match_index,
                 read_seq,
+                caps,
             } => {
                 if self.role != Role::Leader
                     || term != self.hard.term
@@ -1080,6 +1225,7 @@ impl RaftNode {
                     return Ok(());
                 }
                 self.recent_active.insert(from.clone());
+                self.peer_caps.insert(from.clone(), caps);
                 if read_seq > 0 {
                     self.confirm_reads(Some(&from), read_seq);
                 }
@@ -1090,7 +1236,7 @@ impl RaftNode {
                     let next = (*m + 1).max(self.next_index.get(&from).copied().unwrap_or(0));
                     self.next_index.insert(from.clone(), next);
                     // Covers every proposal appended since the last ack with one fsync.
-                    self.wal.sync()?;
+                    self.leader_sync()?;
                     self.advance_commit()?;
                     if next <= self.last_index() {
                         self.send_append(&from);
@@ -1116,7 +1262,8 @@ impl RaftNode {
                     }
                     self.leader = Some(from.clone());
                     self.reset_election_timer();
-                    ack = self.handle_snapshot_chunk(index, seq, *chunk)?;
+                    let staged = self.handle_snapshot_chunk(index, seq, *chunk);
+                    ack = self.stored(staged)?;
                 }
                 self.send(
                     from,
@@ -1421,6 +1568,7 @@ impl RaftNode {
         self.heartbeat_elapsed = 0;
         self.check_quorum_elapsed = 0;
         self.recent_active.clear();
+        self.peer_caps.clear();
         let next = self.last_index() + 1;
         self.next_index = self.peers().into_iter().map(|p| (p, next)).collect();
         self.match_index = self.peers().into_iter().map(|p| (p, 0)).collect();
@@ -1438,8 +1586,9 @@ impl RaftNode {
             index,
             command,
         };
-        // The leader writes in parallel with replication and counts itself towards a quorum only
-        // up to `wal.synced_index()` (Raft thesis §10.2.1), so concurrent proposals share fsyncs.
+        // Sent to followers before it is synced here; the leader counts itself towards a quorum
+        // only up to `wal.synced_index()` (Raft thesis §10.2.1), so concurrent proposals share
+        // fsyncs.
         self.wal.append_unsynced(&e)?;
         if let Some(spec) = &mut self.spec {
             // A no-op for proposals, which append_validated already applied.
@@ -1515,7 +1664,7 @@ impl RaftNode {
                 .membership
                 .has_quorum(&BTreeSet::from([self.cfg.id.clone()]))
             {
-                self.wal.sync()?;
+                self.leader_sync()?;
             }
             let synced = self.wal.synced_index();
             let mut new_commit = self.commit_index;
@@ -1620,15 +1769,35 @@ impl RaftNode {
         });
     }
 
-    fn persist_hard(&self) -> Result<(), RaftError> {
+    fn persist_hard(&mut self) -> Result<(), RaftError> {
         let bytes = serde_json::to_vec(&self.hard)?;
-        durable::write_atomic(&self.cfg.root.join("raft_state.json"), &bytes)?;
-        Ok(())
+        let written = durable::write_atomic(&self.cfg.root.join("raft_state.json"), &bytes);
+        self.stored(written)
     }
 
     fn persist_catalog(&mut self) -> Result<(), RaftError> {
-        self.store.checkpoint(&mut self.catalog)?;
+        let written = self.store.checkpoint(&mut self.catalog);
+        self.stored(written)?;
         Ok(())
+    }
+
+    /// Errors once any write of this node's durable state has failed.
+    fn check_storage(&self) -> Result<(), RaftError> {
+        self.wal.check()?;
+        match &self.storage_failed {
+            None => Ok(()),
+            Some(cause) => Err(RaftError::StorageFailed(cause.clone())),
+        }
+    }
+
+    /// Remembers a failed write for [`Self::check_storage`]. The state in memory may then be
+    /// ahead of the disk (a term never persisted, say), so nothing may act on it.
+    fn stored<T, E: Into<RaftError>>(&mut self, result: Result<T, E>) -> Result<T, RaftError> {
+        result.map_err(|e| {
+            let e = e.into();
+            self.storage_failed.get_or_insert_with(|| e.to_string());
+            e
+        })
     }
 }
 

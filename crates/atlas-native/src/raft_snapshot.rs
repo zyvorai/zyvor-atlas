@@ -95,7 +95,10 @@ impl Outgoing {
                 .collect(),
             fs_snapshots: catalog.fs_snapshots.clone(),
             leases: catalog.leases.clone(),
+            dirty: catalog.dirty.clone(),
+            delta_totals: Default::default(),
             in_store: false,
+            features: catalog.features,
         };
         Self {
             index: catalog.applied_index,
@@ -338,6 +341,7 @@ mod tests {
                 ec: None,
                 created_ms: 0,
                 object: None,
+                delta: false,
             });
         }
         // Paged on the leader's store, with some changes on top of it.
@@ -353,6 +357,8 @@ mod tests {
                 },
             },
         );
+
+        c.features = crate::raft::CAP_RENAME_IF;
 
         let follower_dir = tempfile::tempdir().unwrap();
         let wire = |o: &Outgoing| -> SnapshotChunk {

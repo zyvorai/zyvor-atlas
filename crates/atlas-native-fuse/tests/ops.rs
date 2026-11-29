@@ -4,15 +4,22 @@
 //! The FUSE operations layer against a live in-process cluster: 3 Raft metadata nodes and 3
 //! data nodes on localhost.
 
-use std::{collections::BTreeMap, net::TcpListener, path::Path, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    net::TcpListener,
+    path::Path,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use atlas_native::{
     node::{DataNodeRole, DataNodeSpec, Listeners, MetadataRole, NativeNode, NodeConfig},
-    NodeType, SetAttr, TlsIdentity, ROOT_INO,
+    DeltaConfig, NodeType, SetAttr, TlsIdentity, ROOT_INO,
 };
 use atlas_native_fuse::{
     client::{Body, Client, ClientConfig, Retry},
-    ops::{DirectReads, Ops, OpsConfig},
+    keepcache::KeepCacheStats,
+    ops::{DirectReads, Ops, OpsConfig, WriteMode, KEEP_CACHE_XATTR},
 };
 use rcgen::{BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair};
 use reqwest::Method;
@@ -51,6 +58,15 @@ impl Cluster {
     }
 
     fn start_cfg(erasure: Option<&str>, data_nodes: usize, grants: bool) -> Self {
+        Self::start_full(erasure, data_nodes, grants, Default::default())
+    }
+
+    fn start_full(
+        erasure: Option<&str>,
+        data_nodes: usize,
+        grants: bool,
+        delta_writes: DeltaConfig,
+    ) -> Self {
         let td = tempfile::tempdir().unwrap();
         std::fs::write(td.path().join("token"), TOKEN).unwrap();
         std::fs::write(td.path().join("grant"), "fuse-test-grant-secret").unwrap();
@@ -80,6 +96,7 @@ impl Cluster {
             data_dir: root.join(id),
             http_listen: "127.0.0.1:0".parse().unwrap(),
             api_token_file: Some(root.join("token")),
+            api_tokens_file: None,
             tls: None,
             http_tls: None,
             data_node: None,
@@ -94,6 +111,7 @@ impl Cluster {
                 cfg.data_node = Some(DataNodeRole {
                     listen: l.local_addr().unwrap(),
                     devices: Vec::new(),
+                    preallocate: Default::default(),
                 });
                 let node = NativeNode::start_with(
                     cfg,
@@ -122,6 +140,11 @@ impl Cluster {
                     compression: false,
                     dedup: false,
                     cross_group_dedup: false,
+                    concurrent_commits: None,
+                    atomic_truncate: None,
+                    spread_placement: None,
+                    min_replicas: None,
+                    delta_writes: delta_writes.clone(),
                     rebuild_delay_secs: 60,
                     rebuild_bytes_per_sec: 0,
                     scrub_bytes_per_sec: 0,
@@ -129,6 +152,7 @@ impl Cluster {
                     extent_bytes: 64 << 10,
                     tick_ms: 10,
                     proposal_timeout_ms: 3000,
+                    parallel_log_sync: None,
                     repair_interval_secs: 0,
                     gc_interval_secs: 0,
                     groups: 1,
@@ -248,17 +272,28 @@ fn checkpoint_writes_go_in_the_background_and_report_failures_at_flush() {
     assert_eq!(other.read(f.ino, 0, 4 << 20).unwrap(), want);
 
     // Another client removes the file: the background runs fail. Later writes to it fail
-    // fast, and flush (fsync, close) reports the failure once.
+    // fast, and every handle's own fsync reports the loss.
     let g = ops
         .mknode(ROOT_INO, "gone.pt", NodeType::File, None, 0o644, 0, 0)
         .unwrap();
     other.unlink(ROOT_INO, "gone.pt").unwrap();
+    let (a, b) = (
+        ops.open(g.ino, true).unwrap(),
+        ops.open(g.ino, true).unwrap(),
+    );
     for i in 0..8u64 {
         if ops.write(g.ino, i << 17, &[7u8; 128 << 10]) == Err(libc::ENOENT) {
             break;
         }
     }
-    assert_eq!(ops.flush(g.ino), Err(libc::ENOENT));
+    // This used to assert that one `flush` of the inode failed and the next succeeded: the
+    // failure was one per inode and the first caller to ask used it up, so a second handle's
+    // fsync returned success although its bytes were lost. It is one report per handle.
+    assert_eq!(ops.fsync(a), Err(libc::ENOENT));
+    assert_eq!(ops.fsync(a), Ok(()));
+    assert_eq!(ops.fsync(b), Err(libc::ENOENT));
+    assert_eq!(ops.fsync(b), Ok(()));
+    // By inode number an fsync counts as a new opener: this loss has been synced.
     assert_eq!(ops.flush(g.ino), Ok(()));
 }
 
@@ -408,7 +443,7 @@ fn posix_operations_through_the_ops_layer() {
     let o = ops
         .mknode(ROOT_INO, "open.txt", NodeType::File, None, 0o644, 0, 0)
         .unwrap();
-    ops.opened(o.ino);
+    let handle = ops.open(o.ino, true).unwrap();
     ops.write(o.ino, 0, b"still here").unwrap();
     ops.unlink(ROOT_INO, "open.txt").unwrap();
     assert_eq!(ops.lookup(ROOT_INO, "open.txt"), Err(libc::ENOENT));
@@ -419,7 +454,7 @@ fn posix_operations_through_the_ops_layer() {
         .unwrap()
         .iter()
         .all(|e| e.name != "open.txt" && !e.name.starts_with(".atlas_hidden_")));
-    ops.released(o.ino).unwrap();
+    ops.release(handle).unwrap();
     assert_eq!(ops.getattr(o.ino), Err(libc::ENOENT));
 
     assert_eq!(ops.rmdir(ROOT_INO, "moved.txt"), Err(libc::ENOTDIR));
@@ -494,7 +529,9 @@ fn direct_reads_fetch_extents_from_the_data_nodes() {
     writer.write(f.ino, 100_000, b"rewritten").unwrap();
     writer.flush(f.ino).unwrap();
     assert_eq!(ops.read(f.ino, 100_000, 9).unwrap(), b"rewritten");
-    assert_eq!(ops.direct_fallbacks(), 0);
+    // With delta writes on, the rewrite is a delta, and its cell is read through the leader.
+    let fallbacks = u64::from(DeltaConfig::default().enabled);
+    assert_eq!(ops.direct_fallbacks(), fallbacks);
 }
 
 #[test]
@@ -653,6 +690,48 @@ fn direct_reads_of_erasure_coded_extents_read_the_data_shards() {
     assert_eq!(ops.direct_fallbacks(), 0);
     // Through the leader too.
     assert_eq!(writer.read(f.ino, 0, 1 << 20).unwrap(), data);
+}
+
+/// The layout of a cell with pending deltas lists no replica, so a direct reader (an older one
+/// too: it only sees an extent with nowhere to read it from) asks the leader, which lays the
+/// deltas over the base.
+#[test]
+fn direct_reads_of_cells_with_deltas_go_through_the_leader() {
+    let delta = DeltaConfig {
+        enabled: true,
+        // Keep the delta pending for the length of the test.
+        fold_after_ms: 600_000,
+        ..DeltaConfig::default()
+    };
+    let c = Cluster::start_full(None, 3, false, delta);
+    create_fs(&c, "dd");
+    let writer = mount(&c, "dd", OpsConfig::default());
+    let f = new_file(&writer, "a.bin");
+    let mut want = pattern(2 * EXT, 9);
+    writer.write(f, 0, &want).unwrap();
+    writer.flush(f).unwrap();
+
+    let layout = || -> atlas_native::engine::FileLayout {
+        let path = format!("/v1/fs/dd/inodes/{f}/layout?offset=0&len={}", 2 * EXT);
+        let v = c
+            .client()
+            .json(Method::GET, &path, Body::Empty, Retry::Idempotent)
+            .unwrap();
+        serde_json::from_value(v).unwrap()
+    };
+    // Until every metadata replica has answered, the write rewrites the cell instead.
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while !layout().extents[0].replicas.is_empty() {
+        assert!(std::time::Instant::now() < deadline, "no delta was written");
+        writer.write(f, 100, b"delta").unwrap();
+        writer.flush(f).unwrap();
+    }
+    want[100..105].copy_from_slice(b"delta");
+    assert_eq!(layout().extents[1].replicas.len(), 3);
+
+    let ops = mount(&c, "dd", direct(None));
+    assert_eq!(ops.read(f, 0, want.len()).unwrap(), want);
+    assert!(ops.direct_fallbacks() > 0);
 }
 
 #[test]
@@ -1093,6 +1172,340 @@ fn quota_overruns_fail_with_edquot_directly_and_at_flush() {
     }
     let failed = failed.or_else(|| wb.flush(g.ino).err());
     assert_eq!(failed, Some(libc::EDQUOT));
+}
+
+// ---- Lost write-back -------------------------------------------------------------------------
+//
+// A quota makes the cluster refuse bytes that write calls already accepted into write-back.
+// Every case runs with runs sent in the background (4) and in the calling thread (0).
+
+const PARALLEL: [usize; 2] = [4, 0];
+const KIB: usize = 1024;
+
+fn set_quota(c: &Cluster, fs: &str, max_bytes: u64) {
+    c.client()
+        .json(
+            Method::PUT,
+            &format!("/v1/fs/{fs}/quota"),
+            Body::Json(json!({ "max_bytes": max_bytes })),
+            Retry::Idempotent,
+        )
+        .unwrap();
+}
+
+/// A filesystem limited to 64 KiB, a mount of it, an empty file, and the inodes the mount
+/// was told lost bytes.
+fn lossy(c: &Cluster, fs: &str, cfg: OpsConfig) -> (Ops, u64, Arc<Mutex<Vec<u64>>>) {
+    create_fs(c, fs);
+    set_quota(c, fs, 64 << 10);
+    let ops = mount(c, fs, cfg);
+    let lost = Arc::new(Mutex::new(Vec::new()));
+    let seen = lost.clone();
+    ops.on_lost_writes(move |ino| seen.lock().unwrap().push(ino));
+    let ino = new_file(&ops, "f");
+    (ops, ino, lost)
+}
+
+fn sending(parallel: usize) -> OpsConfig {
+    OpsConfig {
+        writeback_parallel: parallel,
+        ..OpsConfig::default()
+    }
+}
+
+/// 128 KiB the quota will refuse, accepted into write-back.
+fn accept(ops: &Ops, handle: u64) {
+    let data = [7u8; 128 * KIB];
+    assert_eq!(
+        ops.handle_write(handle, 0, &data, WriteMode::Buffered),
+        Ok(data.len())
+    );
+}
+
+#[test]
+fn every_handle_learns_of_a_loss_from_its_own_fsync_or_close() {
+    let c = Cluster::start();
+    for p in PARALLEL {
+        let (ops, f, _) = lossy(&c, &format!("each{p}"), sending(p));
+        let a = ops.open(f, true).unwrap();
+        let b = ops.open(f, true).unwrap();
+        let dup = ops.open(f, true).unwrap();
+        let reader = ops.open(f, false).unwrap();
+        accept(&ops, a);
+
+        assert_eq!(ops.fsync(a), Err(libc::EDQUOT), "{p}");
+        assert_eq!(ops.fsync(a), Ok(()), "once per handle");
+        assert_eq!(ops.close(a), Ok(()), "its fsync has told it");
+        // Another handle's fsync took nothing from this one.
+        assert_eq!(ops.fsync(b), Err(libc::EDQUOT), "{p}");
+        // Closing descriptors of one handle (each may be ignored) leaves its fsync due.
+        assert_eq!(ops.close(dup), Err(libc::EDQUOT));
+        assert_eq!(ops.close(dup), Err(libc::EDQUOT));
+        assert_eq!(ops.fsync(dup), Err(libc::EDQUOT));
+        assert_eq!(ops.close(dup), Ok(()));
+        // A reader lost nothing at close; its fsync still answers for the file.
+        assert_eq!(ops.close(reader), Ok(()));
+        assert_eq!(ops.fsync(reader), Err(libc::EDQUOT));
+        // Opened after an fsync reported it: clean.
+        let late = ops.open(f, true).unwrap();
+        assert_eq!(ops.close(late), Ok(()));
+        assert_eq!(ops.fsync(late), Ok(()));
+        for h in [a, b, dup, reader, late] {
+            ops.release(h).unwrap();
+        }
+        assert_eq!(ops.flush_all(), Ok(()));
+    }
+}
+
+#[test]
+fn concurrent_fsyncs_do_not_take_the_report_from_each_other() {
+    let c = Cluster::start();
+    for p in PARALLEL {
+        let (ops, f, _) = lossy(&c, &format!("conc{p}"), sending(p));
+        let handles: Vec<u64> = (0..8).map(|_| ops.open(f, true).unwrap()).collect();
+        accept(&ops, handles[0]);
+        std::thread::scope(|s| {
+            let calls: Vec<_> = handles.iter().map(|h| s.spawn(|| ops.fsync(*h))).collect();
+            for call in calls {
+                assert_eq!(call.join().unwrap(), Err(libc::EDQUOT), "{p}");
+            }
+        });
+    }
+}
+
+#[test]
+fn internal_flushes_do_not_use_up_the_report() {
+    type Internal = fn(&Ops, u64, u64);
+    let cases: [(&str, Internal); 7] = [
+        ("read", |ops, f, _| {
+            // A buffered read (a page fault, perhaps) returns what is stored.
+            assert_eq!(ops.read(f, 0, 16), Ok(Vec::new()));
+        }),
+        ("read-direct", |ops, f, _| {
+            assert_eq!(ops.read_direct(f, 0, 16), Err(libc::EDQUOT));
+            assert_eq!(ops.read_direct(f, 0, 16), Ok(Vec::new()));
+        }),
+        ("write-direct", |ops, f, other| {
+            assert_eq!(
+                ops.handle_write(other, 0, b"direct", WriteMode::Direct),
+                Err(libc::EDQUOT)
+            );
+            assert_eq!(ops.read(f, 0, 16), Ok(Vec::new()));
+        }),
+        ("truncate", |ops, f, _| {
+            // A truncate is not a sync: it goes through.
+            let cut = SetAttr {
+                size: Some(10),
+                ..SetAttr::default()
+            };
+            assert_eq!(ops.setattr(f, cut).unwrap().size, 10);
+        }),
+        ("release", |ops, _, other| {
+            assert_eq!(ops.release(other), Err(libc::EDQUOT));
+        }),
+        ("rename", |ops, _, _| {
+            ops.rename(ROOT_INO, "f", ROOT_INO, "g").unwrap();
+            assert_eq!(ops.flush_all(), Err(libc::EDQUOT));
+        }),
+        ("unmount", |ops, _, _| {
+            // Still unreported, so it is reported again.
+            assert_eq!(ops.flush_all(), Err(libc::EDQUOT));
+            assert_eq!(ops.flush_all(), Err(libc::EDQUOT));
+        }),
+    ];
+    let c = Cluster::start();
+    for p in PARALLEL {
+        for (name, internal) in cases {
+            let (ops, f, _) = lossy(&c, &format!("{name}{p}"), sending(p));
+            let writer = ops.open(f, true).unwrap();
+            let other = ops.open(f, true).unwrap();
+            accept(&ops, writer);
+            internal(&ops, f, other);
+            assert_eq!(ops.fsync(writer), Err(libc::EDQUOT), "{name} {p}");
+            assert_eq!(ops.fsync(writer), Ok(()), "{name} {p}");
+            assert_eq!(ops.flush_all(), Ok(()), "{name} {p}");
+        }
+        // Unlinking a file nobody has open succeeds: it is not a sync either.
+        let (ops, f, _) = lossy(&c, &format!("unlink{p}"), sending(p));
+        ops.write(f, 0, &[7u8; 128 * KIB]).unwrap();
+        assert_eq!(ops.unlink(ROOT_INO, "f"), Ok(()), "{p}");
+        assert_eq!(ops.lookup(ROOT_INO, "f"), Err(libc::ENOENT));
+    }
+}
+
+#[test]
+fn lost_bytes_are_not_served_as_written() {
+    let c = Cluster::start();
+    for p in PARALLEL {
+        let fs = format!("stale{p}");
+        // Long cache lifetimes: only the loss itself can make the mount look again.
+        let (ops, f, lost) = lossy(
+            &c,
+            &fs,
+            OpsConfig {
+                ttl: Duration::from_secs(60),
+                ..sending(p)
+            },
+        );
+        let h = ops.open(f, true).unwrap();
+        ops.handle_write(h, 0, b"stored", WriteMode::Buffered)
+            .unwrap();
+        ops.fsync(h).unwrap();
+        assert_eq!(ops.read(f, 0, 64).unwrap(), b"stored");
+        accept(&ops, h);
+        assert_eq!(ops.getattr(f).unwrap().size, 128 << 10);
+        assert!(lost.lock().unwrap().is_empty());
+        assert_eq!(ops.fsync(h), Err(libc::EDQUOT));
+        assert_eq!(*lost.lock().unwrap(), [f]);
+        assert_eq!(ops.getattr(f).unwrap().size, 6);
+        assert_eq!(ops.read(f, 0, 64).unwrap(), b"stored");
+        // The bytes were dropped, not kept for another try.
+        set_quota(&c, &fs, 1 << 20);
+        assert_eq!(ops.fsync(h), Ok(()));
+        assert_eq!(ops.read(f, 0, 64).unwrap(), b"stored");
+    }
+}
+
+#[test]
+fn a_loss_found_in_the_background_reaches_handles_with_nobody_waiting() {
+    let c = Cluster::start();
+    let (ops, f, lost) = lossy(
+        &c,
+        "bg",
+        OpsConfig {
+            writeback_bytes: 128 << 10,
+            ..sending(4)
+        },
+    );
+    let h = ops.open(f, true).unwrap();
+    accept(&ops, h);
+    let until = std::time::Instant::now() + Duration::from_secs(20);
+    while lost.lock().unwrap().is_empty() {
+        assert!(std::time::Instant::now() < until, "the run never failed");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(ops.read(f, 0, 16), Ok(Vec::new()));
+    assert_eq!(ops.close(h), Err(libc::EDQUOT));
+    assert_eq!(ops.fsync(h), Err(libc::EDQUOT));
+}
+
+#[test]
+fn a_loss_nobody_synced_reaches_a_later_openers_fsync() {
+    let c = Cluster::start();
+    for p in PARALLEL {
+        let (ops, f, _) = lossy(&c, &format!("later{p}"), sending(p));
+        let h = ops.open(f, true).unwrap();
+        accept(&ops, h);
+        // As for dirty pages of a mapping written back after the last close: only release,
+        // whose result the kernel ignores, sees the failure.
+        assert_eq!(ops.release(h), Err(libc::EDQUOT));
+        let reader = ops.open(f, false).unwrap();
+        assert_eq!(ops.close(reader), Ok(()));
+        ops.release(reader).unwrap();
+        let again = ops.open(f, true).unwrap();
+        assert_eq!(ops.close(again), Ok(()), "not a loss of this handle");
+        assert_eq!(ops.fsync(again), Err(libc::EDQUOT), "{p}");
+        ops.release(again).unwrap();
+        let after = ops.open(f, true).unwrap();
+        assert_eq!(ops.fsync(after), Ok(()));
+    }
+}
+
+#[test]
+fn a_write_after_a_loss_fails_once_and_mapped_pages_are_always_taken() {
+    let c = Cluster::start();
+    for p in PARALLEL {
+        let fs = format!("refuse{p}");
+        let (ops, f, _) = lossy(&c, &fs, sending(p));
+        let a = ops.open(f, true).unwrap();
+        let b = ops.open(f, true).unwrap();
+        accept(&ops, a);
+        assert_eq!(ops.read_direct(f, 0, 1), Err(libc::EDQUOT));
+        set_quota(&c, &fs, 1 << 20);
+        // Written back from a mapping, through whichever handle the kernel picks.
+        assert_eq!(ops.handle_write(a, 0, b"mapped", WriteMode::Mapped), Ok(6));
+        for (h, mode) in [(a, WriteMode::Buffered), (b, WriteMode::Direct)] {
+            assert_eq!(ops.handle_write(h, 6, b"+", mode), Err(libc::EDQUOT), "{p}");
+            assert_eq!(ops.handle_write(h, 6, b"+", mode), Ok(1), "{p}");
+        }
+        assert_eq!(ops.fsync(a), Err(libc::EDQUOT));
+        assert_eq!(ops.fsync(b), Err(libc::EDQUOT));
+        assert_eq!(ops.fsync(a), Ok(()));
+        assert_eq!(ops.read(f, 0, 64).unwrap(), b"mapped+");
+    }
+}
+
+#[test]
+fn a_failed_run_sent_by_a_write_call_is_recorded_and_the_next_run_still_goes() {
+    let c = Cluster::start();
+    for p in PARALLEL {
+        let (ops, f, _) = lossy(
+            &c,
+            &format!("two{p}"),
+            OpsConfig {
+                writeback_bytes: 64 << 10,
+                ..sending(p)
+            },
+        );
+        let a = ops.open(f, true).unwrap();
+        let b = ops.open(f, true).unwrap();
+        // 64 KiB stored: the quota is full, so only overwrites pass.
+        ops.handle_write(a, 0, &[1u8; 64 * KIB], WriteMode::Buffered)
+            .unwrap();
+        ops.fsync(a).unwrap();
+        // Accepted into the buffer, past the quota.
+        ops.handle_write(a, 1 << 20, &[2u8; 32 * KIB], WriteMode::Buffered)
+            .unwrap();
+        // `b` pushes that run out, then fills a run of its own, which is an overwrite.
+        // The other run's failure is not this write's: its bytes are taken and stored.
+        assert_eq!(
+            ops.handle_write(b, 0, &[3u8; 64 * KIB], WriteMode::Buffered),
+            Ok(64 * KIB),
+            "{p}"
+        );
+        assert_eq!(ops.fsync(a), Err(libc::EDQUOT), "{p}");
+        assert_eq!(ops.read(f, 0, 64 * KIB).unwrap(), [3u8; 64 * KIB], "{p}");
+    }
+}
+
+#[test]
+fn a_write_that_fails_only_its_own_bytes_concerns_only_its_caller() {
+    let c = Cluster::start();
+    for (name, cfg) in [
+        (
+            "through",
+            OpsConfig {
+                writeback_bytes: 0,
+                ..sending(0)
+            },
+        ),
+        (
+            "full",
+            OpsConfig {
+                writeback_bytes: 64 << 10,
+                ..sending(0)
+            },
+        ),
+    ] {
+        let (ops, f, lost) = lossy(&c, name, cfg);
+        let a = ops.open(f, true).unwrap();
+        let b = ops.open(f, true).unwrap();
+        assert_eq!(
+            ops.handle_write(a, 0, &[1u8; 128 * KIB], WriteMode::Buffered),
+            Err(libc::EDQUOT)
+        );
+        assert_eq!(
+            ops.handle_write(a, 0, &[1u8; 128 * KIB], WriteMode::Direct),
+            Err(libc::EDQUOT)
+        );
+        // The caches are dropped all the same: part of such a write may have been stored.
+        assert!(!lost.lock().unwrap().is_empty());
+        // Nothing that a call accepted is gone, so nothing is left to report.
+        for h in [a, b] {
+            assert_eq!(ops.fsync(h), Ok(()), "{name}");
+            assert_eq!(ops.close(h), Ok(()), "{name}");
+        }
+    }
 }
 
 #[test]
@@ -1687,4 +2100,289 @@ fn real_rdma_degrades_gracefully_under_a_low_memlock_limit() {
         s.live_connections <= cap as u64 && s.requests > 0,
         "cap {cap}: {s:?}"
     );
+}
+
+// ---- Keeping the kernel's page cache ---------------------------------------------------------
+//
+// What `atlas-native-mount --keep-cache` decides at each open; the kernel side is
+// `deploy/native/keep-cache-lab.py`.
+
+fn keeping(cfg: OpsConfig) -> OpsConfig {
+    OpsConfig {
+        keep_cache: true,
+        ..cfg
+    }
+}
+
+/// A read-only open and close of `ino`: whether it kept the cache.
+fn reopen(ops: &Ops, ino: u64) -> bool {
+    let h = ops.open(ino, false).unwrap();
+    let kept = ops.open_keeps_cache(h);
+    ops.close(h).unwrap();
+    ops.release(h).unwrap();
+    kept
+}
+
+/// The next open drops the cache and the one after keeps it.
+fn refills(ops: &Ops, ino: u64, after: &str) {
+    assert!(!reopen(ops, ino), "kept after {after}");
+    assert!(reopen(ops, ino), "not kept again after {after}");
+}
+
+fn stats(ops: &Ops) -> KeepCacheStats {
+    ops.keep_cache_stats().expect("keep_cache is on")
+}
+
+fn put(ops: &Ops, ino: u64, offset: u64, data: &[u8]) {
+    ops.write(ino, offset, data).unwrap();
+    ops.flush(ino).unwrap();
+}
+
+fn post(c: &Cluster, path: &str, body: serde_json::Value) {
+    c.client()
+        .json(Method::POST, path, Body::Json(body), Retry::Idempotent)
+        .unwrap();
+}
+
+#[test]
+fn keep_cache_keeps_only_what_no_other_mount_changed() {
+    let c = Cluster::start();
+    create_fs(&c, "kc");
+    // Attributes and read-ahead live long: only the keep-cache rules can make the mount look.
+    let a = mount(
+        &c,
+        "kc",
+        keeping(OpsConfig {
+            ttl: Duration::from_secs(60),
+            ..OpsConfig::default()
+        }),
+    );
+    let b = mount(&c, "kc", OpsConfig::default());
+    let f = new_file(&b, "f");
+    let original = pattern(200_000, 1);
+    put(&b, f, 0, &original);
+
+    // Two opens before any request on the first: neither knows the old pages are gone.
+    let (h1, h2) = (a.open(f, false).unwrap(), a.open(f, false).unwrap());
+    assert!(!a.open_keeps_cache(h1));
+    assert!(!a.open_keeps_cache(h2));
+    a.confirm_open(h2);
+    assert!(reopen(&a, f));
+    assert!(reopen(&a, f));
+    a.release(h1).unwrap();
+    a.release(h2).unwrap();
+    let s = stats(&a);
+    assert_eq!(
+        (s.kept, s.dropped_first, s.dropped_unconfirmed),
+        (2, 1, 1),
+        "{s:?}"
+    );
+
+    // A window read before another mount's write is not served after the next open.
+    assert_eq!(a.read(f, 0, 4096).unwrap(), original[..4096]);
+    put(&b, f, 0, &[0xAA; 8192]);
+    refills(&a, f, "an overwrite elsewhere");
+    assert_eq!(a.read(f, 4096, 4096).unwrap(), [0xAA; 4096]);
+
+    put(&b, f, 0, &original[..8192]);
+    refills(&a, f, "the old bytes written back");
+    b.setattr(
+        f,
+        SetAttr {
+            size: Some(100),
+            ..SetAttr::default()
+        },
+    )
+    .unwrap();
+    refills(&a, f, "a truncate elsewhere");
+    put(&b, f, 100, b"appended");
+    refills(&a, f, "an append elsewhere");
+    b.setattr(
+        f,
+        SetAttr {
+            mode: Some(0o600),
+            ..SetAttr::default()
+        },
+    )
+    .unwrap();
+    refills(&a, f, "a chmod elsewhere");
+
+    // A rename over the name is another inode, never opened here.
+    let g = new_file(&b, "g");
+    put(&b, g, 0, b"the replacement");
+    b.rename(ROOT_INO, "g", ROOT_INO, "f").unwrap();
+    let other = mount(&c, "kc", keeping(OpsConfig::default()));
+    assert_eq!(other.lookup(ROOT_INO, "f").unwrap().ino, g);
+    let before = stats(&a).dropped_first;
+    refills(&a, g, "a rename over the name");
+    assert_eq!(stats(&a).dropped_first, before + 1);
+    // The replaced inode is gone: its open learns nothing and drops.
+    let before = stats(&a).dropped_unavailable;
+    assert!(!reopen(&a, f));
+    assert_eq!(stats(&a).dropped_unavailable, before + 1);
+
+    // The counters, as the mount's root answers them.
+    let v: serde_json::Value =
+        serde_json::from_slice(&a.getxattr(ROOT_INO, KEEP_CACHE_XATTR).unwrap()).unwrap();
+    assert_eq!(v["kept"], stats(&a).kept);
+    assert_eq!(b.getxattr(ROOT_INO, KEEP_CACHE_XATTR), Err(libc::ENODATA));
+    // Off: never kept, nothing counted.
+    assert!(!reopen(&b, g) && !reopen(&b, g));
+    assert_eq!(b.keep_cache_stats(), None);
+}
+
+#[test]
+fn keep_cache_drops_after_a_change_through_the_mount_itself() {
+    let c = Cluster::start();
+    create_fs(&c, "kl");
+    let a = mount(&c, "kl", keeping(OpsConfig::default()));
+    let f = new_file(&a, "f");
+    put(&a, f, 0, b"stored");
+    refills(&a, f, "the first write");
+
+    for mode in [WriteMode::Buffered, WriteMode::Direct, WriteMode::Mapped] {
+        let w = a.open(f, true).unwrap();
+        a.handle_write(w, 0, format!("{mode:?}").as_bytes(), mode)
+            .unwrap();
+        // Buffered bytes may not have reached the cluster, whose tag then still matches.
+        assert!(!reopen(&a, f), "kept during a {mode:?} write");
+        a.close(w).unwrap();
+        a.release(w).unwrap();
+        // The run may have gone since the last open: perhaps dropped once more, then kept.
+        reopen(&a, f);
+        assert!(reopen(&a, f), "not kept again after a {mode:?} write");
+    }
+    a.setattr(
+        f,
+        SetAttr {
+            size: Some(2),
+            ..SetAttr::default()
+        },
+    )
+    .unwrap();
+    refills(&a, f, "a truncate here");
+}
+
+#[test]
+fn keep_cache_is_never_kept_over_lost_write_back() {
+    let c = Cluster::start();
+    for p in PARALLEL {
+        let (a, f, _) = lossy(&c, &format!("klost{p}"), keeping(sending(p)));
+        put(&a, f, 0, b"stored");
+        refills(&a, f, "the first write");
+
+        let w = a.open(f, true).unwrap();
+        accept(&a, w);
+        // The close sends the bytes and reports the loss; no fsync has.
+        assert_eq!(a.close(w), Err(libc::EDQUOT));
+        a.release(w).unwrap();
+        let before = stats(&a).dropped_lost_writes;
+        for _ in 0..2 {
+            let h = a.open(f, false).unwrap();
+            assert!(!a.open_keeps_cache(h), "{p}");
+            a.confirm_open(h);
+            a.release(h).unwrap();
+        }
+        assert_eq!(stats(&a).dropped_lost_writes, before + 2);
+        assert_eq!(a.read(f, 0, 64).unwrap(), b"stored");
+
+        let h = a.open(f, false).unwrap();
+        assert_eq!(a.fsync(h), Err(libc::EDQUOT));
+        a.release(h).unwrap();
+        refills(&a, f, "a loss since reported");
+
+        // Reported by the writer's own fsync: the record from before the write is gone too.
+        let w = a.open(f, true).unwrap();
+        accept(&a, w);
+        assert_eq!(a.fsync(w), Err(libc::EDQUOT));
+        a.release(w).unwrap();
+        refills(&a, f, "a loss reported at once");
+    }
+}
+
+#[test]
+fn keep_cache_follows_a_leader_failover_and_a_restore() {
+    let mut c = Cluster::start();
+    create_fs(&c, "kf");
+    let a = mount(&c, "kf", keeping(OpsConfig::default()));
+    let b = mount(&c, "kf", OpsConfig::default());
+    let f = new_file(&b, "f");
+    put(&b, f, 0, b"at the snapshot");
+    refills(&a, f, "the first write");
+
+    // Every metadata node answers the same tag after a barrier, followers included.
+    let tags: Vec<String> = c
+        .endpoints()
+        .into_iter()
+        .map(|e| {
+            let mut cfg = ClientConfig::new(vec![e]);
+            cfg.token = Some(TOKEN.into());
+            Client::new(cfg)
+                .unwrap()
+                .json(
+                    Method::GET,
+                    &format!("/v1/fs/kf/inodes/{f}/content-tag?barrier=1"),
+                    Body::Empty,
+                    Retry::Idempotent,
+                )
+                .unwrap()["tag"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        })
+        .collect();
+    assert_eq!(tags.len(), 3);
+    assert!(tags.windows(2).all(|t| t[0] == t[1]), "{tags:?}");
+
+    // An unchanged file is still kept under the next leader, once there is one.
+    c.kill_leader();
+    b.mknode(ROOT_INO, "elected", NodeType::File, None, 0o644, 0, 0)
+        .unwrap();
+    assert!(reopen(&a, f), "an unchanged file after a failover");
+    put(&b, f, 0, b"after failover!");
+    refills(&a, f, "a write under the new leader");
+    assert_eq!(a.read(f, 0, 64).unwrap(), b"after failover!");
+
+    // Restore by cloning a snapshot under the same id. `a` records the snapshot's state and
+    // reads newer data afterwards; the restored file equals the record in all but its tree.
+    post(&c, "/v1/fs/kf/snapshots", json!({ "id": "s", "name": "s" }));
+    reopen(&a, f);
+    assert!(reopen(&a, f));
+    put(&b, f, 0, b"newer than that");
+    assert_eq!(a.read_direct(f, 0, 64).unwrap(), b"newer than that");
+    c.client()
+        .request(Method::DELETE, "/v1/fs/kf", Body::Empty, Retry::Remove)
+        .unwrap();
+    post(
+        &c,
+        "/v1/fs-snapshots/s/clone",
+        json!({ "id": "kf", "name": "kf" }),
+    );
+    let before = stats(&a).dropped_changed;
+    refills(&a, f, "a restore under the same id");
+    assert_eq!(stats(&a).dropped_changed, before + 1);
+
+    // A snapshot mount keeps its cache.
+    let ro = mount(&c, "kf@s", keeping(OpsConfig::default()));
+    refills(&ro, f, "mounting a snapshot");
+    assert!(reopen(&ro, f));
+
+    // No metadata node answers: the open succeeds and drops.
+    c.meta.clear();
+    assert!(!reopen(&a, f));
+    assert_eq!(stats(&a).dropped_unavailable, 1);
+}
+
+#[test]
+fn keep_cache_works_with_direct_reads() {
+    let c = Cluster::start();
+    create_fs(&c, "kd");
+    let b = mount(&c, "kd", OpsConfig::default());
+    let f = new_file(&b, "f");
+    let data = pattern(300_000, 7);
+    put(&b, f, 0, &data);
+    let a = mount(&c, "kd", keeping(direct(None)));
+    refills(&a, f, "the first write");
+    assert_eq!(a.read(f, 0, data.len()).unwrap(), data);
+    assert_eq!(a.direct_fallbacks(), 0);
 }

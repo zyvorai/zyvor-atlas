@@ -22,7 +22,8 @@ kubectl -n atlas-native get secret atlas-native-api -o jsonpath='{.data.token}' 
 | `node.extentBytes`, `node.maxRequestBytes`, `node.tickMs`, `node.proposalTimeoutMs`, `node.erasureMinBytes`, `node.repairIntervalSecs`, `node.rebuildDelaySecs`, `node.rebuildBytesPerSec`, `node.scrubBytesPerSec`, `node.gcIntervalSecs` | see `values.yaml` | Map to the node config fields of the same name. |
 | `tiering.enabled` | false | Move cold extents to object storage. By default the chart creates an ObjectBucketClaim of `tiering.objectBucketClaim.storageClassName` (Ceph RGW through Rook) and the nodes read its endpoint, bucket and credentials. Set `tiering.endpoint`, `tiering.bucket` and `tiering.existingSecret` (keys `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`) to use any other S3-compatible store instead. |
 | `tiering.coldAfterSecs`, `tiering.intervalSecs`, `tiering.bytesPerSec`, `tiering.minExtentBytes`, `tiering.prefix`, `tiering.region` | see `values.yaml` | Map to `metadata.tiering` in the node config. |
-| `apiToken.existingSecret` | empty | Secret with key `token`; otherwise the chart creates `<fullname>-api` with a random token kept across upgrades (and on uninstall). |
+| `apiToken.existingSecret` | empty | Secret with key `token`; otherwise the chart creates `<fullname>-api` with a random token kept across upgrades (and on uninstall). Its holder is the cluster administrator. |
+| `scopedTokens.enabled` | `false` | Named tokens with roles; the chart's components get their own (`useForComponents`). Secret `<fullname>-api-tokens` or `scopedTokens.existingSecret`, one key per token. See [API tokens](../../../docs/NATIVE_NODE.md#api-tokens). |
 | `tls.enabled` | false | Mutual TLS for Raft and data-node traffic. The certificate must carry every pod name as a DNS SAN. |
 | `tls.existingSecret` / `tls.certManager.*` | empty / off | `ca.crt`, `tls.crt`, `tls.key`; or let cert-manager issue `<fullname>-tls` from `issuerRef` with the right SANs. |
 | `httpTls.enabled`, `httpTls.existingSecret` | off | HTTPS for the API (`tls.crt`, `tls.key`); probes switch to HTTPS. |
@@ -41,6 +42,7 @@ kubectl -n atlas-native get secret atlas-native-api -o jsonpath='{.data.token}' 
 | `replication.enabled`, `replication.target.*`, `replication.jobs` | false | Asynchronous replication of filesystems to a replica on another cluster ([`docs/NATIVE_REPLICATION.md`](../../../docs/NATIVE_REPLICATION.md)): one unprivileged `atlas-native-replicate` Deployment per job. Not compatible with `httpTls.requireClientCert` yet. |
 | `node.cacheInodes`, `node.storeCacheBytes` | 262144, 64 MiB | Memory bounds per metadata group: unchanged inodes kept in memory and the catalog store's page cache (node config `cache_inodes`, `store_cache_bytes`). |
 | `node.mallocArenaMax` | 0 | Sets `MALLOC_ARENA_MAX` in the node pods; 0 keeps glibc's default. |
+| `node.failureRestarts`, `node.failureWindowSecs`, `node.deviceFailureRestart` | 3, 3600, `last` | Restarts after a storage failure: how many per component per window, and whether a failed data device asks only when no device of the pod accepts writes (`last`), as soon as it fails (`any`), or `never` ([`docs/NATIVE_NODE.md`](../../../docs/NATIVE_NODE.md#failed-data-syncs)). |
 
 `values-edge.yaml` is a single-node, low-memory profile for edge sites (one pod, one copy per
 extent, small caches, a 256 MiB limit): `helm install edge deploy/helm/atlas-native -f

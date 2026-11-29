@@ -9,9 +9,30 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Added (atlas-native degraded writes)
+
+- `metadata.min_replicas` (unset by default): a replicated write commits with at least that many copies when data nodes are down, and the leader adds the missing copies when a node can take them. Older builds cannot replay a log once it has been used. In-process tests only (`docs/NATIVE_METADATA.md`).
+
+### Added (atlas-native spread placement)
+
+- `metadata.spread_placement` (off by default): new extents are spread over all eligible data nodes in proportion to their configured `free_bytes` (weighted rendezvous hashing), instead of always going to the same nodes when those values are equal. Existing data does not move; there is no rebalance. In-process tests only (`docs/NATIVE_METADATA.md`).
+
+### Added (native filesystems)
+
+- Opt-in `metadata.atomic_truncate` (off by default): a truncate into an extent is one replicated command, so no failure leaves the file half truncated. It is used only while every metadata node advertises it. Upgrade note: once it has been on, do not downgrade a metadata node or add an older one while a metadata log may hold the command; older builds cannot replay it (`docs/NATIVE_FS.md`, "Atomic truncate").
+
+### Fixed (native filesystems)
+
+- A filesystem snapshot taken during a truncate into an extent could hold the old size with a zeroed tail.
+
+### Added (native S3)
+
+- Conditional writes on the native S3 gateway (`If-None-Match: *`, `If-Match` on put, copy and multipart completion) are atomic across gateway replicas, through a new replicated compare-and-swap rename that also enforces retention locks atomically against writes. Object tagging (`Put/Get/DeleteObjectTagging`, `x-amz-tagging`). Conditional deletes and other unsupported condition forms now return `NotImplemented` instead of being ignored. Upgrade note: once the cluster has applied one such rename (the first S3 write after every metadata node is upgraded), do not downgrade metadata nodes (`docs/NATIVE_S3.md`, "Conditional writes").
+
 ### Changed
 
 - Supply-chain gate (`cargo deny`, failing on `main`): `kube` crates 5.1.0 to 5.2.0 in `Cargo.lock` (RUSTSEC-2026-0600 in `kube-client`); `deny.toml` allows this workspace's own licence, `LicenseRef-Zyvor-Production-2.0`, and ignores RUSTSEC-2026-0543 (`chrono` is unmaintained; moving to another library is not done).
+- Console redesign (foundation): one new design system (`ui/src/design/`, tokens `--a-*`) replaces the Soundings stylesheets; dark (true black) and light themes follow the OS by default with a persisted override (`data-theme` on the root element); new global nav with full-width section flyouts, section local nav and mobile sheet; restyled shared primitives, templates and tables; new sign-in and Overview pages, drawn with the graphics components in `ui/src/graphics`. Overview and the IOPS charts no longer pad or synthesise data when there is none, Overview renders alert titles as text instead of HTML, and its Ceph pool fill levels come from `ceph df` (`ui/src/lib/poolUsage.ts`) because `max_bytes` is available space there; the Ceph, pool detail and Observatory pages still divide by it. The CDN font stylesheets are gone (system fonts only). Page-specific restyling of the other views is still to come. See `docs/ATLAS_UI_CONTRACT.md`.
 - Dependency pass 2: `cargo update` (ahash, const-random, crypto-common, hyper 1.13 and others) and `kube` requirement 5.0 to 5.1 (the only newer release `cargo upgrade --incompatible` found; no major bumps are available). License header fix: `crates/atlas-io/src/gpu.rs`, `crates/atlas-io/tests/gpu.rs`, `docs/GPU.md` and `CHANGELOG.md` carried the wrong SPDX identifier, so `scripts/check-license-headers.sh` failed on main.
 - Dependency upgrade pass (`cargo update` plus majors, verified with clippy `-D warnings` on the workspace with `atlas-gateway/mcp`, the gateway lib and auth/MCP/gRPC/IdP tests, and `cargo check` of `kafka-lag`):
   - Major bumps: `jsonwebtoken` 11 to 12 (`EncodingKey::from_secret` / `DecodingKey::from_secret` now return `Result` and refuse an empty HMAC secret: the token mint and decode paths turn that into an error instead of signing with an empty key), `rdkafka` 0.39 to 0.40 (`kafka-lag` feature).
@@ -30,6 +51,7 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ### Added
 
+- Workspace change listing, "what did this agent change?" (`docs/NATIVE_FS.md#what-changed`): the paths a filesystem workspace created, modified, deleted or renamed since its base snapshot. Native node `GET /v1/fs/{fs}/changes` (leader, paginated, bounded, refused rather than truncated), `GET /workspaces/{id}/changes`, MCP tool `workspace_changes` (read-only; the read-only tool count goes from 54 to 55) and `atlasctl workspace-changes`. Metadata only, never file contents; no commit-back or merge. The fixture driver refuses instead of answering. Tested in-process; not run on a lab cluster or through a FUSE mount, and not measured on large trees.
 - Read-only operations reports (`docs/REPORTS.md`, research in `docs/RESEARCH.md` round 3): `GET /snapshots/hygiene` (failed, stuck, over-retained, old, orphan and lock-expiry findings; locked or protected snapshots are never called reclaimable), `GET /tenants/quota-headroom` (usage against quota per tenant, `ok`/`warning`/`critical`/`exceeded`/`unlimited`), `GET /schedules/coverage` (volumes with no enabled schedule, stalled, disabled, orphan, low-retention and unbounded schedules) and `GET|POST /ceph/health-explain` (22 Ceph health-check codes with meaning and first step; paste `ceph health detail -f json`; unknown codes are listed, not guessed). Operator role, `can_execute: false`, thresholds in `assumptions`, validated bounds. `atlasctl snapshot-hygiene`, `quota-headroom`, `schedule-coverage`, `ceph-health-explain`; `AtlasClient` methods of the same names.
 - Read-only planning reports (`docs/PLANNING.md`, research in `docs/RESEARCH.md`): `GET|POST /capacity/forecast` (time-to-full per pool by least squares, with trend, confidence, thresholds, and caps on pools, samples and NaN/negative input), `GET /dr/readiness` (0 to 100 score with explicit gaps: no peer, mirror errors, RPO over target, stale state, forced promote, no or stale failover drill; RTO reported as not measured) and `POST /maintenance/scrub-plan` (dry-run ordering of overdue scrubs in lanes; starts nothing). `atlasctl capacity-forecast`, `capacity-forecast-file`, `dr-readiness`, `scrub-plan`. No data-path, erasure-coding, Raft or format changes. No MCP tools were added (the MCP tool-count test is unchanged). Unit tested with fabricated inputs only; not exercised against a live cluster.
 - `GET /doctor` (and `atlasctl doctor` / `AtlasClient::doctor`): unauthenticated operator one-pager with readiness, inventory counts, open alerts, jobs by state and backend breakdown. Always HTTP 200; inspect `ok` (use `/readyz` when kubelet needs 503).

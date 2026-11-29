@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex, RwLock,
     },
     time::{Duration, Instant},
@@ -20,12 +20,13 @@ use crate::{
     gc,
     grant::GrantKey,
     metadata::{
-        Catalog, ExtentId, ExtentRef, MetaCommand, MetaError, ReplicaRef, SnapshotId, VolumeId,
+        Catalog, DeltaMap, DeltaRef, ExtentId, ExtentRef, MetaCommand, MetaError, ReplicaRef,
+        SnapshotId, VolumeId,
     },
     metrics::PromText,
     namespace::{FsOp, InodeKind},
     object::ObjectStore,
-    placement::{select_replicas, Node, PlacementPolicy},
+    placement::{select_replicas, select_replicas_spread, Node, PlacementPolicy},
     raft::RaftError,
     raft_server::RaftServer,
     store::{
@@ -36,23 +37,43 @@ use crate::{
     wal::{Wal, WalError, WalRecord},
 };
 
+mod changes;
+mod combiner;
+mod concurrent;
+mod content_tag;
+mod degraded;
+mod delta;
+mod devices;
 mod direct;
 mod export;
 mod files;
+mod fold_batch;
+mod folder;
 mod inflight;
 mod leases;
 mod locality;
 mod rebuild;
 mod replica;
 mod tier;
+use delta::{CellView, Scope};
+
+pub use changes::{
+    ChangeKind, ChangeLimits, ChangeSummary, ChangedField, FsChange, FsChangesPage,
+    DEFAULT_CHANGES_LIMIT, MAX_CHANGES_LIMIT,
+};
+pub use concurrent::CommitPoint;
+pub use delta::{DeltaConfig, DeltaPoint};
 pub use direct::{
     DirectCell, DirectCellDone, DirectCommit, DirectLease, DirectReplicaDone, DirectTarget,
 };
 pub use export::{check_export_name, ExportExtent, ExportInfo, ExportManifest, ExportStats};
 pub use files::{
     Attr, DirEntry, FileLayout, FsInfo, FsSnapshotInfo, FsStat, LayoutEc, LayoutExtent,
-    LayoutReplica, NewNode,
+    LayoutReplica, NewNode, TruncatePoint,
 };
+pub use fold_batch::MAX_FOLD_BATCH;
+pub(crate) use folder::nap;
+pub use folder::{run_folders, MAX_FOLD_CONCURRENCY};
 pub use leases::{now_ms, LockRequest, LockTable};
 pub use locality::{HostLocality, Locality, NodeLocality, PinReport};
 pub use rebuild::Degraded;
@@ -84,6 +105,35 @@ impl Target<'_> {
         })
     }
 
+    /// The base extent and deltas at grid cell `cell` as `c` has them, if the cell has data.
+    fn cell_view(&self, c: &Catalog, cell: u64) -> Result<Option<CellView>, NativeError> {
+        let (id, deltas) = match self {
+            Target::Volume(v) => c.volumes.get(*v).map_or((None, None), |v| {
+                (v.extents.get(&cell).cloned(), v.deltas.get(&cell).cloned())
+            }),
+            Target::File { fs, ino, .. } => match &c.fs_view(fs)?.inode(*ino)?.kind {
+                InodeKind::File {
+                    extents, deltas, ..
+                } => (extents.get(&cell).cloned(), deltas.get(&cell).cloned()),
+                _ => {
+                    return Err(
+                        MetaError::IsDir(format!("inode {ino} is not a regular file")).into(),
+                    )
+                }
+            },
+        };
+        let Some(base) = id.and_then(|id| c.extents.get(&id)) else {
+            return Ok(None);
+        };
+        Ok(Some(CellView {
+            base: ExtentRef {
+                logical_offset: cell,
+                ..base.extent.clone()
+            },
+            deltas: delta_extents(c, cell, deltas.as_deref().unwrap_or_default())?,
+        }))
+    }
+
     /// The extent currently at grid cell `cell`, if any.
     fn extent_at(&self, c: &Catalog, cell: u64) -> Result<Option<ExtentRef>, NativeError> {
         let id = match self {
@@ -105,6 +155,30 @@ impl Target<'_> {
             ..m.extent.clone()
         }))
     }
+}
+
+/// The extents a delta list names, each with the offset it applies at.
+fn delta_extents(
+    c: &Catalog,
+    cell: u64,
+    list: &[DeltaRef],
+) -> Result<Vec<(u64, ExtentRef)>, NativeError> {
+    list.iter()
+        .map(|d| {
+            c.extents
+                .get(&d.id)
+                .map(|m| {
+                    (
+                        d.at,
+                        ExtentRef {
+                            logical_offset: cell + d.at,
+                            ..m.extent.clone()
+                        },
+                    )
+                })
+                .ok_or_else(|| NativeError::NotFound(d.id.clone()))
+        })
+        .collect()
 }
 
 /// The replica index a read of extent `id` starts at (FNV-1a, stable across processes).
@@ -153,6 +227,9 @@ pub enum NativeError {
     Remote(String),
     #[error("read-only: {0}")]
     ReadOnly(String),
+    /// The write may or may not have happened; it was not retried.
+    #[error("outcome unknown: {0}")]
+    Unknown(String),
 }
 
 #[derive(Debug, Clone)]
@@ -199,6 +276,28 @@ pub struct EngineConfig {
     pub grant_key: Option<GrantKey>,
     /// The metadata group this engine serves: the group its direct-write grants are fenced as.
     pub meta_group: u32,
+    /// Delta writes ([`DeltaConfig`]).
+    pub delta_writes: DeltaConfig,
+    /// Let writes that create a cell's extent or replace all of it commit concurrently: they
+    /// hold the write lock only to propose, not while they wait for the commit
+    /// (`docs/NATIVE_METADATA.md`, "Concurrent commits"). Off by default.
+    pub concurrent_commits: bool,
+    /// Make a truncate into an extent one metadata command instead of two, so that no failure
+    /// leaves half of it, once every metadata node decodes the command. Off by default: a
+    /// build without it cannot read a log that holds one (`docs/NATIVE_FS.md`, "Atomic
+    /// truncate").
+    pub atomic_truncate: bool,
+    /// Spread new data over all eligible nodes in proportion to their configured `free_bytes`
+    /// ([`crate::placement::select_replicas_spread`]). Off by default: nodes with equal
+    /// `free_bytes` are then always preferred in id order. Data already stored does not move
+    /// when this changes or a node is added (`docs/NATIVE_METADATA.md`, "Spread placement").
+    pub spread_placement: bool,
+    /// Commit a replicated extent once at least this many of `placement.replicas` copies are
+    /// written, and add the rest when a node can take them, so that writes carry on while nodes
+    /// are down (`docs/NATIVE_METADATA.md`, "Degraded writes"). `None`, the default, requires
+    /// every copy. At least 2 unless `replicas` is 1. Takes effect only once every metadata
+    /// node decodes the commands it needs: a build without them cannot read a log that holds one.
+    pub min_replicas: Option<usize>,
 }
 
 /// See [`NativeEngine::data_reduction`].
@@ -239,8 +338,22 @@ impl EngineConfig {
             export_prefix: "atlas-native/".into(),
             grant_key: None,
             meta_group: 0,
+            delta_writes: DeltaConfig::default(),
+            // The test feature runs the existing tests with it on.
+            concurrent_commits: cfg!(feature = "concurrent-commits-test"),
+            atomic_truncate: cfg!(feature = "atomic-truncate-test"),
+            spread_placement: false,
+            min_replicas: None,
         }
     }
+}
+
+/// A command [`NativeEngine::commit_with`] proposed.
+enum Proposed {
+    /// Applied already, or there was nothing to propose.
+    Done,
+    /// In the Raft log at `index`, not necessarily applied.
+    Raft { index: u64, term: u64 },
 }
 
 /// Where the engine commits metadata.
@@ -260,7 +373,8 @@ pub enum MetaBackend {
 enum Meta {
     Local {
         catalog: Box<RwLock<Catalog>>,
-        wal: Mutex<Wal>,
+        /// Boxed, like the catalog, to keep the variants' sizes close.
+        wal: Box<Mutex<Wal>>,
         store: CatalogStore,
     },
     Raft {
@@ -291,6 +405,8 @@ struct NodeRuntime {
     spec: Node,
     devices: Vec<Arc<dyn BlockStore>>,
     health: NodeHealth,
+    /// One per device of `devices`.
+    device_health: Vec<devices::DeviceHealth>,
     /// Round-robin cursor striping new replicas across `devices`.
     next_device: std::sync::atomic::AtomicUsize,
 }
@@ -302,6 +418,8 @@ pub struct NodeStatus {
     /// Configured healthy and not inside an I/O-failure back-off window.
     pub up: bool,
     pub failures: u64,
+    /// Devices known to refuse writes until the node restarts.
+    pub failed_devices: Vec<usize>,
 }
 
 /// The kinds of catalog object an id can name.
@@ -351,12 +469,18 @@ pub struct NativeEngine {
     cfg: EngineConfig,
     nodes: Vec<NodeRuntime>,
     meta: Meta,
+    /// A write or sync of the local metadata log failed; the engine must be reopened.
+    log_failed: AtomicBool,
     /// Serializes writes that read what they overwrite (partial extents) through their commit,
-    /// and every write's commit; aligned whole-extent writes place their data without it.
+    /// and every write's commit; aligned whole-extent writes place their data without it. With
+    /// [`EngineConfig::concurrent_commits`], a write that reads nothing holds it only to
+    /// propose, not through its commit.
     write_lock: Mutex<()>,
+    concurrent: concurrent::Concurrent,
     truncates: files::Truncates,
     /// Free ranges held by placements whose commit hasn't applied yet.
     inflight: inflight::Inflight,
+    delta: delta::DeltaState,
     /// Leases clients hold to write data nodes directly, until they commit or expire.
     direct: direct::DirectWrites,
     /// One repair at a time, so two never write replacements for the same part.
@@ -413,6 +537,16 @@ impl NativeEngine {
         if cfg.extent_bytes == 0 {
             return Err(NativeError::Invalid("extent_bytes must be > 0".into()));
         }
+        cfg.delta_writes.validate()?;
+        if let Some(min) = cfg.min_replicas {
+            let all = cfg.placement.replicas;
+            if min > all || min < all.min(2) {
+                return Err(NativeError::Invalid(format!(
+                    "min_replicas {min} must be between {} and replicas ({all})",
+                    all.min(2)
+                )));
+            }
+        }
         if let Some((n, _)) = nodes.iter().find(|(_, d)| d.is_empty()) {
             return Err(NativeError::Invalid(format!(
                 "node {} has no devices",
@@ -423,6 +557,7 @@ impl NativeEngine {
             .into_iter()
             .map(|(spec, devices)| NodeRuntime {
                 spec,
+                device_health: devices.iter().map(|_| Default::default()).collect(),
                 devices,
                 health: NodeHealth::default(),
                 next_device: std::sync::atomic::AtomicUsize::new(0),
@@ -439,7 +574,7 @@ impl NativeEngine {
                 Meta::Local {
                     store,
                     catalog: Box::new(RwLock::new(catalog)),
-                    wal: Mutex::new(wal),
+                    wal: Box::new(Mutex::new(wal)),
                 }
             }
             MetaBackend::Raft { server, timeout } => Meta::Raft { server, timeout },
@@ -448,9 +583,12 @@ impl NativeEngine {
             cfg,
             nodes: runtimes,
             meta,
+            log_failed: AtomicBool::new(false),
             write_lock: Mutex::new(()),
+            concurrent: Default::default(),
             truncates: Default::default(),
             inflight: Default::default(),
+            delta: Default::default(),
             direct: Default::default(),
             repair_lock: Mutex::new(()),
             reads: Mutex::new(Default::default()),
@@ -566,7 +704,11 @@ impl NativeEngine {
             Ok(())
         };
         let target = Target::Volume(volume_id);
-        if self.write_aligned(&target, offset, data, in_bounds)? {
+        // Deltas first: they take no write lock to place their data.
+        if self.try_delta(&target, offset, data)? {
+            return Ok(());
+        }
+        if self.write_unlocked(&target, offset, data, in_bounds)? {
             return Ok(());
         }
         let _write = self
@@ -608,10 +750,11 @@ impl NativeEngine {
             let within = (pos - cell) as usize;
             let n = rest.len().min(grid as usize - within);
             let (part, tail) = rest.split_at(n);
-            let existing = self.with_catalog(|c| target.extent_at(c, cell))??;
+            // One look at the base and its deltas: the new base replaces both.
+            let existing = self.with_catalog(|c| target.cell_view(c, cell))??;
             let content = match existing {
-                Some(ext) if within > 0 || n < ext.len() => {
-                    let mut buf = self.read_extent(&ext)?;
+                Some(view) if within > 0 || n < view.base.len() => {
+                    let (_, mut buf) = self.read_view(view, Some(target))?;
                     if buf.len() < within + n {
                         buf.resize(within + n, 0);
                     }
@@ -646,15 +789,31 @@ impl NativeEngine {
         cells: &[(u64, std::borrow::Cow<[u8]>)],
         fence: u64,
     ) -> Result<(), NativeError> {
-        let alloc = self.lease()?;
+        let alloc = self.lease(fence)?;
         let (placed, shared) = self.place_cells(cells, fence, &alloc, true)?;
         match self.commit_cells(target, placed, shared, fence, &alloc) {
             Err(e) if is_stale_share(&e) => {
-                let alloc = self.lease()?;
+                let alloc = self.lease(fence)?;
                 let (placed, _) = self.place_cells(cells, fence, &alloc, false)?;
                 self.commit_cells(target, placed, Vec::new(), fence, &alloc)
             }
             r => r,
+        }
+    }
+
+    /// The writes that place their data without `write_lock`: whole grid cells, or with
+    /// concurrent commits every write that reads nothing back. False: not one of them.
+    fn write_unlocked(
+        &self,
+        target: &Target,
+        offset: u64,
+        data: &[u8],
+        in_bounds: impl Fn(&Catalog) -> Result<(), NativeError>,
+    ) -> Result<bool, NativeError> {
+        if self.cfg.concurrent_commits {
+            self.write_concurrent(target, offset, data, in_bounds)
+        } else {
+            self.write_aligned(target, offset, data, in_bounds)
         }
     }
 
@@ -690,7 +849,7 @@ impl NativeEngine {
             .enumerate()
             .map(|(i, chunk)| (offset + i as u64 * grid, chunk.into()))
             .collect();
-        let alloc = self.lease()?;
+        let alloc = self.lease(fence)?;
         let (placed, shared) = self.place_cells(&cells, fence, &alloc, true)?;
         let _write = self
             .write_lock
@@ -699,7 +858,7 @@ impl NativeEngine {
         self.with_catalog(&in_bounds)??;
         match self.commit_cells(target, placed, shared, fence, &alloc) {
             Err(e) if is_stale_share(&e) => {
-                let alloc = self.lease()?;
+                let alloc = self.lease(fence)?;
                 let (placed, _) = self.place_cells(&cells, fence, &alloc, false)?;
                 self.commit_cells(target, placed, Vec::new(), fence, &alloc)?;
             }
@@ -793,7 +952,7 @@ impl NativeEngine {
             let scanned: Vec<([u8; 32], ExtentId)> = self.with_catalog(|c| {
                 c.extents
                     .values()
-                    .filter(|m| !m.tombstoned && m.refs > 0)
+                    .filter(|m| !m.tombstoned && m.refs > 0 && !m.extent.delta)
                     .map(|m| (m.extent.content_sha(), m.extent.id.clone()))
                     .collect()
             })?;
@@ -811,7 +970,9 @@ impl NativeEngine {
                 .map(|(id, len)| {
                     id.as_ref()
                         .and_then(|id| c.extents.get(id))
-                        .filter(|m| !m.tombstoned && m.refs > 0 && m.extent.len() == *len)
+                        .filter(|m| {
+                            !m.tombstoned && m.refs > 0 && !m.extent.delta && m.extent.len() == *len
+                        })
                         .map(|m| m.extent.clone())
                 })
                 .collect()
@@ -863,12 +1024,25 @@ impl NativeEngine {
         alloc: &inflight::Lease<'_>,
     ) -> Result<(), NativeError> {
         let bytes: usize = placed_all.iter().map(|e| e.len()).sum();
+        let cmd = Self::cells_command(target, placed_all, shared);
+        self.commit(cmd, Some(fence))
+            .inspect_err(|e| alloc.settle(e))?;
+        self.telemetry.record_write(bytes);
+        Ok(())
+    }
+
+    /// The command that installs placed extents into `target`.
+    fn cells_command(
+        target: &Target,
+        placed_all: Vec<ExtentRef>,
+        shared: Vec<ExtentId>,
+    ) -> MetaCommand {
         let end = placed_all
             .iter()
             .map(|e| e.logical_offset + e.len() as u64)
             .max()
             .unwrap_or(0);
-        let cmd = match target {
+        match target {
             Target::Volume(volume_id) => MetaCommand::InstallExtents {
                 volume_id: volume_id.to_string(),
                 extents: placed_all,
@@ -885,11 +1059,7 @@ impl NativeEngine {
                     shared,
                 },
             },
-        };
-        self.commit(cmd, Some(fence))
-            .inspect_err(|e| alloc.settle(e))?;
-        self.telemetry.record_write(bytes);
-        Ok(())
+        }
     }
 
     /// Writes `chunk` to fresh replicas and commits it as the extent at `logical`.
@@ -900,7 +1070,7 @@ impl NativeEngine {
         chunk: &[u8],
         fence: u64,
     ) -> Result<(), NativeError> {
-        let alloc = self.lease()?;
+        let alloc = self.lease(fence)?;
         let extent = self.place_extent(chunk, fence, &alloc)?;
         self.commit_extent(target, logical, chunk.len(), extent, fence)
             .inspect_err(|e| alloc.settle(e))
@@ -930,11 +1100,37 @@ impl NativeEngine {
             return self.place_shards(scheme, payload, raw_len, content, fence, alloc);
         }
         let chunk = payload;
-        let needed = self.cfg.placement.replicas;
         let order = self.placement_order(chunk.len() as u64, |_| false);
-        if order.len() < needed {
+        let replicas = self.write_replicas(order, chunk, fence, alloc)?;
+        Ok(ExtentRef {
+            id: Uuid::new_v4().to_string(),
+            logical_offset: 0,
+            payload_len: chunk.len(),
+            raw_len,
+            checksum: checksum::sha256(chunk),
+            content,
+            replicas,
+            ec: None,
+            created_ms: now_ms(),
+            object: None,
+            delta: false,
+        })
+    }
+
+    /// Writes `chunk` to the configured number of nodes of `order` and returns the replicas:
+    /// all of them, or at least [`Self::write_floor`] when too few nodes take it.
+    fn write_replicas(
+        &self,
+        order: Vec<String>,
+        chunk: &[u8],
+        fence: u64,
+        alloc: &inflight::Lease<'_>,
+    ) -> Result<Vec<ReplicaRef>, NativeError> {
+        let needed = self.cfg.placement.replicas;
+        let floor = self.write_floor(fence)?;
+        if order.len() < floor {
             return Err(NativeError::InsufficientReplicas {
-                needed,
+                needed: floor,
                 found: order.len(),
             });
         }
@@ -966,24 +1162,56 @@ impl NativeEngine {
                 }
             }
         }
-        if replicas.len() < needed {
+        if replicas.len() < floor {
             return Err(NativeError::InsufficientReplicas {
-                needed,
+                needed: floor,
                 found: replicas.len(),
             });
         }
-        Ok(ExtentRef {
+        Ok(replicas)
+    }
+
+    /// Whether every device of a node takes writes of any length without padding them: only
+    /// such nodes hold deltas, since the padding of a block-aligned device would be lost.
+    fn byte_granular(&self, node_id: &str) -> bool {
+        let Ok(node) = self.node(node_id) else {
+            return false;
+        };
+        node.devices.iter().all(|d| match d.byte_granular() {
+            Ok(b) => b,
+            Err(_) => {
+                self.mark_down(node);
+                false
+            }
+        })
+    }
+
+    /// Writes a delta's bytes to plain replicas (never compressed, erasure-coded or shared).
+    /// `None` if too few nodes take byte-granular writes.
+    fn place_delta(
+        &self,
+        data: &[u8],
+        fence: u64,
+        alloc: &inflight::Lease<'_>,
+    ) -> Result<Option<ExtentRef>, NativeError> {
+        let order = self.placement_order(data.len() as u64, |n| !self.byte_granular(&n.id));
+        if order.len() < self.write_floor(fence)? {
+            return Ok(None);
+        }
+        let replicas = self.write_replicas(order, data, fence, alloc)?;
+        Ok(Some(ExtentRef {
             id: Uuid::new_v4().to_string(),
             logical_offset: 0,
-            payload_len: chunk.len(),
-            raw_len,
-            checksum: checksum::sha256(chunk),
-            content,
+            payload_len: data.len(),
+            raw_len: 0,
+            checksum: checksum::sha256(data),
+            content: None,
             replicas,
             ec: None,
             created_ms: now_ms(),
             object: None,
-        })
+            delta: true,
+        }))
     }
 
     /// Erasure-codes `chunk` and writes each shard to its own node (in parallel); a node that
@@ -1055,6 +1283,7 @@ impl NativeEngine {
             ec: Some(enc.layout),
             created_ms: now_ms(),
             object: None,
+            delta: false,
         })
     }
 
@@ -1094,15 +1323,16 @@ impl NativeEngine {
     /// Reads `len` bytes at any `offset` within the volume, across extents. Never-written ranges
     /// read as zeros.
     pub fn read(&self, volume_id: &str, offset: u64, len: usize) -> Result<Vec<u8>, NativeError> {
-        let extents = self.with_catalog(|c| {
+        let cells = self.with_catalog(|c| {
             let vol = c
                 .volumes
                 .get(volume_id)
                 .ok_or_else(|| NativeError::NotFound(volume_id.into()))?;
             let grid = self.cfg.extent_bytes as u64;
-            self.extents_in(c, &vol.extents, grid, vol.size_bytes, offset, len)
+            let maps = (&vol.extents, Some(&vol.deltas));
+            self.cells_in(c, maps, grid, vol.size_bytes, offset, len)
         })??;
-        self.read_range(extents, offset, len)
+        self.read_range(cells, offset, len, Some(&Target::Volume(volume_id)))
     }
 
     pub fn create_snapshot(
@@ -1120,14 +1350,14 @@ impl NativeEngine {
         volume_id: &str,
         name: impl Into<String>,
     ) -> Result<SnapshotId, NativeError> {
-        self.commit(
-            MetaCommand::CreateSnapshot {
-                id: id.clone(),
-                volume_id: volume_id.to_string(),
-                name: name.into(),
-            },
-            None,
-        )?;
+        let cmd = MetaCommand::CreateSnapshot {
+            id: id.clone(),
+            volume_id: volume_id.to_string(),
+            name: name.into(),
+        };
+        self.commit_folded(Scope::Volume(volume_id.to_string()), |fence| {
+            self.commit(cmd.clone(), fence)
+        })?;
         Ok(id)
     }
 
@@ -1172,7 +1402,7 @@ impl NativeEngine {
         offset: u64,
         len: usize,
     ) -> Result<Vec<u8>, NativeError> {
-        let extents = self.with_catalog(|c| {
+        let cells = self.with_catalog(|c| {
             let s = c
                 .snapshots
                 .get(snapshot_id)
@@ -1182,16 +1412,16 @@ impl NativeEngine {
             } else {
                 c.written_end(&s.extents)
             };
-            self.extents_in(
+            self.cells_in(
                 c,
-                &s.extents,
+                (&s.extents, None),
                 self.cfg.extent_bytes as u64,
                 size,
                 offset,
                 len,
             )
         })??;
-        self.read_range(extents, offset, len)
+        self.read_range(cells, offset, len, None)
     }
 
     /// What compression and sharing save, from the live catalog. `referenced_bytes` counts an
@@ -1220,28 +1450,38 @@ impl NativeEngine {
         })
     }
 
+    /// Reclaims dead extents. While delta writes are in use, one is reclaimed only after it has
+    /// been seen dead for [`DeltaConfig::gc_grace_ms`].
     pub fn gc_once(&self) -> Result<gc::GcStats, NativeError> {
-        if let Meta::Raft { server, timeout } = &self.meta {
-            // Candidates come from applied state; an extent already reclaimed by an applied-but-
-            // unseen entry would otherwise be proposed again and rejected.
-            server.leader_ready(*timeout)?;
-        }
-        let (candidates, free_before) =
-            self.with_catalog(|c| (gc::collect_candidates(c), c.free.total_bytes()))?;
+        let _pass = self
+            .delta
+            .reclaiming
+            .lock()
+            .map_err(|_| NativeError::Poisoned("gc"))?;
+        // Candidates come from applied state; an extent already reclaimed by an applied-but-
+        // unseen entry would otherwise be proposed again and rejected.
+        let term = match &self.meta {
+            Meta::Local { .. } => 0,
+            Meta::Raft { server, timeout } => server.leader_ready(*timeout)?,
+        };
+        let enabled = self.cfg.delta_writes.enabled;
+        let (candidates, free_before) = self.with_catalog(|c| {
+            let in_use = enabled || !c.dirty.is_empty();
+            let candidates: Vec<(ExtentId, bool)> = gc::collect_candidates(c)
+                .into_iter()
+                .map(|id| {
+                    let graced = in_use || c.extents.get(&id).is_some_and(|m| m.extent.delta);
+                    (id, graced)
+                })
+                .collect();
+            (candidates, c.free.total_bytes())
+        })?;
         let mut stats = gc::GcStats {
             candidates: candidates.len() as u64,
             ..Default::default()
         };
-        for eid in candidates {
-            let object =
-                self.with_catalog(|c| c.extents.get(&eid).and_then(|e| e.extent.object.clone()))?;
-            self.commit(MetaCommand::MarkExtentReclaimed { extent_id: eid }, None)?;
-            stats.reclaimed += 1;
-            // A failed delete leaves an orphan for the next tiering pass's sweep.
-            if let (Some(key), Some(store)) = (object, &self.cfg.objects) {
-                let _ = store.delete(&key);
-            }
-        }
+        let ripe = self.ripe(term, candidates)?;
+        self.reclaim(&ripe, term, |batch| stats.reclaimed += batch.len() as u64)?;
         stats.freed_bytes = self.free_bytes()?.saturating_sub(free_before);
         self.telemetry.gc_reclaimed(stats.reclaimed);
         Ok(stats)
@@ -1249,10 +1489,13 @@ impl NativeEngine {
 
     /// Scrubs every extent (reads each replica and verifies its checksum) and re-replicates
     /// replicas that are unreachable or corrupt onto healthy nodes, preserving host diversity.
-    /// Under Raft only the leader's engine can repair. Writers are held off only while a
-    /// replacement is placed and committed, not for the whole scan.
+    /// Parts on devices that refuse writes are moved to ones that accept them, whether or not
+    /// they still read back. Under Raft only the leader's engine can repair. Writers are held off
+    /// only while a replacement is placed and committed, not for the whole scan.
     pub fn repair_once(&self) -> Result<RepairStats, NativeError> {
         let fence = self.write_fence()?;
+        self.probe_devices();
+        let failed = self.failed_devices(Duration::ZERO);
         let _repair = self
             .repair_lock
             .lock()
@@ -1260,17 +1503,19 @@ impl NativeEngine {
         let ids: Vec<String> = self.with_catalog(|c| c.extents.keys().cloned().collect())?;
         let mut st = RepairStats::default();
         for id in ids {
-            self.repair_extent_with(&id, &BTreeSet::new(), fence, &mut st)?;
+            self.repair_extent_with(&id, &BTreeSet::new(), &failed, fence, &mut st)?;
         }
         Ok(st)
     }
 
     /// Checks one extent and rebuilds its bad parts. Parts on `lost` nodes count as bad without
-    /// being read. An extent that no longer exists is skipped.
+    /// being read. Parts on `failed` devices are read, and may be the source, but are moved. An
+    /// extent that no longer exists is skipped.
     fn repair_extent_with(
         &self,
         id: &str,
         lost: &BTreeSet<String>,
+        failed: &BTreeSet<(String, usize)>,
         fence: u64,
         st: &mut RepairStats,
     ) -> Result<(), NativeError> {
@@ -1278,6 +1523,7 @@ impl NativeEngine {
             return Ok(());
         };
         st.extents_checked += 1;
+        let on_failed = |r: &ReplicaRef| failed.contains(&(r.node_id.clone(), r.device_index));
         if let Some(ec) = &ext.ec {
             let shards: Vec<Option<Vec<u8>>> = (0..ec.shards())
                 .map(|i| {
@@ -1289,7 +1535,11 @@ impl NativeEngine {
                     shard
                 })
                 .collect();
-            let bad: Vec<usize> = (0..shards.len()).filter(|i| shards[*i].is_none()).collect();
+            // Missing shards first: they are what the extent's redundancy waits for.
+            let mut bad: Vec<usize> = (0..shards.len()).filter(|i| shards[*i].is_none()).collect();
+            bad.extend(
+                (0..shards.len()).filter(|i| shards[*i].is_some() && on_failed(&ext.replicas[*i])),
+            );
             if bad.is_empty() {
                 return Ok(());
             }
@@ -1305,6 +1555,7 @@ impl NativeEngine {
         }
         let mut good: Option<Vec<u8>> = None;
         let mut bad = Vec::new();
+        let mut moving = Vec::new();
         for r in &ext.replicas {
             let Some((node, device)) = self
                 .nodes
@@ -1320,26 +1571,32 @@ impl NativeEngine {
                     st.bytes_read += buf.len() as u64;
                     self.mark_up(node);
                     good.get_or_insert(buf);
+                    if on_failed(r) {
+                        moving.push(r.clone());
+                    }
                 }
                 Ok(_) => {
                     self.telemetry.checksum_failure();
                     bad.push(r.clone());
                 }
-                Err(_) => {
-                    self.mark_down(node);
+                Err(e) => {
+                    self.read_failed(node, r.device_index, &e);
                     bad.push(r.clone());
                 }
             }
         }
-        if bad.is_empty() {
-            return Ok(());
-        }
+        bad.append(&mut moving);
         let Some(data) = good else {
-            st.unrecoverable += 1;
+            if !bad.is_empty() {
+                st.unrecoverable += 1;
+            }
             return Ok(());
         };
-        let bad = bad.into_iter().map(|r| (r, data.as_slice())).collect();
-        self.replace_replicas(&ext, bad, fence, st)
+        if !bad.is_empty() {
+            let bad = bad.into_iter().map(|r| (r, data.as_slice())).collect();
+            self.replace_replicas(&ext, bad, fence, st)?;
+        }
+        self.add_missing_replicas(&ext, &data, lost, fence, st)
     }
 
     /// Writes each bad replica's (or shard's) bytes to a new node that holds no other part of
@@ -1378,9 +1635,10 @@ impl NativeEngine {
             let order = self.placement_order(data.len() as u64, |n| {
                 taken_nodes.contains(n.id.as_str())
                     || (distinct && taken_hosts.contains(n.failure_domain.host.as_str()))
+                    || (ext.delta && !self.byte_granular(&n.id))
             });
             let mut placed = None;
-            let alloc = self.lease()?;
+            let alloc = self.lease(fence)?;
             for node_id in order {
                 if let Some(r) = self.place_replica(&node_id, fence, data, &alloc)? {
                     placed = Some(r);
@@ -1465,6 +1723,19 @@ impl NativeEngine {
         })
     }
 
+    /// A copy of the applied catalog (for tests).
+    #[doc(hidden)]
+    pub fn catalog_copy(&self) -> Result<Catalog, NativeError> {
+        self.with_catalog(Catalog::clone)
+    }
+
+    /// See [`Catalog::check_delta_invariants`] (for tests).
+    #[doc(hidden)]
+    pub fn check_delta_invariants(&self) -> Result<(), NativeError> {
+        self.with_catalog(Catalog::check_delta_invariants)?
+            .map_err(NativeError::Invalid)
+    }
+
     /// Current per-node health.
     pub fn node_status(&self) -> Vec<NodeStatus> {
         self.nodes
@@ -1473,6 +1744,7 @@ impl NativeEngine {
                 id: n.spec.id.clone(),
                 up: self.is_up(n),
                 failures: n.health.failures.load(Ordering::Relaxed),
+                failed_devices: self.known_failed(n),
             })
             .collect()
     }
@@ -1527,8 +1799,19 @@ impl NativeEngine {
                 )
             })?;
         let wal_records = self.wal_records()?;
+        let (dirty_cells, delta) = self.with_catalog(|c| (c.dirty.len(), c.delta_totals))?;
         let mut p = PromText::new();
         for (name, help, v) in [
+            (
+                "atlas_native_concurrent_commits_total",
+                "Writes committed without holding the write lock for the commit.",
+                t.concurrent_commits,
+            ),
+            (
+                "atlas_native_concurrent_commit_conflicts_total",
+                "Such writes whose cell changed before they could be proposed.",
+                t.concurrent_conflicts,
+            ),
             ("atlas_native_reads_total", "Extent reads served.", t.reads),
             ("atlas_native_writes_total", "Extents written.", t.writes),
             (
@@ -1586,9 +1869,66 @@ impl NativeEngine {
                 "Bytes those writes did not have to store.",
                 t.dedup_saved_bytes,
             ),
+            (
+                "atlas_native_delta_writes_total",
+                "Writes committed as deltas.",
+                t.delta_writes,
+            ),
+            (
+                "atlas_native_delta_folds_total",
+                "Cells folded into a new base extent.",
+                t.delta_folds,
+            ),
+            (
+                "atlas_native_delta_fallbacks_total",
+                "Eligible writes that rewrote their cell instead.",
+                t.delta_fallbacks,
+            ),
+            (
+                "atlas_native_delta_fold_conflicts_total",
+                "Folds the catalog rejected, normally because the cell changed first.",
+                t.delta_fold_conflicts,
+            ),
+            (
+                "atlas_native_delta_folded_deltas_total",
+                "Deltas consumed by committed folds.",
+                t.delta_folded_deltas,
+            ),
         ] {
             p.single(name, "counter", help, v);
         }
+        let timers = &self.telemetry;
+        for (name, help, phases) in [
+            (
+                "atlas_native_delta_write_seconds",
+                "Delta write attempts: time to replicate the bytes and to commit them.",
+                &[
+                    ("replicate", &timers.delta_replicate),
+                    ("commit", &timers.delta_commit),
+                ][..],
+            ),
+            (
+                "atlas_native_delta_fold_seconds",
+                "Fold attempts: time to read the cell, write the new base and commit it.",
+                &[
+                    ("read", &timers.fold_read),
+                    ("write", &timers.fold_write),
+                    ("commit", &timers.fold_commit),
+                ][..],
+            ),
+        ] {
+            p.family(name, "histogram", help);
+            for (phase, h) in phases {
+                p.histogram(name, &[("phase", phase)], &h.snapshot());
+            }
+        }
+        let name = "atlas_native_delta_fold_batch_cells";
+        p.family(
+            name,
+            "histogram",
+            "Folds in each batched fold command that reached the log.",
+        )
+        .size_histogram(name, &[], &timers.fold_batch.snapshot());
         p.single(
             "atlas_native_metadata_applied_index",
             "gauge",
@@ -1630,6 +1970,30 @@ impl NativeEngine {
             "gauge",
             "Bytes of the live extents held in object storage.",
             tiered_bytes,
+        );
+        p.single(
+            "atlas_native_delta_dirty_cells",
+            "gauge",
+            "Cells with pending deltas.",
+            dirty_cells,
+        );
+        p.single(
+            "atlas_native_delta_pending",
+            "gauge",
+            "Deltas not folded yet.",
+            delta.pending,
+        );
+        p.single(
+            "atlas_native_delta_pending_bytes",
+            "gauge",
+            "Device bytes (summed over replicas) of pending deltas.",
+            delta.pending_bytes,
+        );
+        p.single(
+            "atlas_native_dead_bytes",
+            "gauge",
+            "Device bytes (summed over replicas) of dead extents not reclaimed yet.",
+            delta.dead_bytes,
         );
         p.single(
             "atlas_native_client_sessions",
@@ -1694,7 +2058,39 @@ impl NativeEngine {
                 st.failures,
             );
         }
+        p.family(
+            "atlas_native_node_failed_devices",
+            "gauge",
+            "Devices of each node known to refuse writes until it restarts.",
+        );
+        for st in self.node_status() {
+            p.sample(
+                "atlas_native_node_failed_devices",
+                &[("node", st.id.as_str())],
+                st.failed_devices.len() as u64,
+            );
+        }
         Ok(p.finish())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_log_sync(&self, sync: Box<dyn crate::device::DeviceSync>) {
+        if let Meta::Local { wal, .. } = &self.meta {
+            wal.lock().unwrap().set_sync(sync);
+        }
+    }
+
+    /// The replicas of every referenced extent.
+    #[cfg(test)]
+    pub(crate) fn extent_replicas(&self) -> Vec<Vec<ReplicaRef>> {
+        self.with_catalog(|c| {
+            c.extents
+                .values()
+                .filter(|m| !m.tombstoned && m.refs > 0)
+                .map(|m| m.extent.replicas.clone())
+                .collect()
+        })
+        .unwrap()
     }
 
     /// Persists the catalog and drops every WAL record it covers. Returns the records removed.
@@ -1715,7 +2111,15 @@ impl NativeEngine {
             .write()
             .map_err(|_| NativeError::Poisoned("catalog"))?;
         store.checkpoint(&mut c)?;
-        Ok(wal.compact_through(c.applied_index)?)
+        let removed = wal.compact_through(c.applied_index);
+        self.note_log_failure(&wal);
+        Ok(removed?)
+    }
+
+    fn note_log_failure(&self, wal: &Wal) {
+        if wal.check().is_err() {
+            self.log_failed.store(true, Ordering::SeqCst);
+        }
     }
 
     fn is_up(&self, n: &NodeRuntime) -> bool {
@@ -1748,24 +2152,32 @@ impl NativeEngine {
     }
 
     /// Every eligible node not excluded by `skip`, in placement preference order (rack spread
-    /// first, distinct hosts when the policy requires them).
+    /// first, distinct hosts when the policy requires them). A node is eligible while it is up
+    /// and one of its devices is not backed off.
     fn placement_order(&self, len: u64, skip: impl Fn(&Node) -> bool) -> Vec<String> {
         let specs: Vec<Node> = self
             .nodes
             .iter()
-            .filter(|n| self.is_up(n) && !skip(&n.spec))
+            .filter(|n| self.is_up(n) && self.has_offered_device(n) && !skip(&n.spec))
             .map(|n| n.spec.clone())
             .collect();
         let policy = PlacementPolicy {
             replicas: specs.len(),
             ..self.cfg.placement
         };
-        select_replicas(&specs, len, policy)
+        if self.cfg.spread_placement {
+            // A key of its own for every extent placed.
+            select_replicas_spread(&specs, len, policy, Uuid::new_v4().as_bytes())
+        } else {
+            select_replicas(&specs, len, policy)
+        }
     }
 
-    /// Writes one replica of `data` to `node_id`, reusing free space when there is some. An I/O
-    /// failure backs the node off and returns `None` so the caller can try the next node; a
-    /// fenced write means this engine was deposed and is returned as an error.
+    /// Writes one replica of `data` to a device of `node_id`, reusing free space when there is
+    /// some. A device that fails is backed off and the node's next one tried. A node that cannot
+    /// be reached, or whose only device failed, is backed off. Returns `None` if no device took
+    /// the data, so the caller can try the next node; a fenced write means this engine was
+    /// deposed and is returned as an error.
     fn place_replica(
         &self,
         node_id: &str,
@@ -1775,29 +2187,42 @@ impl NativeEngine {
     ) -> Result<Option<ReplicaRef>, NativeError> {
         let node = self.node(node_id)?;
         let len = data.len() as u64;
-        let device_index = node.next_device.fetch_add(1, Ordering::Relaxed) % node.devices.len();
-        let free_off = alloc.take(node_id, device_index, len)?;
-        let device = &node.devices[device_index];
-        let written = match free_off {
-            Some(off) => device.write_at(fence, off, data).map(|()| off),
-            None => device.append(fence, data),
-        };
-        match written {
-            Ok(offset) => {
-                self.mark_up(node);
-                Ok(Some(ReplicaRef {
-                    node_id: node_id.to_string(),
-                    device_index,
-                    offset,
-                }))
+        for device_index in self.device_order(node) {
+            match self.device_usable(node, device_index) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(_) => {
+                    self.mark_down(node);
+                    return Ok(None);
+                }
             }
-            Err(e @ NativeError::Fenced { .. }) => Err(e),
-            Err(_) => {
-                self.mark_down(node);
-                self.telemetry.replica_write_failure();
-                Ok(None)
+            let free_off = alloc.take(node_id, device_index, len)?;
+            let device = &node.devices[device_index];
+            let written = match free_off {
+                Some(off) => device.write_at(fence, off, data).map(|()| off),
+                None => device.append(fence, data),
+            };
+            match written {
+                Ok(offset) => {
+                    self.mark_up(node);
+                    return Ok(Some(ReplicaRef {
+                        node_id: node_id.to_string(),
+                        device_index,
+                        offset,
+                    }));
+                }
+                Err(e @ NativeError::Fenced { .. }) => return Err(e),
+                Err(e) => {
+                    self.telemetry.replica_write_failure();
+                    if devices::node_unreachable(device.as_ref(), &e) {
+                        self.mark_down(node);
+                        return Ok(None);
+                    }
+                    self.device_write_failed(node, device_index);
+                }
             }
         }
+        Ok(None)
     }
 
     fn node(&self, node_id: &str) -> Result<&NodeRuntime, NativeError> {
@@ -1819,16 +2244,17 @@ impl NativeEngine {
         }
     }
 
-    /// The extents of a map overlapping `[offset, offset + len)`, which must lie within `size`.
-    fn extents_in(
+    /// The cells of an extent map overlapping `[offset, offset + len)`, which must lie within
+    /// `size`, each with its deltas: one look at the catalog for the whole range.
+    fn cells_in(
         &self,
         c: &Catalog,
-        extents: &std::collections::BTreeMap<u64, String>,
+        (extents, deltas): (&BTreeMap<u64, ExtentId>, Option<&DeltaMap>),
         grid: u64,
         size: u64,
         offset: u64,
         len: usize,
-    ) -> Result<Vec<ExtentRef>, NativeError> {
+    ) -> Result<Vec<CellView>, NativeError> {
         let end = offset
             .checked_add(len as u64)
             .filter(|e| *e <= size)
@@ -1842,42 +2268,50 @@ impl NativeEngine {
             .map(|(at, eid)| {
                 // The catalog keeps one ExtentRef per extent id, but a shared extent can sit at
                 // a different offset in each file or volume that references it.
-                c.extents
+                let base = c
+                    .extents
                     .get(eid)
                     .map(|m| ExtentRef {
                         logical_offset: *at,
                         ..m.extent.clone()
                     })
-                    .ok_or_else(|| NativeError::NotFound(eid.clone()))
+                    .ok_or_else(|| NativeError::NotFound(eid.clone()))?;
+                let list = deltas.and_then(|d| d.get(at));
+                Ok(CellView {
+                    base,
+                    deltas: delta_extents(c, *at, list.map_or(&[][..], Vec::as_slice))?,
+                })
             })
             .collect()
     }
 
-    /// One past the last byte any extent of the map covers.
+    /// The bytes of `[offset, offset + len)` from `cells`; ranges no cell covers are zeros.
+    /// `source` is where to look a cell up again if it changes while it is read.
     fn read_range(
         &self,
-        extents: Vec<ExtentRef>,
+        cells: Vec<CellView>,
         offset: u64,
         len: usize,
+        source: Option<&Target>,
     ) -> Result<Vec<u8>, NativeError> {
         let mut out = vec![0u8; len];
         let end = offset + len as u64;
-        let wanted: Vec<(ExtentRef, u64, u64)> = extents
+        let wanted: Vec<CellView> = cells
             .into_iter()
-            .filter_map(|ext| {
-                let start = ext.logical_offset.max(offset);
-                let stop = (ext.logical_offset + ext.len() as u64).min(end);
-                (start < stop).then_some((ext, start, stop))
+            .filter(|v| {
+                let at = v.base.logical_offset;
+                at.max(offset) < (at + v.base.len() as u64).min(end)
             })
             .collect();
+        // `Target` holds only borrowed ids, so each reader can have the reference.
         for window in wanted.chunks(READ_PARALLELISM) {
             let bufs: Vec<Result<Vec<u8>, NativeError>> = if window.len() == 1 {
-                vec![self.read_extent(&window[0].0)]
+                vec![self.read_view(window[0].clone(), source).map(|r| r.1)]
             } else {
                 std::thread::scope(|s| {
                     let handles: Vec<_> = window
                         .iter()
-                        .map(|(ext, _, _)| s.spawn(|| self.read_extent(ext)))
+                        .map(|v| s.spawn(move || self.read_view(v.clone(), source).map(|r| r.1)))
                         .collect();
                     handles
                         .into_iter()
@@ -1888,15 +2322,61 @@ impl NativeEngine {
                         .collect()
                 })
             };
-            for ((ext, start, stop), buf) in window.iter().zip(bufs) {
+            for (view, buf) in window.iter().zip(bufs) {
                 let buf = buf?;
-                out[(start - offset) as usize..(stop - offset) as usize].copy_from_slice(
-                    &buf[(start - ext.logical_offset) as usize
-                        ..(stop - ext.logical_offset) as usize],
-                );
+                let at = view.base.logical_offset;
+                let start = at.max(offset);
+                // A cell looked up again may have become shorter (a truncate).
+                let stop = (at + buf.len() as u64).min(end);
+                if start < stop {
+                    out[(start - offset) as usize..(stop - offset) as usize]
+                        .copy_from_slice(&buf[(start - at) as usize..(stop - at) as usize]);
+                }
             }
         }
         Ok(out)
+    }
+
+    /// Builds a command from the catalog it will apply on (under Raft, the applied one plus
+    /// every entry proposed so far) and proposes it in `term`, with nothing in between.
+    /// `build` returning `None` proposes nothing.
+    fn commit_with(
+        &self,
+        term: u64,
+        build: impl FnOnce(&Catalog) -> Option<MetaCommand>,
+    ) -> Result<Proposed, NativeError> {
+        match &self.meta {
+            Meta::Local {
+                catalog,
+                wal,
+                store,
+            } => {
+                let mut wal = wal.lock().map_err(|_| NativeError::Poisoned("wal"))?;
+                // As in [`Self::commit`]: nothing is applied once the log has failed.
+                wal.check()?;
+                let mut c = catalog
+                    .write()
+                    .map_err(|_| NativeError::Poisoned("catalog"))?;
+                if let Some(command) = build(&c) {
+                    self.commit_local(&mut c, &mut wal, store, command)?;
+                }
+                Ok(Proposed::Done)
+            }
+            Meta::Raft { server, .. } => Ok(match server.propose_with(term, build)? {
+                Some(index) => Proposed::Raft { index, term },
+                None => Proposed::Done,
+            }),
+        }
+    }
+
+    /// Waits for what [`Self::commit_with`] proposed to apply.
+    fn await_commit(&self, proposed: Proposed) -> Result<(), NativeError> {
+        if let (Meta::Raft { server, timeout }, Proposed::Raft { index, term }) =
+            (&self.meta, proposed)
+        {
+            server.wait_applied(index, term, *timeout)?;
+        }
+        Ok(())
     }
 
     /// `fence` is the term data was written under; a Raft proposal is refused if leadership
@@ -1917,9 +2397,23 @@ impl NativeEngine {
             }
         };
         let mut wal = wal.lock().map_err(|_| NativeError::Poisoned("wal"))?;
+        // Before anything is applied: the rollback below replays the log up to this command's
+        // index, which after an earlier failure would bring the unacknowledged record back.
+        wal.check()?;
         let mut c = catalog
             .write()
             .map_err(|_| NativeError::Poisoned("catalog"))?;
+        self.commit_local(&mut c, &mut wal, store, command)
+    }
+
+    /// Applies `command` to the local catalog and logs it, with both locks held.
+    fn commit_local(
+        &self,
+        c: &mut Catalog,
+        wal: &mut Wal,
+        store: &CatalogStore,
+        command: MetaCommand,
+    ) -> Result<(), NativeError> {
         let index = wal.last_index() + 1;
         let term = c.current_term.max(1);
         let rec = WalRecord {
@@ -1942,16 +2436,22 @@ impl NativeEngine {
             return Err(e.into());
         }
         if let Err(e) = wal.append(&rec) {
-            // Whether the record reached disk is unknown: reload what a restart would see.
-            let (disk, reopened) = load_local(&self.cfg.root, store)?;
-            *c = disk;
-            *wal = reopened;
+            // Whether the record reached disk is unknown, and neither reading the log back nor
+            // syncing it again would tell: the page cache may hold what the disk does not. The
+            // log stays failed, so nothing more commits until the engine is reopened, and the
+            // catalog goes back to the records acknowledged before this one.
+            self.note_log_failure(wal);
+            if let Ok(acknowledged) = load_catalog(&self.cfg.root, store, wal, index) {
+                *c = acknowledged;
+            }
             return Err(e.into());
         }
         if self.cfg.wal_compact_after > 0 && wal.len() >= self.cfg.wal_compact_after {
             // Once the store durably covers `index`, every record up to it is redundant.
-            store.checkpoint(&mut c)?;
-            wal.compact_through(index)?;
+            store.checkpoint(c)?;
+            let compacted = wal.compact_through(index);
+            self.note_log_failure(wal);
+            compacted?;
         }
         Ok(())
     }
@@ -2023,7 +2523,8 @@ impl NativeEngine {
             })
             .collect();
         // Backed-off nodes are tried last rather than skipped: they may be the only copy left.
-        order.sort_by_key(|(_, n)| !self.is_up(n));
+        // So are devices that refuse writes, after the other replicas on nodes that are up.
+        order.sort_by_key(|(r, n)| (!self.is_up(n), self.is_failed(n, r.device_index)));
         let mut failed = false;
         for (r, node) in order {
             let Some(device) = node.devices.get(r.device_index) else {
@@ -2039,7 +2540,7 @@ impl NativeEngine {
                     return Ok(buf);
                 }
                 Ok(_) => self.telemetry.checksum_failure(),
-                Err(_) => self.mark_down(node),
+                Err(e) => self.read_failed(node, r.device_index, &e),
             }
             failed = true;
         }
@@ -2117,8 +2618,8 @@ impl NativeEngine {
                 self.telemetry.checksum_failure();
                 None
             }
-            Err(_) => {
-                self.mark_down(node);
+            Err(e) => {
+                self.read_failed(node, r.device_index, &e);
                 None
             }
         }
@@ -2128,15 +2629,26 @@ impl NativeEngine {
 /// The checkpointed catalog plus every WAL record past it.
 fn load_local(root: &Path, store: &CatalogStore) -> Result<(Catalog, Wal), NativeError> {
     fs::create_dir_all(root)?;
-    let mut catalog = load_checkpoint(root, store)?;
     let mut wal = Wal::open(root.join("wal"))?;
+    let catalog = load_catalog(root, store, &wal, u64::MAX)?;
+    wal.raise_floor(catalog.applied_index);
+    Ok((catalog, wal))
+}
+
+/// The checkpointed catalog plus the WAL records past it with an index below `before`.
+fn load_catalog(
+    root: &Path,
+    store: &CatalogStore,
+    wal: &Wal,
+    before: u64,
+) -> Result<Catalog, NativeError> {
+    let mut catalog = load_checkpoint(root, store)?;
     for rec in wal.replay::<MetaCommand>()? {
-        if rec.index > catalog.applied_index {
+        if rec.index > catalog.applied_index && rec.index < before {
             catalog.apply(rec.term, rec.index, &rec.command)?;
         }
     }
-    wal.raise_floor(catalog.applied_index);
-    Ok((catalog, wal))
+    Ok(catalog)
 }
 
 /// Whether the catalog rejected a commit because an extent it was told to share was freed.

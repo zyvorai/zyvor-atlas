@@ -22,11 +22,11 @@ use serde_json::json;
 
 use crate::{
     data_node::{DataAuth, DataNodeServer, DataServe, RemoteDevice},
-    device::BlockStore,
+    device::{BlockStore, FailedDevice},
     ec::EcScheme,
     engine::{
-        check_export_name, EngineConfig, MetaBackend, NativeEngine, NativeError, ObjectKind,
-        RepairStats, TierPolicy, TierStats,
+        check_export_name, nap, run_folders, DeltaConfig, EngineConfig, MetaBackend, NativeEngine,
+        NativeError, ObjectKind, RepairStats, TierPolicy, TierStats,
     },
     gc::GcStats,
     grant::GrantKey,
@@ -35,15 +35,19 @@ use crate::{
     metrics::{self, PromText},
     object::{DirObjectStore, ObjectStore},
     placement::{FailureDomain, Node, PlacementPolicy},
+    prealloc::{open_device, PreallocConfig},
     raft::{RaftConfig, RaftError, Role},
     raft_server::{RaftMux, RaftServer},
-    raw::{open_store, DeviceBackend},
+    raw::DeviceBackend,
     rebuild::{Pacer, RebuildConfig, RebuildStatus, Rebuilder},
+    restart::{RestartPolicy, Restarts},
     tls::{TlsIdentity, TlsPaths},
 };
 
+mod authz;
 mod cache_leases;
 mod fs_api;
+mod health;
 mod shards;
 mod transfers;
 
@@ -53,9 +57,15 @@ pub struct NodeConfig {
     pub node_id: String,
     pub data_dir: PathBuf,
     pub http_listen: SocketAddr,
-    /// File holding a bearer token required on every `/v1/*` request.
+    /// File holding a bearer token required on every `/v1/*` request. Its holder is the
+    /// administrator: it may call everything.
     #[serde(default)]
     pub api_token_file: Option<PathBuf>,
+    /// JSON list of named tokens limited to roles and, optionally, to filesystems and volumes
+    /// (`docs/NATIVE_NODE.md`, "API tokens"). With it, every `/v1/*` request needs one of
+    /// these or the `api_token_file` token.
+    #[serde(default)]
+    pub api_tokens_file: Option<PathBuf>,
     /// Mutual TLS for the Raft and data-node transports (not the HTTP endpoint).
     #[serde(default)]
     pub tls: Option<TlsFiles>,
@@ -104,6 +114,10 @@ pub struct DataNodeRole {
     /// Devices to serve, in index order. Empty: one `file` device at `<data_dir>/data/nvme0.data`.
     #[serde(default)]
     pub devices: Vec<DeviceConfig>,
+    /// Zero each `file` device ahead of its appends (`docs/NATIVE_NODE.md`,
+    /// "Preallocation"); off by default.
+    #[serde(default)]
+    pub preallocate: PreallocConfig,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -148,12 +162,35 @@ pub struct MetadataRole {
     /// On: the reduction report says so. Writes do not share across groups yet (`cdc`).
     #[serde(default)]
     pub cross_group_dedup: bool,
+    /// Writes that create a cell's extent or replace all of it hold the group's write lock only
+    /// to propose, not while they wait for the commit (`docs/NATIVE_METADATA.md`, "Concurrent
+    /// commits"); off by default. It takes effect on the node that leads a group.
+    #[serde(default)]
+    pub concurrent_commits: Option<bool>,
+    /// A truncate into an extent is one metadata command once every metadata node decodes it,
+    /// so no failure leaves half of it (`docs/NATIVE_FS.md`, "Atomic truncate"); off by
+    /// default, because a build without the command cannot read a log that holds one. It takes
+    /// effect on the node that leads a group.
+    #[serde(default)]
+    pub atomic_truncate: Option<bool>,
+    /// Spread new data over all data nodes ([`EngineConfig::spread_placement`]). Unset takes
+    /// the engine default, which is off.
+    #[serde(default)]
+    pub spread_placement: Option<bool>,
+    /// Commit writes with at least this many copies and add the rest later
+    /// ([`EngineConfig::min_replicas`]). Unset requires all `replicas`.
+    #[serde(default)]
+    pub min_replicas: Option<usize>,
     #[serde(default = "default_extent_bytes")]
     pub extent_bytes: usize,
     #[serde(default = "default_tick_ms")]
     pub tick_ms: u64,
     #[serde(default = "default_proposal_timeout_ms")]
     pub proposal_timeout_ms: u64,
+    /// Sync the Raft leader's log on a thread of its own, in parallel with replication
+    /// (`docs/NATIVE_METADATA.md`); off by default. Per node: members may differ.
+    #[serde(default)]
+    pub parallel_log_sync: Option<bool>,
     /// Time between the starts of two scrub passes of the rebuild controller; 0 disables the
     /// controller (scrub and rebuild).
     #[serde(default = "default_repair_interval_secs")]
@@ -183,6 +220,10 @@ pub struct MetadataRole {
     /// Page cache of each group's catalog store (at least 1 MiB).
     #[serde(default = "default_store_cache_bytes")]
     pub store_cache_bytes: usize,
+    /// Store small overwrites as deltas beside their extent (`docs/NATIVE_DELTA_WRITES.md`);
+    /// off by default.
+    #[serde(default)]
+    pub delta_writes: DeltaConfig,
     /// Move cold extents to object storage (`docs/NATIVE_NODE.md`, "Tiering").
     #[serde(default)]
     pub tiering: Option<TieringConfig>,
@@ -380,6 +421,12 @@ impl NodeConfig {
         if self.data_node.is_none() && self.metadata.is_none() {
             return invalid("enable at least one of data_node or metadata".into());
         }
+        if let Some(d) = &self.data_node {
+            d.preallocate.validate()?;
+            if d.preallocate.enabled && d.devices.iter().any(|d| d.backend != DeviceBackend::File) {
+                return invalid("data_node.preallocate applies to file devices only".into());
+            }
+        }
         if let Some(m) = &self.metadata {
             for (what, addr) in m.peers.values().map(|a| ("metadata.peers", a)).chain(
                 m.data_nodes
@@ -430,6 +477,7 @@ impl NodeConfig {
                     "metadata.groups must be between 1 and {MAX_GROUPS}"
                 ));
             }
+            m.delta_writes.validate()?;
             if let Some(t) = &m.tiering {
                 let p = &t.prefix;
                 if p.is_empty()
@@ -475,7 +523,7 @@ struct TaskStats {
 
 struct NodeShared {
     id: String,
-    token: Option<String>,
+    auth: authz::ApiAuth,
     /// Caps request bodies and read lengths alike.
     max_io_bytes: usize,
     require_client_cert: bool,
@@ -489,6 +537,8 @@ struct NodeShared {
     stop: AtomicBool,
     repair: TaskStats,
     gc: TaskStats,
+    /// Delta folds attempted by the background folders.
+    fold: TaskStats,
     last_repair: Mutex<Option<RepairStats>>,
     /// The rebuild controller's status for each group, once this node has led it.
     rebuild: Mutex<Vec<Option<RebuildStatus>>>,
@@ -502,6 +552,8 @@ struct NodeShared {
     sessions_expired: AtomicU64,
     /// Files-only GPU/GDS capability probe taken at startup. Unverified on real GPU hardware.
     gpu_io: crate::gpu::GpuReport,
+    /// Which storage failures ask for a restart, counted in `data_dir/restarts.json`.
+    restarts: Restarts,
 }
 
 /// One metadata Raft group on this node and the engine committing through it.
@@ -568,21 +620,36 @@ impl NativeNode {
     }
 
     pub fn start_with(cfg: NodeConfig, listeners: Listeners) -> Result<Self, NativeError> {
+        Self::start_inner(cfg, listeners, None)
+    }
+
+    /// [`Self::start_with`] serving `devices` on the data node in place of the configured ones.
+    #[cfg(test)]
+    pub(crate) fn start_with_devices(
+        cfg: NodeConfig,
+        listeners: Listeners,
+        devices: Vec<Arc<dyn BlockStore>>,
+    ) -> Result<Self, NativeError> {
+        Self::start_inner(cfg, listeners, Some(devices))
+    }
+
+    fn start_inner(
+        cfg: NodeConfig,
+        listeners: Listeners,
+        injected: Option<Vec<Arc<dyn BlockStore>>>,
+    ) -> Result<Self, NativeError> {
         cfg.validate()?;
         std::fs::create_dir_all(&cfg.data_dir)?;
+        let restart_policy = RestartPolicy::from_env().map_err(NativeError::Invalid)?;
         let tls = cfg
             .tls
             .as_ref()
             .map(|t| TlsIdentity::from_pem_files(&t.ca, &t.cert, &t.key))
             .transpose()?;
-        let token = cfg
-            .api_token_file
-            .as_ref()
-            .map(|p| std::fs::read_to_string(p).map(|t| t.trim().to_string()))
-            .transpose()?;
-        if token.as_deref() == Some("") {
-            return Err(NativeError::Invalid("api_token_file is empty".into()));
-        }
+        let auth = authz::ApiAuth::load(
+            cfg.api_token_file.as_deref(),
+            cfg.api_tokens_file.as_deref(),
+        )?;
         let grant_key = cfg
             .grant_key_file
             .as_ref()
@@ -618,15 +685,26 @@ impl NativeNode {
                     None => TcpListener::bind(role.listen)?,
                 };
                 let root = cfg.data_dir.join("data");
-                let devices = if role.devices.is_empty() {
-                    let device: Arc<dyn BlockStore> =
-                        Arc::new(crate::device::FileDevice::open(root.join("nvme0.data"))?);
-                    vec![device]
+                let devices = if let Some(devices) = injected {
+                    devices
+                } else if role.devices.is_empty() {
+                    let path = root.join("nvme0.data");
+                    let (file, prepare) = (DeviceBackend::File, &role.preallocate);
+                    vec![open_or_failed(
+                        &path,
+                        open_device(&path, file, &root, prepare),
+                    )?]
                 } else {
                     role.devices
                         .iter()
                         .enumerate()
-                        .map(|(i, d)| open_store(&d.path, d.backend, &root.join(format!("dev{i}"))))
+                        .map(|(i, d)| {
+                            let hwm_dir = root.join(format!("dev{i}"));
+                            open_or_failed(
+                                &d.path,
+                                open_device(&d.path, d.backend, &hwm_dir, &role.preallocate),
+                            )
+                        })
                         .collect::<Result<Vec<_>, _>>()?
                 };
                 let srv = DataNodeServer::start_guarded(
@@ -670,6 +748,9 @@ impl NativeNode {
                     rcfg.bootstrap = m.bootstrap.clone();
                     rcfg.catalog_cache_inodes = m.cache_inodes;
                     rcfg.catalog_cache_bytes = m.store_cache_bytes;
+                    if let Some(on) = m.parallel_log_sync {
+                        rcfg.parallel_log_sync = on;
+                    }
                     let server = Arc::new(RaftServer::start_in(
                         &mux,
                         g,
@@ -717,6 +798,17 @@ impl NativeNode {
                     ecfg.compression = m.compression;
                     ecfg.dedup = m.dedup;
                     ecfg.cross_group_dedup = m.cross_group_dedup;
+                    if let Some(on) = m.concurrent_commits {
+                        ecfg.concurrent_commits = on;
+                    }
+                    if let Some(on) = m.atomic_truncate {
+                        ecfg.atomic_truncate = on;
+                    }
+                    if let Some(on) = m.spread_placement {
+                        ecfg.spread_placement = on;
+                    }
+                    ecfg.min_replicas = m.min_replicas;
+                    ecfg.delta_writes = m.delta_writes.clone();
                     ecfg.grant_key = grant_key.clone();
                     ecfg.meta_group = g;
                     ecfg.catalog_cache_inodes = m.cache_inodes;
@@ -760,14 +852,15 @@ impl NativeNode {
                         t.interval_secs,
                     )
                 });
-                Some((rebuild, m.gc_interval_secs, tier))
+                let fold = Duration::from_millis(m.delta_writes.fold_interval_ms);
+                Some((rebuild, m.gc_interval_secs, tier, fold))
             }
             None => None,
         };
 
         let shared = Arc::new(NodeShared {
             id: cfg.node_id.clone(),
-            token,
+            auth,
             max_io_bytes: cfg.max_request_bytes,
             membership_timeout: cfg
                 .metadata
@@ -781,10 +874,11 @@ impl NativeNode {
             stop: AtomicBool::new(false),
             repair: TaskStats::default(),
             gc: TaskStats::default(),
+            fold: TaskStats::default(),
             last_repair: Mutex::new(None),
             rebuild: Mutex::new(Vec::new()),
             tiering: match &intervals {
-                Some((_, _, Some((policy, rate, _)))) => Some((*policy, *rate)),
+                Some((_, _, Some((policy, rate, _)), _)) => Some((*policy, *rate)),
                 _ => None,
             },
             tier: TaskStats::default(),
@@ -805,10 +899,20 @@ impl NativeNode {
                     .unwrap_or_default();
                 crate::gpu::probe(std::path::Path::new("/"), &backends)
             },
+            restarts: Restarts::new(cfg.data_dir.join("restarts.json"), restart_policy),
         });
 
         let mut loops = Vec::new();
-        if let Some((rebuild, gc_secs, tier)) = intervals {
+        if let Some((rebuild, gc_secs, tier, fold)) = intervals {
+            {
+                // Both run with delta writes off too: they fold deltas written while they were
+                // on. Folding and early reclaim have their own threads, so neither waits for
+                // the other.
+                let sh = shared.clone();
+                loops.push(thread::spawn(move || fold_groups(&sh)));
+                let sh = shared.clone();
+                loops.push(thread::spawn(move || reclaim_early(&sh, fold)));
+            }
             if let Some((_, _, secs)) = tier.filter(|t| t.2 > 0) {
                 let sh = shared.clone();
                 loops.push(thread::spawn(move || {
@@ -877,10 +981,36 @@ impl NativeNode {
         self.raft_addr
     }
 
-    /// A storage error that stopped the metadata replica (e.g. a failed fsync), if any. The
-    /// process should exit so its supervisor restarts it from disk.
+    /// A storage error that stopped the metadata replica (e.g. a failed fsync), if any.
     pub fn fatal_error(&self) -> Option<String> {
         self.shared.groups.iter().find_map(|g| g.raft.fatal_error())
+    }
+
+    /// Why the process should exit so that its supervisor restarts it from disk, if it should:
+    /// a data device or a metadata replica failed for good and has restarts left
+    /// ([`crate::restart`]). `/healthz` answers 503 while this is set.
+    pub fn restart_reason(&self) -> Option<String> {
+        health::assess(&self.shared).restart_reason()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn raft(&self) -> Arc<RaftServer> {
+        self.shared.groups[0].raft.clone()
+    }
+
+    /// Replaces the restart policy read from the environment, for failures not yet decided.
+    pub fn set_restart_policy(&self, policy: RestartPolicy) {
+        self.shared.restarts.set_policy(policy);
+    }
+
+    /// Seals the data node's devices before the process exits without a full shutdown
+    /// (`crate::prealloc`): later appends are refused.
+    pub fn seal_devices(&self) {
+        if let Ok(d) = self.shared.data.lock() {
+            if let Some(d) = d.as_ref() {
+                d.seal_devices();
+            }
+        }
     }
 
     pub fn shutdown(&mut self) {
@@ -932,6 +1062,38 @@ fn maintenance(
                 }
             }
         }
+    }
+}
+
+/// The pool of delta folders, over every group; each folds only in the groups this replica
+/// leads. Returns once `stop` is set and the folds in progress have ended.
+fn fold_groups(sh: &NodeShared) {
+    let engines: Vec<&NativeEngine> = sh.groups.iter().map(|g| &g.engine).collect();
+    run_folders(&engines, &sh.stop, |ok| {
+        sh.fold.runs.fetch_add(1, Ordering::Relaxed);
+        if !ok {
+            sh.fold.errors.fetch_add(1, Ordering::Relaxed);
+        }
+    });
+}
+
+/// Reclaims early in each led group whose delta writes are running out of room, `every` so
+/// often; counted with the GC runs.
+fn reclaim_early(sh: &NodeShared, every: Duration) {
+    while !sh.stop.load(Ordering::SeqCst) {
+        for g in &sh.groups {
+            match g.engine.reclaim_if_pressed() {
+                Ok(None) | Err(NativeError::Raft(RaftError::NotLeader { .. })) => {}
+                Ok(Some(_)) => {
+                    sh.gc.runs.fetch_add(1, Ordering::Relaxed);
+                }
+                Err(_) => {
+                    sh.gc.runs.fetch_add(1, Ordering::Relaxed);
+                    sh.gc.errors.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }
+        nap(every, &sh.stop);
     }
 }
 
@@ -1033,6 +1195,19 @@ fn expire_leases(sh: &NodeShared) {
     }
 }
 
+/// A device that cannot be opened because of an I/O error takes its place in the node as a
+/// failed one, so that the node's other devices and roles still run. Any other error (a bad
+/// configuration) stops the node from starting.
+fn open_or_failed(
+    path: &Path,
+    opened: Result<Arc<dyn BlockStore>, NativeError>,
+) -> Result<Arc<dyn BlockStore>, NativeError> {
+    match opened {
+        Err(NativeError::Io(e)) => Ok(Arc::new(FailedDevice::new(path, &e))),
+        other => other,
+    }
+}
+
 /// Replaces `${NAME}` with `lookup(NAME)`. `$` not followed by `{` is left alone.
 fn expand_env(raw: &str, lookup: impl Fn(&str) -> Option<String>) -> Result<String, NativeError> {
     let mut out = String::with_capacity(raw.len());
@@ -1065,14 +1240,6 @@ fn data_client_auth() -> DataAuth {
     }
 }
 
-fn token_ok(expected: &str, header: Option<&String>) -> bool {
-    let Some(got) = header.and_then(|h| h.strip_prefix("Bearer ")) else {
-        return false;
-    };
-    let (a, b) = (expected.as_bytes(), got.as_bytes());
-    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
-}
-
 fn error_response(e: NativeError) -> Response {
     let meta = match &e {
         NativeError::Metadata(m) | NativeError::Raft(RaftError::Rejected(m)) => Some(m),
@@ -1085,6 +1252,10 @@ fn error_response(e: NativeError) -> Response {
         }
         (_, Some(MetaError::NoAttr(_))) => (404, "no_attr", None),
         (_, Some(MetaError::NoSession)) => (410, "no_session", None),
+        (_, Some(MetaError::Precondition(_))) => (412, "precondition", None),
+        // Retryable: the client asks again once the pending delta writes are folded.
+        (_, Some(MetaError::Busy(_))) => (503, "unavailable", None),
+        (NativeError::Unknown(_), _) => (503, "unavailable", None),
         (_, Some(m)) => (
             409,
             match m {
@@ -1144,6 +1315,16 @@ fn read_range(sh: &NodeShared, req: &Request) -> Result<(u64, usize), Response> 
         ));
     }
     Ok((offset, len as usize))
+}
+
+/// Runs the engine's read barrier before a block data read, on any replica, unless the request
+/// opts out with `?stale=1`: waits until this replica has applied everything committed before
+/// the request (503 if no leader answers).
+fn catch_up(req: &Request, e: &NativeEngine) -> Result<(), NativeError> {
+    if req.query.contains_key("stale") {
+        return Ok(());
+    }
+    e.read_barrier()
 }
 
 /// `{"voters": {"<id>": "<raft host:port>", ...}}`: the complete new voter set. Each group's
@@ -1224,7 +1405,7 @@ fn body_json(req: &Request) -> Result<serde_json::Value, Response> {
 
 fn handle(sh: &NodeShared, req: Request) -> Response {
     match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/healthz") => return Response::text(200, "ok"),
+        ("GET", "/healthz") => return health::liveness(sh),
         ("GET", "/readyz") => return readiness(sh),
         ("GET", "/metrics") => return metrics(sh),
         _ => {}
@@ -1235,12 +1416,16 @@ fn handle(sh: &NodeShared, req: Request) -> Response {
             "a client certificate signed by http_tls.client_ca is required",
         );
     }
-    if let Some(t) = &sh.token {
-        if !token_ok(t, req.headers.get("authorization")) {
-            return Response::text(401, "missing or invalid bearer token");
-        }
+    match sh.auth.admit(&req) {
+        Ok(permit) => permit.apply(api(sh, req)),
+        Err(refused) => refused,
     }
-    let segs: Vec<&str> = req.path.trim_matches('/').split('/').collect();
+}
+
+/// The `/v1` router, for requests [`authz`] admitted. Every route here must be listed in
+/// `authz::ROUTES` (a test checks).
+fn api(sh: &NodeShared, req: Request) -> Response {
+    let segs = authz::segments(&req.path);
     if let ("GET", ["v1", "status"]) = (req.method.as_str(), segs.as_slice()) {
         return status(sh);
     }
@@ -1367,7 +1552,10 @@ fn volume_route(sh: &NodeShared, req: &Request, segs: &[&str]) -> Response {
                 Err(r) => return r,
             };
             volume_engine(sh, id)
-                .and_then(|e| e.read(id, offset, len))
+                .and_then(|e| {
+                    catch_up(req, e)?;
+                    e.read(id, offset, len)
+                })
                 .map(|b| Response::bytes(200, b))
         }
         ("POST", ["v1", "volumes", id, "snapshots"]) => {
@@ -1439,7 +1627,10 @@ fn volume_route(sh: &NodeShared, req: &Request, segs: &[&str]) -> Response {
                 Err(r) => return r,
             };
             snapshot_engine(sh, id)
-                .and_then(|e| e.read_snapshot(id, offset, len))
+                .and_then(|e| {
+                    catch_up(req, e)?;
+                    e.read_snapshot(id, offset, len)
+                })
                 .map(|b| Response::bytes(200, b))
         }
         ("POST", ["v1", "repair"]) => repair_all(sh).map(|st| Response::json(200, &json!(st))),
@@ -1625,6 +1816,13 @@ fn readiness(sh: &NodeShared) -> Response {
     if sh.data.lock().map(|d| d.is_none()).unwrap_or(true) && sh.groups.is_empty() {
         return Response::text(503, "no role running");
     }
+    let health = health::assess(sh);
+    if let Some(reason) = health.restart_reason() {
+        return Response::text(503, format!("restart required: {reason}"));
+    }
+    if health.no_writable_device {
+        return Response::text(503, "no data device accepts writes");
+    }
     Response::text(200, "ready")
 }
 
@@ -1668,11 +1866,16 @@ fn status(sh: &NodeShared) -> Response {
                 .collect()
         })
         .unwrap_or_default();
-    let fence = sh
-        .data
-        .lock()
-        .ok()
-        .and_then(|d| d.as_ref().map(DataNodeServer::fence));
+    let data_node = sh.data.lock().ok().and_then(|d| {
+        d.as_ref().map(|d| {
+            let failed: Vec<serde_json::Value> = d
+                .failed_devices()
+                .into_iter()
+                .map(|(device, error)| json!({ "device": device, "error": error }))
+                .collect();
+            json!({ "fence": d.fence(), "failed_devices": failed })
+        })
+    });
     Response::json(
         200,
         &json!({
@@ -1686,7 +1889,10 @@ fn status(sh: &NodeShared) -> Response {
             "last_tier": sh.last_tier.lock().ok().and_then(|l| *l),
             // The rebuild controller of each group this node leads.
             "rebuild": (!rebuild.is_empty()).then_some(&rebuild),
-            "data_node": fence.map(|f| json!({ "fence": f })),
+            "data_node": data_node,
+            // Components that stay failed until a restart, and the restarts asked for.
+            "failures": health::assess(sh).failures,
+            "restarts_counted": sh.restarts.counted(),
             // Read-only probe from files at startup; no GPU I/O path exists. Unverified on GPUs.
             "gpu_io": sh.gpu_io,
         }),
@@ -1713,7 +1919,13 @@ fn metrics(sh: &NodeShared) -> Response {
     if !sh.groups.is_empty() {
         let node = [("node", sh.id.as_str())];
         let mut p = PromText::new();
-        for (task, st) in [("repair", &sh.repair), ("gc", &sh.gc), ("tier", &sh.tier)] {
+        let tasks = [
+            ("repair", &sh.repair),
+            ("gc", &sh.gc),
+            ("tier", &sh.tier),
+            ("fold", &sh.fold),
+        ];
+        for (task, st) in tasks {
             for (suffix, help, v) in [
                 (
                     "runs",
@@ -1763,7 +1975,7 @@ fn metrics(sh: &NodeShared) -> Response {
             })
             .unwrap_or_default();
         type Pick = fn(&RebuildStatus) -> u64;
-        let families: [(&str, &str, &str, Pick); 7] = [
+        let families: [(&str, &str, &str, Pick); 8] = [
             (
                 "atlas_native_lost_nodes",
                 "gauge",
@@ -1771,9 +1983,15 @@ fn metrics(sh: &NodeShared) -> Response {
                 |s| s.lost_nodes.len() as u64,
             ),
             (
+                "atlas_native_failed_data_devices",
+                "gauge",
+                "Data devices whose parts the rebuild controller is moving elsewhere.",
+                |s| s.failed_devices.len() as u64,
+            ),
+            (
                 "atlas_native_degraded_extents",
                 "gauge",
-                "Extents with replicas or shards on lost nodes.",
+                "Extents with replicas or shards on lost nodes or failed devices, or lacking copies.",
                 |s| s.degraded_extents,
             ),
             (
@@ -1821,11 +2039,13 @@ fn metrics(sh: &NodeShared) -> Response {
         }
         parts.push(p.finish());
     }
+    parts.extend(sh.auth.render_metrics(&sh.id));
     if let Ok(d) = sh.data.lock() {
         if let Some(m) = d.as_ref().and_then(|d| d.render_metrics().ok()) {
             parts.push(m);
         }
     }
+    parts.push(health::metrics(sh));
     Response {
         status: 200,
         content_type: "text/plain; version=0.0.4",
@@ -1870,5 +2090,213 @@ mod tests {
         let e = cfg("4+2").unwrap().validate().unwrap_err().to_string();
         assert!(e.contains("needs 6 data_nodes, 5 configured"), "{e}");
         assert!(cfg("4-2").is_err());
+    }
+
+    #[test]
+    fn the_parallel_log_sync_is_configured_per_node_and_off_unless_asked_for() {
+        let cfg = |value: Option<bool>| {
+            let mut metadata = serde_json::json!({
+                "listen": "127.0.0.1:0",
+                "peers": {},
+                "data_nodes": [{ "id": "d1", "addr": "d1:7000" }],
+                "replicas": 1,
+            });
+            if let Some(v) = value {
+                metadata["parallel_log_sync"] = v.into();
+            }
+            let node: super::NodeConfig = serde_json::from_value(serde_json::json!({
+                "node_id": "m1",
+                "data_dir": "/tmp/x",
+                "http_listen": "127.0.0.1:0",
+                "metadata": metadata,
+            }))
+            .unwrap();
+            node.metadata.unwrap().parallel_log_sync
+        };
+        // Unset takes the Raft default, which is off.
+        assert_eq!(cfg(None), None);
+        let raft = crate::raft::RaftConfig::new("m1", vec![], "/tmp/x");
+        assert_eq!(
+            raft.parallel_log_sync,
+            cfg!(feature = "parallel-log-sync-test")
+        );
+        assert_eq!(cfg(Some(true)), Some(true));
+        assert_eq!(cfg(Some(false)), Some(false));
+    }
+
+    #[test]
+    fn delta_writes_are_configured_per_node_and_off_unless_asked_for() {
+        let cfg = |delta: Option<serde_json::Value>| {
+            let mut metadata = serde_json::json!({
+                "listen": "127.0.0.1:0",
+                "peers": {},
+                "data_nodes": [{ "id": "d1", "addr": "d1:7000" }],
+                "replicas": 1,
+            });
+            if let Some(d) = delta {
+                metadata["delta_writes"] = d;
+            }
+            serde_json::from_value::<super::NodeConfig>(serde_json::json!({
+                "node_id": "m1",
+                "data_dir": "/tmp/x",
+                "http_listen": "127.0.0.1:0",
+                "metadata": metadata,
+            }))
+        };
+        let delta = |c: super::NodeConfig| c.metadata.unwrap().delta_writes;
+        let unset = delta(cfg(None).unwrap());
+        assert_eq!(unset.enabled, cfg!(feature = "delta-writes-test"));
+        assert_eq!(unset.max_bytes, 131_072);
+        let on = cfg(Some(
+            serde_json::json!({ "enabled": true, "max_bytes": 4096 }),
+        ))
+        .unwrap();
+        on.validate().unwrap();
+        let on = delta(on);
+        assert!(on.enabled);
+        assert_eq!((on.max_bytes, on.max_deltas_per_cell), (4096, 32));
+        assert_eq!(on.fold_concurrency, 4);
+        for (folders, ok) in [(0, false), (1, true), (32, true), (33, false)] {
+            let got = cfg(Some(serde_json::json!({ "fold_concurrency": folders }))).unwrap();
+            assert_eq!(got.validate().is_ok(), ok, "fold_concurrency {folders}");
+        }
+        assert_eq!(on.fold_batch_cells, 32);
+        for (cells, ok) in [(0, false), (1, true), (256, true), (257, false)] {
+            let got = cfg(Some(serde_json::json!({ "fold_batch_cells": cells }))).unwrap();
+            assert_eq!(got.validate().is_ok(), ok, "fold_batch_cells {cells}");
+        }
+        assert!(cfg(Some(serde_json::json!({ "enable": true }))).is_err());
+        let bad = serde_json::json!({ "max_pending_bytes": 10, "fold_headroom_bytes": 10 });
+        assert!(cfg(Some(bad)).unwrap().validate().is_err());
+    }
+
+    #[test]
+    fn concurrent_commits_are_configured_per_node_and_off_unless_asked_for() {
+        let cfg = |value: Option<bool>| {
+            let mut metadata = serde_json::json!({
+                "listen": "127.0.0.1:0",
+                "peers": {},
+                "data_nodes": [{ "id": "d1", "addr": "d1:7000" }],
+                "replicas": 1,
+            });
+            if let Some(v) = value {
+                metadata["concurrent_commits"] = v.into();
+            }
+            let node: super::NodeConfig = serde_json::from_value(serde_json::json!({
+                "node_id": "m1",
+                "data_dir": "/tmp/x",
+                "http_listen": "127.0.0.1:0",
+                "metadata": metadata,
+            }))
+            .unwrap();
+            node.metadata.unwrap().concurrent_commits
+        };
+        // Unset takes the engine default, which is off.
+        assert_eq!(cfg(None), None);
+        let engine = crate::engine::EngineConfig::new("/tmp/x");
+        assert_eq!(
+            engine.concurrent_commits,
+            cfg!(feature = "concurrent-commits-test")
+        );
+        assert_eq!(cfg(Some(true)), Some(true));
+        assert_eq!(cfg(Some(false)), Some(false));
+    }
+
+    #[test]
+    fn the_write_minimum_is_configured_per_node_and_unset_unless_asked_for() {
+        let cfg = |value: Option<usize>| {
+            let mut metadata = serde_json::json!({
+                "listen": "127.0.0.1:0",
+                "peers": {},
+                "data_nodes": [{ "id": "d1", "addr": "d1:7000" }],
+                "replicas": 1,
+            });
+            if let Some(v) = value {
+                metadata["min_replicas"] = v.into();
+            }
+            let node: super::NodeConfig = serde_json::from_value(serde_json::json!({
+                "node_id": "m1",
+                "data_dir": "/tmp/x",
+                "http_listen": "127.0.0.1:0",
+                "metadata": metadata,
+            }))
+            .unwrap();
+            node.metadata.unwrap().min_replicas
+        };
+        assert_eq!(cfg(None), None);
+        assert_eq!(crate::engine::EngineConfig::new("/tmp/x").min_replicas, None);
+        assert_eq!(cfg(Some(2)), Some(2));
+    }
+
+    #[test]
+    fn spread_placement_is_configured_per_node_and_off_unless_asked_for() {
+        let cfg = |value: Option<bool>| {
+            let mut metadata = serde_json::json!({
+                "listen": "127.0.0.1:0",
+                "peers": {},
+                "data_nodes": [{ "id": "d1", "addr": "d1:7000" }],
+                "replicas": 1,
+            });
+            if let Some(v) = value {
+                metadata["spread_placement"] = v.into();
+            }
+            let node: super::NodeConfig = serde_json::from_value(serde_json::json!({
+                "node_id": "m1",
+                "data_dir": "/tmp/x",
+                "http_listen": "127.0.0.1:0",
+                "metadata": metadata,
+            }))
+            .unwrap();
+            node.metadata.unwrap().spread_placement
+        };
+        assert_eq!(cfg(None), None);
+        assert!(!crate::engine::EngineConfig::new("/tmp/x").spread_placement);
+        assert_eq!(cfg(Some(true)), Some(true));
+        assert_eq!(cfg(Some(false)), Some(false));
+    }
+
+    #[test]
+    fn the_atomic_truncate_is_configured_per_node_and_off_unless_asked_for() {
+        let cfg = |value: Option<bool>| {
+            let mut metadata = serde_json::json!({
+                "listen": "127.0.0.1:0",
+                "peers": {},
+                "data_nodes": [{ "id": "d1", "addr": "d1:7000" }],
+                "replicas": 1,
+            });
+            if let Some(v) = value {
+                metadata["atomic_truncate"] = v.into();
+            }
+            let node: super::NodeConfig = serde_json::from_value(serde_json::json!({
+                "node_id": "m1",
+                "data_dir": "/tmp/x",
+                "http_listen": "127.0.0.1:0",
+                "metadata": metadata,
+            }))
+            .unwrap();
+            node.metadata.unwrap().atomic_truncate
+        };
+        // Unset takes the engine default, which is off.
+        assert_eq!(cfg(None), None);
+        let engine = crate::engine::EngineConfig::new("/tmp/x");
+        assert_eq!(
+            engine.atomic_truncate,
+            cfg!(feature = "atomic-truncate-test")
+        );
+        assert_eq!(cfg(Some(true)), Some(true));
+        assert_eq!(cfg(Some(false)), Some(false));
+    }
+
+    /// Both say "ask again": the FUSE client retries 503 and gives up on 409.
+    #[test]
+    fn unknown_outcomes_and_pending_folds_are_retryable() {
+        use super::{error_response, MetaError, NativeError, RaftError};
+        for e in [
+            NativeError::Unknown("timed out".into()),
+            MetaError::Busy("x".into()).into(),
+            RaftError::Rejected(MetaError::Busy("x".into())).into(),
+        ] {
+            assert_eq!(error_response(e).status, 503);
+        }
     }
 }

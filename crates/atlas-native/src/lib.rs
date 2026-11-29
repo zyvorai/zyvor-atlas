@@ -24,6 +24,8 @@ pub mod device;
 mod durable;
 pub mod ec;
 pub mod engine;
+#[cfg(test)]
+mod fault_tests;
 pub mod gc;
 pub mod gpu;
 pub mod grant;
@@ -37,6 +39,7 @@ pub mod namespace;
 pub mod node;
 pub mod object;
 pub mod placement;
+pub mod prealloc;
 pub mod raft;
 pub mod raft_server;
 pub mod raft_snapshot;
@@ -47,7 +50,9 @@ pub mod rdma_link;
 pub mod rdma_pipeline;
 pub mod read_lease;
 pub mod rebuild;
+pub mod restart;
 pub mod store;
+mod sync_guard;
 pub mod telemetry;
 pub mod tls;
 pub mod tracked;
@@ -59,20 +64,24 @@ pub use alloc::{FreeList, FreeRange};
 pub use data_node::{DataNodeServer, RemoteDevice};
 pub use device::{BlockStore, DeviceId, FileDevice};
 pub use engine::{
-    EngineConfig, ExportInfo, ExportManifest, ExportStats, FileLayout, HostLocality, LayoutExtent,
-    LayoutReplica, Locality, MetaBackend, NativeEngine, NativeError, NodeLocality, NodeStatus,
-    ObjectKind, PinReport, RepairStats, TierPolicy, TierStats, VolumeInfo,
+    run_folders, CommitPoint, DeltaConfig, DeltaPoint, EngineConfig, ExportInfo, ExportManifest,
+    ExportStats, FileLayout, HostLocality, LayoutExtent, LayoutReplica, Locality, MetaBackend,
+    NativeEngine, NativeError, NodeLocality, NodeStatus, ObjectKind, PinReport, RepairStats,
+    TierPolicy, TierStats, VolumeInfo, MAX_FOLD_CONCURRENCY,
 };
 pub use gc::GcStats;
 pub use grant::{Grant, GrantKey};
 pub use membership::Membership;
 pub use metadata::{Catalog, MetaCommand, SnapshotId, VolumeId};
 pub use namespace::{
-    FsId, FsOp, FsQuota, Inode, InodeKind, NodeType, SetAttr, XattrMode, ROOT_INO,
+    ConditionalRename, FsId, FsOp, FsQuota, Inode, InodeKind, NodeType, RenameExpect, SetAttr,
+    TruncateExtent, XattrMode, ROOT_INO,
 };
 pub use placement::{FailureDomain, Node, PlacementPolicy};
+pub use prealloc::{PreallocConfig, PreallocStats};
 pub use raft::{Envelope, Message, RaftConfig, RaftCounters, RaftError, RaftNode, ReadLease, Role};
 pub use raft_server::{RaftMux, RaftServer, RaftStatus};
 pub use raw::{open_store, DeviceBackend};
 pub use rdma_link::{FakeTransport, RdmaConfig, RdmaSnapshot, RdmaStats, RdmaTransport};
+pub use restart::{DeviceRestart, RestartPolicy};
 pub use tls::TlsIdentity;

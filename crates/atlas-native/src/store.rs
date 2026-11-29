@@ -23,10 +23,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     alloc::FreeList,
+    durable,
     inodes::{DirEntries, InodeTable},
     leases::Leases,
     membership::Membership,
-    metadata::{Catalog, SnapshotId},
+    metadata::{Catalog, DeltaCell, SnapshotId},
     namespace::{FsId, FsMeta, FsQuota, FsUsage, Inode, InodeKind, ReplicaState},
     tracked::Tracked,
 };
@@ -51,6 +52,13 @@ struct StateRef<'a> {
     membership: &'a Option<Membership>,
     raft_addrs: &'a BTreeMap<String, String>,
     leases: &'a Leases,
+    #[serde(
+        skip_serializing_if = "BTreeMap::is_empty",
+        serialize_with = "crate::metadata::dirty_cells::serialize"
+    )]
+    dirty: &'a BTreeMap<DeltaCell, u32>,
+    #[serde(skip_serializing_if = "crate::metadata::no_features")]
+    features: u64,
 }
 
 #[derive(Deserialize)]
@@ -62,6 +70,10 @@ struct State {
     raft_addrs: BTreeMap<String, String>,
     #[serde(default)]
     leases: Leases,
+    #[serde(default, with = "crate::metadata::dirty_cells")]
+    dirty: BTreeMap<DeltaCell, u32>,
+    #[serde(default)]
+    features: u64,
 }
 
 /// A filesystem without its inodes, which have records of their own.
@@ -81,6 +93,8 @@ struct FsHeader {
     quota: Option<FsQuota>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     replica: Option<ReplicaState>,
+    #[serde(default, skip_serializing_if = "crate::namespace::is_zero")]
+    incarnation: u64,
 }
 
 /// redb's own page cache, unless configured otherwise; the operating system's page cache sits
@@ -116,6 +130,7 @@ pub fn load_checkpoint(root: &Path, store: &CatalogStore) -> io::Result<Catalog>
         None => Catalog::default(),
     };
     c.fill_usage().map_err(io::Error::other)?;
+    c.fill_delta_totals();
     Ok(c)
 }
 
@@ -156,6 +171,10 @@ impl CatalogStore {
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir)?;
         }
+        // redb refuses further I/O after a failed commit, but a restarted process would read
+        // the unwritten pages back from the page cache and build on them (and let the log that
+        // covers them be compacted). Read from the disk, so its recovery sees what is there.
+        durable::drop_cached(&path);
         Ok(Self {
             db: redb::Builder::new()
                 .set_cache_size(cache_bytes.max(1 << 20))
@@ -222,6 +241,8 @@ impl CatalogStore {
             membership: state.membership,
             raft_addrs: state.raft_addrs,
             leases: state.leases,
+            dirty: state.dirty,
+            features: state.features,
             ..Catalog::default()
         };
         c.volumes = read_table(&tx, VOLUMES)?;
@@ -249,6 +270,7 @@ impl CatalogStore {
                 usage: h.usage,
                 quota: h.quota,
                 replica: h.replica,
+                incarnation: h.incarnation,
             };
             filesystems.insert(h.id, fs);
         }
@@ -355,6 +377,8 @@ fn write_state(tx: &WriteTransaction, c: &Catalog) -> io::Result<()> {
         membership: &c.membership,
         raft_addrs: &c.raft_addrs,
         leases: &c.leases,
+        dirty: &c.dirty,
+        features: c.features,
     })?;
     tx.open_table(STATE)
         .map_err(err)?
@@ -431,6 +455,7 @@ fn write_filesystems(
             inodes: Some(f.inodes.len()),
             quota: f.quota,
             replica: f.replica.clone(),
+            incarnation: f.incarnation,
         })?;
         headers.insert(fs, header.as_slice()).map_err(err)?;
         let all;
@@ -768,6 +793,7 @@ mod tests {
             ec: None,
             created_ms: 0,
             object: None,
+            delta: false,
         }
     }
 

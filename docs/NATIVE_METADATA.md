@@ -14,15 +14,39 @@ For every metadata mutation:
    here, leaves the catalog untouched (asserted in debug builds) and is never logged;
 3. append `{term,index,command}` to `metadata.wal`;
 4. `fsync` the WAL;
-5. release the lock, publishing the new state. If the append fails, the catalog is reloaded from
-   disk (the catalog store plus the WAL), since whether the record landed is unknown.
+5. release the lock, publishing the new state. If the append or its `fsync` fails, the catalog
+   goes back to the records acknowledged before it, and the engine commits and places nothing more
+   until it is reopened ([Failed writes and syncs](#failed-writes-and-syncs)).
 
 The catalog store is only written at a checkpoint (below), not on every commit, so a commit costs
 one fsync.
 
 On restart, Atlas loads the catalog store and replays every WAL record whose index is greater than
 `catalog.applied_index`. A torn final WAL line (a record that never finished its fsync, so was never
-acknowledged) is discarded on open; corruption anywhere else is a hard error.
+acknowledged) is discarded on open; corruption anywhere else is a hard error. Opening the log
+writes the records it read to a new file and syncs it, so that nothing counts as durable only
+because the page cache still holds it.
+
+## Failed writes and syncs
+
+Linux reports a writeback error to one `fsync` on an open file, then leaves the unwritten pages in
+the page cache marked clean: the next `fsync` succeeds and reads return the new bytes, although the
+disk never got them. Retrying therefore proves nothing, and neither does reading the file back
+([vfs.rst](https://docs.kernel.org/filesystems/vfs.html#handling-errors-during-writeback);
+Rebello et al., "Can Applications Recover from fsync Failures?", USENIX ATC '20). So:
+
+- the metadata log refuses every append, sync and rewrite after one of them has failed;
+- a Raft replica that failed to write its log, term and vote, checkpoint or snapshot no longer
+  ticks, steps, proposes or sends, so it neither acknowledges an unsynced entry nor counts it
+  toward a quorum; the server stops (`fatal_error()`) and the process exits to be restarted, a
+  bounded number of times per hour, after which it stays up with the replica stopped
+  ([`NATIVE_NODE.md`](NATIVE_NODE.md#failed-data-syncs));
+- opening a replica writes its term and vote again before acting on them, since what was read may
+  be held only by the page cache;
+- the catalog store (redb) refuses further I/O after a failed commit; when it is opened again
+  its cached pages are dropped first (`posix_fadvise`, Linux, advisory), so that recovery sees
+  what the disk holds;
+- data devices: see [`NATIVE_NODE.md`](NATIVE_NODE.md#failed-data-syncs).
 
 ## Catalog store
 
@@ -158,6 +182,34 @@ toward the leader's own vote; the catalog is checkpointed before the log is comp
 and an installed snapshot is durable in the swapped-in store before the log entries it covers
 are dropped.
 
+### Parallel leader log sync (opt-in)
+
+By default the leader sends an entry first and syncs its own copy afterwards, when a follower
+answers or at the next tick, holding the node lock for the sync. The two syncs of a commit then run
+one after the other. With `metadata.parallel_log_sync` (`RaftConfig::parallel_log_sync`, **off by
+default**) `RaftServer` syncs the leader's log on a thread of its own instead
+([Ongaro](https://web.stanford.edu/~ouster/cgi-bin/papers/OngaroPhD.pdf) §10.2.1):
+
+- the sync starts as soon as there is something unsynced, runs without the node lock, one at a
+  time, and covers what the log held when it began; entries appended meanwhile are covered by the
+  next one;
+- the leader counts itself towards a quorum only up to what a returned sync covers. When the
+  followers are a quorum without it (two of three voters, say), an entry can commit, and be
+  acknowledged, before the leader's own copy is durable. It is then on the same number of disks
+  as any commit needs (a majority of the voters), but the leader's need not be one of them, which
+  the inline sync always made it;
+- a compaction or log truncation waits for a running sync, and a sync that began before one
+  counts for nothing afterwards;
+- every sync of the log, inline or not, goes through the same `sync_guard` as device syncs, so a
+  sync cannot be told of success while another one is holding the kernel's writeback error. The
+  first failure stops the server, as without the option.
+
+The setting is per node and changes neither the log format nor the wire protocol, so members may
+differ. `atlas_native_raft_parallel_log_syncs_total` counts the syncs the thread made.
+Tests: `tests/raft_log_sync.rs` (what the leader may count, stale syncs, randomised partitions,
+restarts and power failures in both modes) and `src/fault_tests.rs` (failed and overlapping
+syncs). **No performance measurement of this option exists.**
+
 Proposals are validated on the leader against its applied catalog plus all uncommitted entries, so
 an invalid command is rejected instead of logged. If a committed command still fails to apply, it is
 a no-op that consumes its index on every replica, keeping replicas identical.
@@ -186,7 +238,8 @@ standard library:
 - `propose(cmd, timeout)` blocks until the entry is applied locally, or returns `NotLeader` (with a
   leader hint), `LeadershipLost` (outcome unknown), `Timeout` or `Shutdown`;
 - a storage error inside the node (e.g. a failed fsync) stops the server and is reported by
-  `fatal_error()`; it never keeps serving on a state it could not persist.
+  `fatal_error()`; it never keeps serving on a state it could not persist
+  ([Failed writes and syncs](#failed-writes-and-syncs)).
 
 Started without a `TlsIdentity` the transport has **no authentication or encryption**; bind it to a
 private metadata network only, or enable mutual TLS (below).
@@ -214,15 +267,13 @@ connection that carries one, so upgrade every replica before relying on barriers
 
 ReadIndex stays the linearizable barrier. The leader may skip the next quorum round while a
 [`ReadLease`](../crates/atlas-native/src/read_lease.rs) from the last successful one is still
-valid (`RaftServer::read_barrier` / `RaftNode::leased_read`). Two events grant it, and only on
-the leader:
+valid (`RaftServer::read_barrier` / `RaftNode::leased_read`). One event grants it, and only on
+the leader: a `read_barrier` that finished (the leader's own ReadIndex, confirmed by a quorum). The
+check-quorum round grants nothing: its answers can be almost an election timeout old, so a
+just-partitioned leader could have taken a lease while its successor was already being elected.
 
-- a `read_barrier` that finished (the leader's own ReadIndex, confirmed by a quorum);
-- the leader's check-quorum round, once a majority has answered within an election timeout and
-  this term has a committed entry.
-
-The lease lasts one quarter of the minimum election timeout on the caller's monotonic clock
-(default tick 50 ms and election minimum 10 ticks is 125 ms). A local read uses it only when
+The lease lasts one quarter of the minimum election timeout, counted from when that ReadIndex was
+**sent**, on the caller's monotonic clock (default tick 50 ms and election minimum 10 ticks is 125 ms). A local read uses it only when
 all of these hold: the deadline is still ahead, the node is still leader, the term is the term
 recorded at grant, the commit index is still that index, and the index has been applied. A
 commit that moves the index, or a term change (step-down, a campaign, becoming leader), drops
@@ -235,8 +286,10 @@ monotonic clock is not wildly slow. It is not a measurement of clock skew betwee
 
 `read_lease` unit-tests grant, expiry at the deadline, and invalidation when the term or index
 advances, including that a follower miss is unconditional. `tests/raft.rs`
-(`read_lease_grants_after_quorum_and_drops_on_expiry_or_commit`) drives a one-node leader:
-check-quorum grants, the injected clock expires the lease, and a committed write drops it.
+(`read_lease_needs_a_read_index_and_drops_on_expiry_or_commit`) drives a one-node leader:
+check-quorum grants nothing, the injected clock expires a granted lease, and a committed write
+drops it. Counting the lease from the send time in `RaftServer::read_barrier` has no test of its
+own.
 
 `tests/raft_tcp.rs` runs a real 3-server cluster over localhost: election and replication, follower
 redirect, and leader shutdown, failover and rejoin from disk. `tests/raft_groups.rs` runs three
@@ -300,7 +353,9 @@ binary yet). All Raft series carry `node` and `group` labels:
 
 - Raft: `atlas_native_raft_{term,commit_index,applied_index,last_index,snapshot_index}`,
   `atlas_native_raft_role{role}` (one-hot), `atlas_native_raft_peer_match_index{peer}` (leader only),
-  `atlas_native_raft_{elections,leader_terms,append_rejections}_total`;
+  `atlas_native_raft_{elections,leader_terms,append_rejections}_total`,
+  `atlas_native_raft_wal_sync_seconds` (histogram of the log's fsyncs),
+  `atlas_native_raft_parallel_log_syncs_total`;
 - transport, per peer: `atlas_native_transport_{sent,connect_failures,write_failures,dropped}_total`,
   plus `atlas_native_transport_rejected_frames_total` and the node-wide
   `atlas_native_transport_tls_handshake_failures_total`;
@@ -309,7 +364,9 @@ binary yet). All Raft series carry `node` and `group` labels:
   `atlas_native_wal_records`, `atlas_native_{volumes,snapshots,extents}`,
   `atlas_native_allocator_free_{bytes,ranges}`, `atlas_native_device_bytes{node}`;
 - data node: `atlas_native_data_requests_total{op}`, `atlas_native_data_{fenced_writes,errors,
-  written_bytes,read_bytes}_total`, `atlas_native_data_fence{node,group}`, `atlas_native_data_device_bytes{node,device}`.
+  written_bytes,read_bytes}_total`, `atlas_native_data_fence{node,group}`, `atlas_native_data_device_bytes{node,device}`,
+  `atlas_native_data_sync_seconds{node,device}` (histogram, `file` devices only);
+- delta writes: see [NATIVE_DELTA_WRITES](NATIVE_DELTA_WRITES.md#metrics).
 
 ### Data nodes (`data_node` module)
 
@@ -354,6 +411,42 @@ all configured with the same node ids and data-node addresses:
   read, so a slow data node never holds the Raft node lock;
 - `checkpoint` is refused: the Raft node compacts its own log. `wal_records` reports the Raft log
   length above its compaction point.
+
+#### Concurrent commits (opt-in)
+
+By default a write that is neither a delta nor a whole number of grid cells (a new file smaller
+than the grid, say) holds the group's write lock while it places its data **and** waits for the
+Raft commit, and a whole-cell write holds it for the commit, so one such commit is in flight per
+group. With `metadata.concurrent_commits` (`EngineConfig::concurrent_commits`, **off by
+default**) a write whose every cell is new, or covered completely, goes differently:
+
+1. it takes a turn on each of its cells, kept until its commit has applied: writes of one cell
+   run one at a time, in the order they asked; writes of other cells do not wait;
+2. it places its replicas without the write lock;
+3. it takes the lock only to propose, and proposes only if, in the catalog the command will apply
+   on (applied plus every logged entry), each cell is still new or covered completely and the file
+   or volume still exists. This compare-and-swap is made by the leader under the node lock, with
+   nothing proposed in between and refused if the term has moved; the command itself is the same
+   `InstallExtents` as without the option, so there is no new log record and no upgrade rule;
+4. it releases the lock and waits for the commit.
+
+If the cell changed meanwhile (a partial overwrite or a truncate got in), nothing is proposed and
+the write takes the locked path, which reads and merges; the data already placed is left unused
+(`atlas_native_concurrent_commit_conflicts_total`). Everything that reads before it writes still
+holds the write lock: it knows no command is proposed meanwhile, and waiting for the applied index
+to reach the log's end covers those proposed before. With the option on, a `setattr` that does not
+change the size no longer takes the lock.
+
+Acknowledgement is unchanged: the replicas are durable and the command has committed and applied
+on the leader. What is **not** concurrent: partial overwrites of existing extents (delta writes are
+the separate answer for small ones), truncates, and snapshots while delta writes are in use. A
+locked write holds the lock until the proposals made before it have applied, and others wait to
+propose until it is done.
+
+The setting acts on the node that leads a group; set it on every metadata node so behaviour does
+not depend on who leads. `atlas_native_concurrent_commits_total` counts the writes that went this
+way. Tests: `tests/concurrent_commits.rs` and `src/engine/concurrent/tests.rs`. **No performance
+measurement of this option exists.**
 
 Node health and repair are described in the next section.
 
@@ -420,6 +513,68 @@ reusing it after recovery, refusing writes with too few nodes, re-replicating af
 its old range (across reopen), reporting an extent with no good copy, and `ReplaceReplica`
 validation. `tests/data_node.rs` also repairs a lost replica on a Raft leader and checks every
 replica's engine reads through the new copy.
+
+### Spread placement (opt-in)
+
+A new extent's replicas (or shards) go to the nodes preferred by the placement order, within the
+host and rack rules. By default that order is `free_bytes`, most first, then node id. `free_bytes`
+is the configured value (1 TiB unless set) and nothing updates it, so nodes configured alike are
+always preferred in the same order: only as many of them as there are replicas receive data.
+
+With `metadata.spread_placement` on, each extent gets its own order by weighted rendezvous hashing:
+every eligible node can be picked, in proportion to its configured `free_bytes`. Set `free_bytes`
+to each node's capacity if capacities differ. The rules and failover are unchanged; rebuild, scrub
+repairs and direct writes use the same order, so rebuilt data also spreads over the survivors.
+
+It is a decision of the leader alone. No log record or catalog format changes, so it can be turned
+on or off at any time; set it on every metadata node so a leader change does not change it.
+
+Limits:
+
+- **Existing data does not move**, when it is turned on or when a node is added. Nodes even out only
+  as new data arrives and old data is freed. There is no rebalance or drain.
+- The weight is the configured capacity, not the space in use: a node that is already fuller than
+  the others is not avoided, and no full threshold exists.
+- With rack or host rules, or when a node's weight is large next to the others', shares are not
+  exactly proportional: a node holds at most one replica of an extent.
+- A node added to the configuration needs every metadata node restarted.
+
+Tested in process (`tests/spread.rs`, the `placement` unit tests). Not run on a cluster of
+separate hosts, and no performance was measured.
+
+### Degraded writes (opt-in)
+
+By default a write needs every one of its `replicas` copies, so with as many data nodes as replicas,
+one node down stops writes, rolling restarts included. With `metadata.min_replicas` set below
+`replicas`, a write that cannot place every copy commits with at least that many. It must be at
+least 2 (1 with a single replica). Spare nodes are still used first: a write is short of copies
+only when fewer than `replicas` nodes take it.
+
+**What it costs.** Until the missing copy is added, an acknowledged write is on fewer disks. With 3
+replicas and a minimum of 2, losing both of those disks before then loses the data.
+
+**Healing.** The leader's rebuild controller adds the missing copies as soon as a node can take
+them, without `rebuild_delay_secs`, paced by `rebuild_bytes_per_sec`; with nothing else wrong it
+looks for them every 5 seconds. `POST /v1/repair` adds them too. They are counted in
+`atlas_native_degraded_extents`, and one with a single copy left in `atlas_native_at_risk_extents`.
+Healing continues if `min_replicas` is unset again.
+
+**Upgrading and downgrading.** The first time the leader writes with `min_replicas` set and every
+metadata node says it decodes the new commands, it records `allow_degraded_writes` in the log. Until
+then every copy is required. Once recorded it holds across leader changes, with a metadata node down
+too. Upgrade every metadata node before setting it. **A build without these commands cannot replay a
+log that holds them**, so do not downgrade a metadata node after it has been used.
+
+Limits:
+
+- Replicated extents only: erasure-coded writes and direct client writes still require every part.
+- Extents below the configured count are healed once degraded writes have been recorded, including
+  any made short by raising `replicas` afterwards.
+- Looking for short extents walks the whole extent table.
+- A write that fails below the minimum is refused; there is no read-only or full state.
+
+Tested in process (`tests/degraded.rs`). Not run on a cluster of separate hosts, with real disk or
+network failures, or across an upgrade, and no performance was measured.
 
 ### Mutual TLS (`tls` module)
 

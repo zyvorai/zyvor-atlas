@@ -14,7 +14,7 @@ use super::{
 };
 use crate::{
     inodes::DirEntries,
-    metadata::{Catalog, ExtentId, MetaError, SnapshotId},
+    metadata::{Catalog, DeltaRef, DeltaTarget, ExtentId, MetaError, SnapshotId},
 };
 
 fn invalid(msg: String) -> MetaError {
@@ -43,6 +43,8 @@ fn empty_replica(fs: &str, name: &str, extent_bytes: u64, now_ns: i64) -> FsMeta
         usage: Some(super::FsUsage::default()),
         quota: None,
         replica: Some(ReplicaState::default()),
+        // Stamped by whoever inserts it.
+        incarnation: 0,
     }
 }
 
@@ -70,10 +72,9 @@ impl Catalog {
             }
             return Err(MetaError::Exists(format!("filesystem {fs}")));
         }
-        self.filesystems.insert(
-            fs.to_string(),
-            empty_replica(fs, name, extent_bytes, now_ns),
-        );
+        let mut empty = empty_replica(fs, name, extent_bytes, now_ns);
+        empty.incarnation = self.next_incarnation();
+        self.filesystems.insert(fs.to_string(), empty);
         Ok(())
     }
 
@@ -93,10 +94,11 @@ impl Catalog {
         let mut fresh = empty_replica(fs, &f.name, f.extent_bytes.unwrap_or_default(), root_ns);
         fresh.quota = f.quota;
         fresh.next_ino = f.next_ino;
+        fresh.incarnation = self.next_incarnation();
         self.filesystems.insert(fs.to_string(), fresh);
         self.leases.forget_fs(fs);
         for inode in &old {
-            self.drop_inode(inode, gc)?;
+            self.drop_inode(fs, inode, gc)?;
         }
         Ok(())
     }
@@ -215,6 +217,8 @@ impl Catalog {
             self.discard_partial(fs, gc)?;
         }
         let mut dropped: Vec<ExtentId> = Vec::new();
+        // Delta lists of cells this increment cuts or clears: (inode, cell, list).
+        let mut stale: Vec<(u64, u64, Vec<DeltaRef>)> = Vec::new();
         let mut gone: Vec<Inode> = Vec::new();
         let mut file_bytes: i128 = 0;
         {
@@ -231,12 +235,19 @@ impl Catalog {
                         i.ctime_ns = n.ctime_ns;
                         i.xattrs = n.xattrs.clone();
                         match &mut i.kind {
-                            InodeKind::File { size, extents } => {
+                            InodeKind::File {
+                                size,
+                                extents,
+                                deltas,
+                            } => {
                                 if n.size < *size {
                                     dropped.extend(extents.split_off(&n.size).into_values());
+                                    let cut = deltas.split_off(&n.size);
+                                    stale.extend(cut.into_iter().map(|(c, l)| (n.ino, c, l)));
                                 }
                                 for h in &n.holes {
                                     dropped.extend(extents.remove(h));
+                                    stale.extend(deltas.remove(h).map(|l| (n.ino, *h, l)));
                                 }
                                 file_bytes += i128::from(n.size) - i128::from(*size);
                                 *size = n.size;
@@ -253,6 +264,7 @@ impl Catalog {
                             NodeType::File => InodeKind::File {
                                 size: n.size,
                                 extents: BTreeMap::new(),
+                                deltas: BTreeMap::new(),
                             },
                             NodeType::Dir => InodeKind::Dir {
                                 parent: n.parent,
@@ -302,9 +314,16 @@ impl Catalog {
         for e in &dropped {
             self.dec_ref(e, gc)?;
         }
+        for (ino, cell, list) in stale {
+            let target = DeltaTarget::File {
+                fs: fs.to_string(),
+                ino,
+            };
+            self.drop_deltas(target, cell, list, gc)?;
+        }
         for inode in &gone {
             self.forget_usage(fs, inode);
-            self.drop_inode(inode, gc)?;
+            self.drop_inode(fs, inode, gc)?;
         }
         Ok(())
     }
@@ -420,11 +439,12 @@ impl Catalog {
         tree.source_snapshot = current.source_snapshot.clone();
         tree.next_ino = tree.next_ino.max(current.next_ino);
         tree.replica = replica;
+        tree.incarnation = self.next_incarnation();
         self.share_extents(&tree.inodes)?;
         self.filesystems.insert(fs.to_string(), tree);
         self.leases.forget_fs(fs);
         for inode in &old {
-            self.drop_inode(inode, gc)?;
+            self.drop_inode(fs, inode, gc)?;
         }
         Ok(())
     }

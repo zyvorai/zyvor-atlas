@@ -27,6 +27,10 @@ spec:
       annotations:
         # The config is mounted with subPath, which never sees ConfigMap updates: roll on change.
         checksum/config: {{ include "atlas-native.config" . | sha256sum }}
+        {{- if include "atlas-native.scopedEnabled" . }}
+        # The node reads its token list once, at startup.
+        checksum/tokens: {{ include "atlas-native.scopedTokenList" . | sha256sum }}
+        {{- end }}
         {{- with .Values.podAnnotations }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -78,6 +82,9 @@ spec:
             - name: POD_NAME
               valueFrom:
                 fieldRef: { fieldPath: metadata.name }
+            - { name: ATLAS_NATIVE_FAILURE_RESTARTS, value: {{ .Values.node.failureRestarts | int | quote }} }
+            - { name: ATLAS_NATIVE_FAILURE_WINDOW_SECS, value: {{ .Values.node.failureWindowSecs | int | quote }} }
+            - { name: ATLAS_NATIVE_DEVICE_FAILURE_RESTART, value: {{ .Values.node.deviceFailureRestart | quote }} }
             {{- with .Values.node.mallocArenaMax }}
             - { name: MALLOC_ARENA_MAX, value: {{ . | quote }} }
             {{- end }}
@@ -90,6 +97,8 @@ spec:
             - { name: http, containerPort: 7480 }
             - { name: data, containerPort: 7481 }
             - { name: raft, containerPort: 7482 }
+          # /healthz fails while a storage failure calls for a restart; /readyz also fails when
+          # the metadata replica stopped or no data device accepts writes.
           startupProbe:
             httpGet: { path: /healthz, port: http, scheme: {{ include "atlas-native.probeScheme" . }} }
             periodSeconds: 2
@@ -110,6 +119,10 @@ spec:
             - { name: state, mountPath: /var/lib/atlas-native }
             - { name: config, mountPath: /etc/atlas-native/node.json, subPath: node.json, readOnly: true }
             - { name: api-token, mountPath: /etc/atlas-native/api, readOnly: true }
+            {{- if include "atlas-native.scopedEnabled" . }}
+            - { name: api-tokens, mountPath: /etc/atlas-native/tokens, readOnly: true }
+            - { name: api-token-keys, mountPath: /etc/atlas-native/token-keys, readOnly: true }
+            {{- end }}
             {{- if .Values.tls.enabled }}
             - { name: tls, mountPath: /etc/atlas-native/tls, readOnly: true }
             {{- end }}
@@ -124,6 +137,12 @@ spec:
           configMap: { name: {{ $full }}-config }
         - name: api-token
           secret: { secretName: {{ include "atlas-native.tokenSecret" . }} }
+        {{- if include "atlas-native.scopedEnabled" . }}
+        - name: api-tokens
+          configMap: { name: {{ $full }}-api-tokens }
+        - name: api-token-keys
+          secret: { secretName: {{ include "atlas-native.scopedTokenSecret" . }} }
+        {{- end }}
         {{- if .Values.tls.enabled }}
         - name: tls
           secret: { secretName: {{ include "atlas-native.tlsSecret" . }} }

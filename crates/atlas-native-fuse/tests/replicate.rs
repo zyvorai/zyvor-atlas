@@ -42,6 +42,7 @@ impl Cluster {
             data_dir: root.join(id),
             http_listen: "127.0.0.1:0".parse().unwrap(),
             api_token_file: Some(root.join("token")),
+            api_tokens_file: None,
             tls: None,
             http_tls: None,
             data_node: None,
@@ -53,6 +54,7 @@ impl Cluster {
         dcfg.data_node = Some(DataNodeRole {
             listen: data_l.local_addr().unwrap(),
             devices: Vec::new(),
+            preallocate: Default::default(),
         });
         let spec = DataNodeSpec {
             id: "d1".into(),
@@ -84,6 +86,11 @@ impl Cluster {
             compression: false,
             dedup: false,
             cross_group_dedup: false,
+            concurrent_commits: None,
+            atomic_truncate: None,
+            spread_placement: None,
+            min_replicas: None,
+            delta_writes: Default::default(),
             rebuild_delay_secs: 60,
             rebuild_bytes_per_sec: 0,
             scrub_bytes_per_sec: 0,
@@ -91,6 +98,7 @@ impl Cluster {
             extent_bytes: GRID as usize,
             tick_ms: 10,
             proposal_timeout_ms: 3000,
+            parallel_log_sync: None,
             repair_interval_secs: 0,
             gc_interval_secs: 0,
             groups: 1,

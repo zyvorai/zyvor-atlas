@@ -10,9 +10,10 @@ use std::{
 };
 
 use atlas_native::{
-    engine::NewNode, metadata::MetaError, BlockStore, EngineConfig, FailureDomain, FileDevice,
-    FsQuota, MetaBackend, NativeEngine, NativeError, Node, NodeType, RaftConfig, RaftServer, Role,
-    SetAttr, ROOT_INO,
+    engine::{NewNode, TruncatePoint},
+    metadata::MetaError,
+    BlockStore, EngineConfig, FailureDomain, FileDevice, FsQuota, MetaBackend, NativeEngine,
+    NativeError, Node, NodeType, RaftConfig, RaftServer, SetAttr, ROOT_INO,
 };
 
 fn engine(name: &str) -> (NativeEngine, std::path::PathBuf) {
@@ -413,16 +414,17 @@ fn background<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> mpsc
     rx
 }
 
-/// A truncate into an extent is two commits: the extent without its tail, then the size. Stops
-/// one between them and asks for a snapshot, which must hold the file from before the truncate
-/// or from after it.
-fn snapshot_during_a_truncate(e: Arc<NativeEngine>) {
+/// A truncate into an extent is two commits (the extent without its tail, then the size) or,
+/// with `atomic_truncate`, one command. Stops one between the two, or before it proposes the
+/// one, and asks for a snapshot, which must hold the file from before the truncate or from
+/// after it.
+fn snapshot_during_a_truncate(e: Arc<NativeEngine>, atomic: bool) {
     e.create_fs_as("f".into(), "fs").unwrap();
     let ino = e
         .fs_mknode("f", ROOT_INO, node("a", NodeType::File))
         .unwrap()
         .ino;
-    // Two 16-byte extents, then a small overwrite in each.
+    // Two 16-byte extents, then a small overwrite in each: deltas, where those are on.
     e.write_file("f", ino, 0, &[1; 32]).unwrap();
     e.write_file("f", ino, 2, &[2; 4]).unwrap();
     e.write_file("f", ino, 18, &[3; 4]).unwrap();
@@ -432,16 +434,24 @@ fn snapshot_during_a_truncate(e: Arc<NativeEngine>) {
     let (paused_tx, paused) = mpsc::channel();
     let (resume, resume_rx) = mpsc::channel::<()>();
     let resume_rx = Mutex::new(resume_rx);
-    e.set_truncate_hook(Some(Arc::new(move || {
-        let _ = paused_tx.send(());
-        // Ends when told to, or when a failing test drops the sender.
-        let _ = resume_rx.lock().unwrap().recv_timeout(WAIT);
+    e.set_truncate_hook(Some(Arc::new(move |point| {
+        if point != TruncatePoint::Proposed {
+            let _ = paused_tx.send(point);
+            // Ends when told to, or when a failing test drops the sender.
+            let _ = resume_rx.lock().unwrap().recv_timeout(WAIT);
+        }
     })));
     let engine = e.clone();
     let truncated = background(move || engine.fs_setattr("f", ino, truncate(20)).map(drop));
-    paused
+    let stopped = paused
         .recv_timeout(WAIT)
-        .expect("the truncate did not stop between two commits");
+        .expect("the truncate did not stop part-way");
+    let expected = if atomic {
+        TruncatePoint::BeforePropose
+    } else {
+        TruncatePoint::Between
+    };
+    assert_eq!(stopped, expected);
     let engine = e.clone();
     let snapshot = background(move || engine.snapshot_fs_as("s".into(), "f", "s").map(drop));
     // A snapshot that has to wait for the truncate is still waiting when the window ends.
@@ -468,9 +478,11 @@ fn snapshot_during_a_truncate(e: Arc<NativeEngine>) {
     assert_eq!(e.read_file("f", ino, 0, 64).unwrap(), after);
 }
 
-fn truncate_config(root: &std::path::Path) -> EngineConfig {
+fn truncate_config(root: &std::path::Path, delta_writes: bool, atomic: bool) -> EngineConfig {
     let mut cfg = EngineConfig::new(root);
     cfg.extent_bytes = 16;
+    cfg.delta_writes.enabled = delta_writes;
+    cfg.atomic_truncate = atomic;
     cfg
 }
 
@@ -489,16 +501,15 @@ fn three_nodes() -> Vec<Node> {
         .collect()
 }
 
-#[test]
-fn a_snapshot_never_holds_half_a_truncate() {
+fn snapshot_during_a_truncate_on_a_local_log(delta_writes: bool, atomic: bool) {
     let td = tempfile::tempdir().unwrap();
-    let e = NativeEngine::open(truncate_config(td.path()), three_nodes()).unwrap();
-    snapshot_during_a_truncate(Arc::new(e));
+    let cfg = truncate_config(td.path(), delta_writes, atomic);
+    let e = NativeEngine::open(cfg, three_nodes()).unwrap();
+    snapshot_during_a_truncate(Arc::new(e), atomic);
 }
 
 /// A Raft group of one voter, so that the engine commits through proposals.
-#[test]
-fn a_snapshot_never_holds_half_a_truncate_through_raft() {
+fn snapshot_during_a_truncate_through_raft(delta_writes: bool, atomic: bool) {
     let td = tempfile::tempdir().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let rcfg = RaftConfig::new("m1", Vec::new(), td.path().join("raft"));
@@ -506,7 +517,7 @@ fn a_snapshot_never_holds_half_a_truncate_through_raft() {
     let tick = Duration::from_millis(50);
     let raft = Arc::new(RaftServer::start(rcfg, listener, peers, tick).unwrap());
     let deadline = Instant::now() + WAIT;
-    while raft.status().unwrap().role != Role::Leader {
+    while raft.leader_term().unwrap().is_none() {
         assert!(Instant::now() < deadline, "no leader");
         thread::sleep(Duration::from_millis(10));
     }
@@ -521,7 +532,47 @@ fn a_snapshot_never_holds_half_a_truncate_through_raft() {
         server: raft,
         timeout: WAIT,
     };
-    let cfg = truncate_config(&td.path().join("engine"));
+    let cfg = truncate_config(&td.path().join("engine"), delta_writes, atomic);
     let e = NativeEngine::open_with(cfg, stores, meta).unwrap();
-    snapshot_during_a_truncate(Arc::new(e));
+    snapshot_during_a_truncate(Arc::new(e), atomic);
+}
+
+#[test]
+fn a_snapshot_never_holds_half_a_truncate() {
+    snapshot_during_a_truncate_on_a_local_log(false, false);
+}
+
+#[test]
+fn a_snapshot_never_holds_half_a_truncate_with_delta_writes() {
+    snapshot_during_a_truncate_on_a_local_log(true, false);
+}
+
+#[test]
+fn a_snapshot_never_holds_half_a_truncate_through_raft() {
+    snapshot_during_a_truncate_through_raft(false, false);
+}
+
+#[test]
+fn a_snapshot_never_holds_half_a_truncate_through_raft_with_delta_writes() {
+    snapshot_during_a_truncate_through_raft(true, false);
+}
+
+#[test]
+fn a_snapshot_never_holds_half_an_atomic_truncate() {
+    snapshot_during_a_truncate_on_a_local_log(false, true);
+}
+
+#[test]
+fn a_snapshot_never_holds_half_an_atomic_truncate_with_delta_writes() {
+    snapshot_during_a_truncate_on_a_local_log(true, true);
+}
+
+#[test]
+fn a_snapshot_never_holds_half_an_atomic_truncate_through_raft() {
+    snapshot_during_a_truncate_through_raft(false, true);
+}
+
+#[test]
+fn a_snapshot_never_holds_half_an_atomic_truncate_through_raft_with_delta_writes() {
+    snapshot_during_a_truncate_through_raft(true, true);
 }

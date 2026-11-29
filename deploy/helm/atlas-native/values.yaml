@@ -45,6 +45,17 @@ node:
   repairIntervalSecs: 300
   # How long a pod must fail every request before its extents are rebuilt on other pods.
   rebuildDelaySecs: 60
+  # A data device or metadata replica that fails a sync stays failed until the process restarts.
+  # When a restart is wanted the node exits (and /healthz fails), at most failureRestarts times per
+  # component in failureWindowSecs; after that it stays up and needs an operator
+  # (docs/NATIVE_NODE.md, "Failed data syncs"). 0 restarts disables this.
+  failureRestarts: 3
+  failureWindowSecs: 3600
+  # When a failed data device asks for the restart: last (only when no device of the pod accepts
+  # writes, so at once with one device), any (as soon as one fails) or never. With `last`, a pod
+  # with healthy devices stays ready; alert on atlas_native_failed_without_restart and restart it
+  # by hand to bring the failed device back.
+  deviceFailureRestart: last
   # Rebuild and scrub traffic caps per metadata group (bytes/s); 0 is unlimited.
   rebuildBytesPerSec: 268435456
   scrubBytesPerSec: 67108864
@@ -87,6 +98,33 @@ apiToken:
   # Secret with key `token`. Empty: the chart creates "<fullname>-api" with a random token that is
   # kept across upgrades.
   existingSecret: ""
+
+# Named API tokens limited to roles and filesystems (docs/NATIVE_NODE.md, "API tokens"). The
+# apiToken above stays and remains the administrator.
+scopedTokens:
+  enabled: false
+  # The CSI, S3, NFS, SMB and replication pods use their own token instead of apiToken. When
+  # enabling on a running release, set false first, wait for the metadata pods to roll (they
+  # learn the tokens), then set true.
+  useForComponents: true
+  # Secret with one key per token name: gateway; csi-controller and csi-node (csi.enabled); s3,
+  # nfs, smb (when enabled); replicate (replication.enabled or acceptReplication); and each
+  # `extra` name. At least 16 printable characters each, all different. Empty: the chart creates
+  # "<fullname>-api-tokens" with random tokens kept across upgrades.
+  existingSecret: ""
+  # For the Atlas gateway (key `gateway`: volume lifecycle and block data). retentionUnlock lets
+  # it clear retention locks, which its two-admin unlock needs; without it only apiToken and
+  # extra tokens with retention-unlock can.
+  gateway:
+    retentionUnlock: false
+  # Issue a `replicate` token for another cluster that replicates into this one.
+  acceptReplication: false
+  # More tokens, e.g. a read-only one. Roles: read-only, data, lifecycle, replication, admin,
+  # retention-unlock. filesystems and volumes limit read-only and data tokens only.
+  extra: []
+  #  - name: backup-reader
+  #    roles: [read-only]
+  #    filesystems: [team-share]
 
 # Mutual TLS for the Raft and data-node transports. Node ids are pod names, so the certificate
 # must carry every pod name ("<fullname>-0", "<fullname>-1", ...) as a DNS SAN.

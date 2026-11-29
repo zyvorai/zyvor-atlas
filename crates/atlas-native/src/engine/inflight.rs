@@ -11,7 +11,7 @@
 
 use std::{
     collections::BTreeMap,
-    sync::Mutex,
+    sync::{atomic::Ordering, Mutex},
     time::{Duration, Instant},
 };
 
@@ -19,13 +19,14 @@ use super::{NativeEngine, NativeError};
 use crate::{
     alloc::{FreeList, FreeRange},
     raft::RaftError,
+    wal::WalError,
 };
 
 /// How long a view may be reused before it is rebuilt from the applied free list (picking up
 /// space freed meanwhile).
 const REFRESH: Duration = Duration::from_secs(1);
 /// How long the ranges of a commit with an unknown outcome stay unavailable.
-const QUARANTINE: Duration = Duration::from_secs(300);
+pub(super) const QUARANTINE: Duration = Duration::from_secs(300);
 
 #[derive(Debug, Default)]
 pub(super) struct Inflight {
@@ -34,7 +35,9 @@ pub(super) struct Inflight {
 
 #[derive(Debug, Default)]
 struct State {
-    view: Option<(FreeList, Instant)>,
+    /// The applied free list minus held and quarantined ranges, when it was built, and the term
+    /// of the lease that built it.
+    view: Option<(FreeList, Instant, u64)>,
     held: BTreeMap<u64, Vec<FreeRange>>,
     quarantine: Vec<(Instant, FreeRange)>,
     next: u64,
@@ -44,10 +47,27 @@ struct State {
 pub(super) struct Lease<'a> {
     engine: &'a NativeEngine,
     token: u64,
+    /// The term the holder allocates in ([`NativeEngine::write_fence`]).
+    term: u64,
 }
 
 impl NativeEngine {
-    pub(super) fn lease(&self) -> Result<Lease<'_>, NativeError> {
+    /// Errors once the local log has failed. Its unacknowledged record may still apply after a
+    /// restart, so nothing may then overwrite or delete what that record could refer to.
+    pub(super) fn check_log(&self) -> Result<(), NativeError> {
+        if self.log_failed.load(Ordering::SeqCst) {
+            return Err(NativeError::Wal(WalError::Failed(
+                "no data is placed or deleted until the engine is reopened".into(),
+            )));
+        }
+        Ok(())
+    }
+
+    /// A claim on free space for data written under term `term`.
+    pub(super) fn lease(&self, term: u64) -> Result<Lease<'_>, NativeError> {
+        // With a failed local log nothing placed now can commit, and writing it could
+        // overwrite ranges that the log's unacknowledged record refers to.
+        self.check_log()?;
         // Leases clients held and never committed come due here, so their space is reclaimed
         // by the next placement.
         self.reap_direct();
@@ -62,6 +82,7 @@ impl NativeEngine {
         Ok(Lease {
             engine: self,
             token,
+            term,
         })
     }
 }
@@ -81,9 +102,10 @@ impl Lease<'_> {
             .lock()
             .map_err(|_| NativeError::Poisoned("alloc"))?;
         let s = &mut *s;
+        // A view from another term may predate another leader's allocations.
         if s.view
             .as_ref()
-            .is_none_or(|(_, at)| at.elapsed() >= REFRESH)
+            .is_none_or(|(_, at, term)| at.elapsed() >= REFRESH || *term != self.term)
         {
             let mut view = self.engine.with_catalog(|c| c.free.clone())?;
             let now = Instant::now();
@@ -97,9 +119,9 @@ impl Lease<'_> {
                 // A range whose commit already applied is no longer free: nothing to do.
                 view.reserve(&r.node_id, r.device_index, r.offset, r.len);
             }
-            s.view = Some((view, now));
+            s.view = Some((view, now, self.term));
         }
-        let Some((view, _)) = s.view.as_mut() else {
+        let Some((view, ..)) = s.view.as_mut() else {
             return Ok(None);
         };
         let Some(offset) = view.find(node_id, device_index, len) else {
@@ -126,7 +148,10 @@ impl Lease<'_> {
                     | RaftError::Shutdown
                     | RaftError::Io(_)
                     | RaftError::Wal(_)
+                    | RaftError::StorageFailed(_)
             )
+            // The local log: a restart may find the record and apply it.
+            | NativeError::Wal(_)
         );
         if unknown {
             self.quarantine(QUARANTINE);
@@ -155,9 +180,11 @@ impl Lease<'_> {
 impl NativeEngine {
     /// The lease a [`Lease::detach`] returned the token of.
     pub(super) fn adopt(&self, token: u64) -> Lease<'_> {
+        // Adopted leases only settle or release what they hold; they never take more.
         Lease {
             engine: self,
             token,
+            term: 0,
         }
     }
 }

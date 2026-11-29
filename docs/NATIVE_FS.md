@@ -32,15 +32,46 @@ with `atlas-native-mount`; the Atlas gateway creates, snapshots and clones files
   **Clones** start a new filesystem from a snapshot. Writes on either side allocate new extents, so a
   filesystem, its snapshots and its clones never see each other's changes. Each survives deleting the
   others; extents are freed by GC once nothing references them.
-- **A truncate into an extent is two metadata commits**: the extent without its tail, then the new
-  size. The leader takes no filesystem snapshot between them, so a snapshot holds the file from
-  before the truncate or from after it (a read of the live file made meanwhile can still see zeros
-  past the new end under the old size). The pair is not atomic across a failure. If the second commit
-  is never made (the leader stops or loses its term, the first commit times out but applies later, or
-  a process on a local log crashes), the file keeps its old size with zeros from the new end to the end
-  of that extent, and reads and later snapshots see exactly that until the truncate is repeated. The
-  call has not succeeded then; `atlas-native-mount` retries it on the next leader for as long as it
-  retries any request (30 s by default), but a snapshot taken before the retry stays as it was.
+- **A truncate into an extent is two metadata commits** unless [atomic
+  truncate](#atomic-truncate-opt-in) is in use: the extent without its tail, then the new size. The
+  leader takes no filesystem snapshot between them, so a snapshot holds the file from before the
+  truncate or from after it (a read of the live file made meanwhile can still see zeros past the new
+  end under the old size). The pair is not atomic across a failure. If the second commit is never
+  made (the leader stops or loses its term, the first commit times out but applies later, or a process
+  on a local log crashes), the file keeps its old size with zeros from the new end to the end of that
+  extent, and reads and later snapshots see exactly that until the truncate is repeated. The call has
+  not succeeded then; `atlas-native-mount` retries it on the next leader for as long as it retries
+  any request (30 s by default), but a snapshot taken before the retry stays as it was.
+
+## Atomic truncate (opt-in)
+
+With `metadata.atomic_truncate` on, a truncate into an extent is one metadata command
+(`truncate_extent`) holding the shortened extent and the attribute change, so after any failure the
+file is wholly as before or wholly as after, in reads and in snapshots. A call that failed may or may
+not have applied; repeating it is harmless. Off by default. Not measured.
+
+- **When it is used.** The group's leader has the switch on, and every metadata node it replicates to
+  has advertised the command in the leader's current term. Otherwise the truncate takes the two
+  commits above, with their failure window. A node that has not answered since the election counts as
+  lacking it, so **after a leader change with a metadata node down, truncates take two commits until
+  that node answers**: the protection covers the failure that happens while the whole group is
+  healthy, not a further one while it is degraded. Nothing reports which way a truncate went; the
+  catalog only records that at least one `truncate_extent` has been applied.
+- A truncate that cuts no extent (to an extent boundary, into a hole, or growing the file) is a single
+  command either way.
+
+### Upgrading and downgrading
+
+- Upgrade every metadata node to a build that has the command, then set `metadata.atomic_truncate` on
+  every metadata node (the leader's setting applies) and restart them one at a time.
+- With the switch off everywhere, no new command reaches the log. The only difference an older node
+  sees is one more capability bit (32) in Raft replies.
+- **Once the switch has been on, do not downgrade a metadata node, or add one running an older build,
+  while a metadata log may hold a `truncate_extent`**: an older build cannot decode it and so cannot
+  replay that log. To go back, turn the switch off on every node and restart them, then let every
+  node's Raft log compact past the last such command before changing builds. The command adds nothing
+  to the catalog but a bit in its feature set. Atlas does not enforce any of this, and no downgrade
+  has been run.
 
 ## Node API
 
@@ -57,10 +88,12 @@ All routes need the API token (and client certificate where configured), like th
 | `GET /v1/fs/{fs}/locality?path=&max_inodes=` | Where a file or directory tree's data lives (see "Dataset locality"). `path` defaults to `/`, `max_inodes` to 100000. |
 | `POST /v1/fs/{fs}/locality/pin` | `{"hosts": [...], "path"?, "after"?, "max_extents"?, "max_inodes"?}` → `{examined, local, moved, bytes_moved, tiered, erasure_coded, deferred, next, truncated}`. Leader only. |
 | `POST /v1/fs/{fs}/rename` | `{parent, name, new_parent, new_name}` → 204. |
+| `POST /v1/fs/{fs}/rename-if` | A compare-and-swap rename: `{parent, name, ino, new_parent, new_name, expect?, retain_xattr?}` → 204. `name` must still name `ino`. `expect`: `{"kind":"absent"}`, or `{"kind":"unchanged", ino, size, mtime_ns, xattr, value}` for the destination as it was read (`value`: the bytes of extended attribute `xattr`, `null` if unset); 412 `precondition` otherwise. `retain_xattr` names an attribute holding Unix seconds until which the destination can't be replaced (409 `locked`). A repeat that finds `ino` already at the destination succeeds. 409 `unsupported` until every metadata node can decode it; see [NATIVE_S3](NATIVE_S3.md#conditional-writes). |
 | `POST /v1/fs/{fs}/snapshots` | `{"name", "id"?}` → 201 `{"id"}`. |
 | `GET /v1/fs-snapshots` | `{"snapshots": [{id, fs_id, name, created_ns, inodes}]}`. |
 | `DELETE /v1/fs-snapshots/{id}` | 204. |
 | `POST /v1/fs-snapshots/{id}/clone` | `{"name", "id"?}` → 201 `{"id"}` of the new filesystem. |
+| `GET /v1/fs/{fs}/changes?cursor=&limit=` | Paths a clone created, modified, deleted or renamed since its snapshot (see "What changed"). Leader only. |
 | `GET /v1/fs/{fs}/inodes/{ino}` | Attributes: `{ino, kind, mode, uid, gid, nlink, size, blocks, rdev, atime_ns, mtime_ns, ctime_ns}`. |
 | `POST /v1/fs/{fs}/inodes/{ino}/attr` | Any of `{mode, uid, gid, size, atime_ns, mtime_ns}` → attributes. |
 | `GET /v1/fs/{fs}/inodes/{dir}/lookup?name=` | Attributes of the entry (`name` percent-encoded; `.` is the directory, `..` its parent). |
@@ -75,6 +108,7 @@ All routes need the API token (and client certificate where configured), like th
 | `DELETE /v1/fs/{fs}/inodes/{ino}/xattrs/{name}` | 204; 404 `no_attr` if unset. |
 | `GET /v1/fs/{fs}/inodes/{ino}/data?offset=N&len=M` | Raw bytes; short at end of file. |
 | `PUT /v1/fs/{fs}/inodes/{ino}/data?offset=N` | Raw body written at `offset` (extends the file) → attributes. |
+| `GET /v1/fs/{fs}/inodes/{ino}/content-tag` | `{"tag"}`: a hex string that changes with every change to the file and never comes back, or null if a client must not keep the file's data (not a regular file, a replica filesystem, more than 65536 extents and deltas). See "Keeping the page cache". |
 | `POST /v1/fs/{fs}/sessions` | `{"session", "ttl_ms", "cache"?}` (TTL 1000–300000): opens a client session, or renews it with a new TTL → `{session, ttl_ms, expires_ms}`. Session ids are client-chosen (the mount uses a UUID). `cache: true` if the session will hold cache leases. |
 | `GET /v1/fs/{fs}/sessions/{id}/recalls?wait_ms=` | `{"inos": [...]}`: cache leases the session must give back, waiting up to `wait_ms` (at most 25 s) for one. Leader only. |
 | `POST /v1/fs/{fs}/sessions/{id}/recalls/done` | `{"inos": [...]}`: the session dropped what it cached under these leases → 204. |
@@ -122,7 +156,8 @@ the background, default 4; 0 sends them in the write call), `--readahead-bytes` 
 `--max-io-bytes` (largest request, default 8 MiB; keep at or below the nodes' `max_request_bytes`),
 `--retry-secs` (default 30), `--read-only`, `--allow-other`, `--fuse-threads` (kernel request
 workers, each with its own `/dev/fuse` fd, default 4), `--session-ttl-ms` (lease of the mount's
-session, default 15000), `--cache-leases` (see Consistency), `--acl` (see "POSIX ACLs"), `--direct-reads` and `--prefer-host` (below). It runs in the
+session, default 15000), `--cache-leases` (see Consistency), `--keep-cache` (see "Keeping the
+page cache"), `--acl` (see "POSIX ACLs"), `--direct-reads` and `--prefer-host` (below). It runs in the
 foreground until `fusermount3 -u`; the mount uses `default_permissions`, so the kernel checks
 modes and ownership.
 
@@ -131,13 +166,13 @@ modes and ownership.
   are absolute, so retrying after an ambiguous failure cannot apply twice; a remove that finds the
   entry already gone after such a failure counts as done.
 - **Write-back**: sequential writes to an open file are buffered per inode and sent when the buffer
-  fills, on `fsync`/`flush`/close, and before a read, truncate or unlink of that file; `getattr`
+  fills, on `fsync`/close, and before a read, truncate or unlink of that file; `getattr`
   already reports the buffered and in-flight size. Full runs go out in the background,
   `--writeback-parallel` at a time, so a writer keeps filling the next run while earlier ones are
   on the wire; runs of one file that overlap are sent in order. A full run is cut at a multiple
   of `--writeback-bytes`, so a stream that started mid-extent is sent in aligned runs from then
-  on. A failed send fails the next write to that file and is reported once by
-  `fsync`/`flush`/close, as with NFS.
+  on. A send that fails drops its bytes and is reported to every handle of the file; see
+  "Durability and write errors".
 - **Read-ahead**: a read that continues where the previous one ended fetches `--readahead-bytes`
   and serves following reads from it; random reads fetch only what was asked.
 - **Unlink while open**: removing a file another handle in the same mount still has open renames it
@@ -231,8 +266,9 @@ either limit may be left out, and `{}` removes the quota.
 - `max_inodes` caps the inode count, the root directory included. Hard links don't add inodes.
 - A refused change fails with code `quota` (HTTP 409); the FUSE client returns `EDQUOT`. With
   write-back on (the default), a buffered write can be refused after the `write` call returned,
-  so the error comes from a later `write`, `fsync` or `close`, as with NFS. The data a refused
-  write already sent to the data nodes is released straight away.
+  so the error comes from a later `write`, `fsync` or `close`, as with NFS (see "Durability and
+  write errors"). The data a refused write already sent to the data nodes is released straight
+  away.
 - Lowering a limit below current usage is allowed: nothing is removed, and growth stays refused
   until deletes bring usage back under it. Removing, truncating and rewriting always work.
 - Snapshots keep the quota they were taken with and clones inherit it. Extents that only a
@@ -281,11 +317,80 @@ with `FOPEN_DIRECT_IO`) and the mount's own caches:
   (the kernel restricts shared mappings of direct-I/O FUSE files); map the file through a handle
   opened without `O_DIRECT`.
 - `O_SYNC` and `O_DSYNC` without `O_DIRECT` keep write-back: the kernel follows each write with an
-  `fsync`, which sends the buffered data before the call returns.
+  `fsync`, which sends the buffered data before the call returns and fails the write if it cannot
+  be stored.
 - Cost: every direct write is one round trip to the cluster and waits for its commit, so small
   direct writes are latency-bound. On the lab k3s host (shared, spinning disks, one replica) a
   direct write took about 70–160 ms whatever its size up to 1 MiB; batch writes, or leave
   `O_DIRECT` off, where durability per call isn't needed. Not yet measured on NVMe.
+
+## Durability and write errors
+
+With write-back, `write` returns before the cluster has the bytes. They are stored once an
+`fsync` or `fdatasync` of the file returns success; so does a `close`, which sends what is
+buffered, if no `fsync` on that handle has reported a failure before. A send can fail after
+`write` returned: a quota (`EDQUOT`), the file removed through another mount (`ENOENT`), no
+space, or a cluster that stays unreachable for `--retry-secs` (`EIO`). The mount reports this as
+Linux reports write-back errors (`fsync(2)`; "Handling errors during writeback" in the kernel's
+`filesystems/vfs.rst`). "Handle" below is an open file description: one `open`, shared by the
+descriptors `dup` and `fork` make from it.
+
+| Caller | After a send of the file failed |
+|---|---|
+| `fsync`/`fdatasync` on a handle open at the time, read-only ones included | fails once with the errno; the next one succeeds unless something else failed. No other handle, process or internal flush can use this report up |
+| `close` of a descriptor of a writable handle open at the time | fails until an `fsync` on that handle has reported the loss. A `close` uses nothing up: the `fsync` is still due |
+| the next `write` on a writable handle open at the time | fails once with the errno and writes nothing; later writes are accepted |
+| `fsync` on a handle opened afterwards | fails once if no `fsync` anywhere had reported the loss when the handle was opened, so reopening a file to sync it still tells. Its `close` and `write` are unaffected |
+| `read` (buffered, or a page fault) | does not fail because of it; returns what the cluster holds |
+| `O_DIRECT` read or write | fails if a send failed while the call waited for buffered bytes to go first (as on Linux); this uses nothing up |
+| `truncate`, `unlink`, `rename` | succeed as usual, even when they are what sent the bytes; the reports stay due |
+
+- Several failures before one `fsync` make one report, with the latest errno.
+- Threads that share one handle share its report, as on Linux: the kernel runs the `fsync`s of
+  one file one after another, and the first gets it. Open the file once per thread that needs its
+  own answer.
+- `O_SYNC` and `O_DSYNC` writes are followed by an `fsync` from the kernel, so `write` itself
+  returns the error.
+- A call that fails only its own bytes (an `O_DIRECT` write, or any write with
+  `--writeback-bytes 0`) returns the error and leaves nothing for later calls to report.
+- **Shared mappings**: `msync(MS_SYNC)` is an `fsync` and reports as above. Pages written back
+  after the last `close` (stores made and unmapped later) have only the `release` call left,
+  whose result the kernel discards. Such a failure reaches other handles open at the time and, if
+  none has synced it first, the next `fsync` on a new handle; a writer that must know calls
+  `msync` before unmapping. The mount never refuses pages written back from a mapping because of
+  an earlier failure. With `--writeback-bytes 0` the kernel records these failures itself and
+  may report `EIO` in place of the errno.
+- **Directories**: every directory change is committed before its call returns, so `fsync` on a
+  directory succeeds and has nothing to report.
+- `sync` and `syncfs` are not forwarded to a FUSE mount like this one: they succeed without
+  sending or reporting anything. Use `fsync`.
+
+**The lost bytes** are dropped and not sent again (the client has already retried for
+`--retry-secs` what could be retried), so freeing space or restoring the cluster does not bring
+them back: the application has to write them again. When a send fails, the mount forgets its
+cached attributes and read-ahead for the file and has the kernel drop its cached pages and
+attributes. That is done before it answers the `fsync` or `close` that reports the loss, so a
+caller that has the error cannot read the lost bytes back; until the failure, and for the moment
+the invalidation takes, reads may still get them from the kernel's page cache. Afterwards the
+range holds whatever the cluster has: the old contents, zeros, or some or all of the new bytes
+when the outcome was ambiguous (a timeout after the commit). A file that was being extended can
+become shorter again, so touching a mapping beyond the new end raises `SIGBUS` and `O_APPEND`
+writes continue at the new end.
+
+**Unmount and crashes.** Unmounting sends what is still buffered and logs an error for every file
+with a loss that no `fsync` reported (`lost writes were never reported to an fsync`); `umount`
+itself cannot return it. Each failed send of buffered bytes is also logged when it happens,
+with inode, offset, length and errno. The record of failures lives in the mount process: after a
+restart or crash it is gone, together with any buffered bytes (open descriptors then fail with
+`ENOTCONN`). For files that no handle has open, at most 16384 unreported failures are kept; the
+oldest is forgotten beyond that, with a warning.
+
+**Gateways and libraries.** The NFS and SMB gateways reach the cluster through this mount, and the
+rules apply to the handles their servers open: a server that serves several clients through one
+handle gets one report for all of them. What NFS-Ganesha and Samba then tell each client has not
+been tested. Code that uses `Ops` by inode number (the S3 gateway) has no handle: its `write` fails
+while the file has a loss that no `fsync` has reported, and its `flush` reports such a loss
+once, taking nothing from open handles.
 
 ## Consistency
 
@@ -323,6 +428,70 @@ with `FOPEN_DIRECT_IO`) and the mount's own caches:
   kernel worker an unlock needs. A snapshot mount grants every lock locally (nothing writes
   there). Locks need every metadata node upgraded first: an older node cannot apply them.
 - `O_DIRECT` reads and writes skip the caches; see "Direct I/O".
+- The kernel drops a file's cached data at every open, unless the mount runs with
+  `--keep-cache` (below), which keeps it only for an unchanged file.
+
+## Keeping the page cache
+
+By default the kernel discards a file's cached pages whenever the file is opened, so a file read
+many times is fetched from the cluster every time. `atlas-native-mount --keep-cache` (off by
+default) answers an open with `FOPEN_KEEP_CACHE` when the file is unchanged since the cached
+pages were read. Close-to-open consistency is the same as without it.
+
+Only opens that read through the page cache take part (`O_RDONLY` without `O_DIRECT`); every
+other open drops the cache as before. Each such open asks the cluster for the file's content tag
+and keeps the cache only if all of these hold:
+
+| Condition | Why |
+|---|---|
+| This mount recorded the tag at an earlier open that dropped the cache | everything cached since was read after that tag, so it is that content or newer |
+| The tag now equals the recorded one | a tag never comes back after a change, so there is nothing newer, hence nothing newer cached |
+| A later `read`, `close` or `fsync` arrived on a handle whose open dropped the cache | proves the kernel has finished dropping it; until then other opens drop it too |
+| This mount has not written, truncated or lost bytes of the file since | the kernel's pages may hold bytes the cluster does not |
+| No write-back loss of the file is still unreported | see "Durability and write errors" |
+| The cluster answered | otherwise the open succeeds and drops the cache |
+
+- **The tag** is a SHA-256 the metadata node computes from its catalog: the extents and pending
+  deltas the file points to, its size and times, a number that moves whenever the filesystem's
+  tree is replaced (created or cloned under a used id, a replica reverted to a snapshot) and,
+  for a snapshot, when it was taken. So a write by another mount, a truncate, a rewrite of the
+  same bytes, a restore and an inode number used again all give a new tag. Anything that touches
+  `ctime` (chmod, rename, link, extended attributes) does too, and so does the background fold of
+  delta writes: those cost one needless re-read. A replica filesystem has no tag.
+- **Freshness**: the tag and, with `--keep-cache`, every data and layout request carry
+  `?barrier=1`: whichever replica answers first applies everything committed before the request,
+  so a lagging follower or a leader that has been replaced without knowing cannot serve an older
+  tag or older data. The mount's own read-ahead window is dropped at every open that drops the
+  kernel's cache.
+- **What it does not change**: attributes and names are still cached for `--ttl-ms` (or under
+  cache leases). A descriptor already open may read pages cached before another client's write
+  or fetched after it, as without the flag; the next open settles it. Changes made behind the
+  catalog's back (in-place application of deltas, which is designed but not implemented, would
+  keep extents' identities) would have to be added to the tag.
+- **Cost**: one request per read-only open (a pass over the metadata nodes without retries; an
+  unreachable cluster delays the open by at most the connect and request timeouts), a read
+  barrier per data request (free on a leader holding its read lease, otherwise a quorum round),
+  and on the metadata node a hash over the file's extent list under the catalog read lock. The
+  mount remembers at most 65536 files; past that it forgets all of them, which only drops caches.
+  The cached pages are ordinary page cache and are evicted under memory pressure.
+- **Counters**: `getfattr -n user.atlas.keep_cache <mountpoint>` returns JSON with `kept` and
+  `dropped_first` (no record yet), `dropped_changed`, `dropped_unconfirmed`,
+  `dropped_local_change` (changed through this mount while the tag was read),
+  `dropped_uncacheable`, `dropped_unavailable` (no answer, or the file is gone) and
+  `dropped_lost_writes`. The mount logs them at unmount. The attribute is answered by the mount,
+  is not listed, and hides a real attribute of that name on the root.
+- **Upgrades**: upgrade every metadata node first. An older one has no tag route, so opens drop
+  the cache; the tree number is part of the replicated catalog, and an older node ignores it.
+- **Verification**: `deploy/native/keep-cache-lab.py` runs several mounts on a real kernel and
+  checks data and page-cache residency (`mincore(2)`) after each kind of change; `--bench`
+  times repeated reads with the flag off and on. Speed has not been measured. Its 39 checks
+  passed on the lab host (Linux 7.0, rootless container, 3+3 nodes on one host, debug build,
+  2026-11-28). One earlier run of its concurrent section failed with an `EIO` write-back error
+  on the writing mount, which runs without the flag; eight later runs of that section did not
+  reproduce it and its cause is unknown. Not tested: `--keep-cache` with `--direct-writes`,
+  `--cache-leases`, mTLS or several metadata groups, the NFS and SMB gateways, a replica
+  promoted or demoted under a live kernel mount (engine tests cover the tag), and a mixed-version
+  upgrade.
 
 ## Atlas gateway
 
@@ -396,8 +565,8 @@ block source), `state`, `used_bytes`, `over_cap` and `remaining_secs`.
   `workspace.discard`, `workspace.expire`).
 
 The same operations are MCP tools for agents (`list_workspaces`, `get_workspace`, and the guarded
-two-phase `create_workspace`, `reset_workspace`, `discard_workspace`); see [MCP.md](MCP.md). There is
-no `atlasctl` command for workspaces yet.
+two-phase `create_workspace`, `reset_workspace`, `discard_workspace`); see [MCP.md](MCP.md). The only
+`atlasctl` command for workspaces is `workspace-changes` (below).
 
 Tested over the fixture driver through the gateway (`crates/atlas-gateway/tests/workspaces.rs`,
 `mcp_workspaces.rs`): create, write, reset and discard with the source untouched, TTL expiry GC,
@@ -406,6 +575,96 @@ process, SQLite), stale `creating` rows, tenant isolation and roles. The fixture
 files, so a filesystem workspace is not written through the gateway in these tests (a block source is,
 through `/volumes/{id}/data`); filesystem snapshot and clone themselves are tested against live
 in-process nodes in `crates/atlas-driver-native/tests/nodes.rs`. Not run against a lab cluster.
+
+### What changed
+
+"What did this agent change?" lists the paths of a filesystem workspace that differ from the snapshot
+it was cloned from. It is read-only and carries metadata only: no file contents, no symlink targets,
+no extended attribute names or values.
+
+```text
+GET /api/atlas/v1/workspaces/{id}/changes?limit=1000&cursor=<next_cursor>
+atlasctl workspace-changes <id> [--limit N] [--cursor C]
+MCP: workspace_changes {workspace_id, cursor?, limit?}     (read-only; 200 per page, at most 1000)
+```
+
+It has the checks of `GET /workspaces/{id}`: any role of the workspace's tenant; another tenant gets
+404. The workspace must be `active` and a filesystem (a block volume has no paths: 400). The answer:
+
+```json
+{"workspace_id": "ws_…", "volume_id": "vol_native_fs_…", "base_snapshot_id": "snap_native_fs_…",
+ "as_of_index": 812, "computed_unix_ms": 1790000000000, "total": 3,
+ "summary": {"created": 1, "modified": 1, "deleted": 0, "renamed": 1},
+ "changes": [
+   {"path": "/out/report.md", "change": "created", "type": "file", "ino": 41, "size": 5120,
+    "replaced": false, "object_in_both": false},
+   {"path": "/src/lib.rs", "change": "modified", "type": "file", "changed": ["content", "size", "mtime", "ctime"],
+    "ino": 12, "size": 900, "replaced": false, "object_in_both": true},
+   {"path": "/src/new", "change": "renamed", "from": "/src/old", "type": "dir", "ino": 7,
+    "replaced": false, "object_in_both": true}],
+ "next_cursor": null}
+```
+
+How to read it:
+
+- `path` is a path in the workspace, except for `deleted`, where it is a path in the base snapshot.
+  `from` is always a path in the base snapshot.
+- A renamed directory stands for everything under it: unchanged descendants are not listed. What did
+  change under it is listed, with new paths for what the workspace has and old paths for deletions.
+- Renames are told by identity, not by guessing from contents: a clone keeps its snapshot's inode
+  numbers and numbers are never reused. A rename is reported when one object lost exactly one name
+  and gained exactly one. With several names lost or gained (hard links) the pairing cannot be known,
+  so they are `deleted` and `created` entries with `object_in_both: true`. A link plus an unlink of
+  the same object ends in the same state as a rename and is reported as one. Copy-then-delete is a
+  creation and a deletion.
+- `modified` with `replaced: true`: the path existed, and now holds a different object (an editor
+  saving through a temporary file, a rebuilt directory). `previous_type` is set if the type changed.
+  A rename over an existing path is `renamed` with `replaced: true`.
+- `changed` lists `content`, `size`, `mode`, `owner`, `xattrs`, `links`, `mtime`, `atime`, `ctime`.
+  `content` means data was written or cut: the bytes may be equal to the old ones (they are not
+  read). `ctime` alone means the inode was touched and ended up as it was, for example a rename and
+  back.
+- Directories are listed as modified only for `mode`, `owner` and `xattrs`. A directory's times and
+  size follow its entries, which are listed themselves; a `touch` of a directory, or a file created
+  and removed again, leaves no entry.
+- It is the net difference between two states, not a history: intermediate versions do not appear.
+
+Consistency and cost. The metadata leader computes the listing from what is committed at one instant
+(`as_of_index`). A mount that has not yet flushed (write-back before `close` or `fsync`) can be ahead
+of it. The catalog lock is held to take a view of the live tree (cheap once checkpointed; right after
+a clone, before the first checkpoint, it copies one reference per inode) and to copy the snapshot's
+inode references 1024 at a time; the comparison runs outside it. Time and memory are linear in the
+size of both trees, not in the number of changes, even when nothing changed. Later pages are served
+from the kept result and describe the same instant. A cursor expires after 5 minutes, when newer
+listings push it out (2 kept per filesystem, 8 and 200000 changes per node process), on a restart or
+leader change, and after a reset; start again without a cursor. A listing is refused with 409, never
+cut short, over 1,000,000 inodes or 2,000,000 directory entries in either tree, 100,000 changes,
+16 MiB of paths, or 8 s; a node computes at most two at once (others get 503). It is also refused if
+the base snapshot has been deleted. None of these limits has been measured on large trees.
+
+Not there: **commit back or merge into the source.** The listing is a report; nothing applies it.
+Doing so safely would need at least:
+
+1. A three-way comparison. The source keeps changing after the snapshot, so base, source and
+   workspace have to be compared. A source snapshot and a clone share inode numbers only up to the
+   fork: objects created on either side afterwards can get the same number and mean different things,
+   so identity-based comparison needs an object id that is unique across filesystems.
+2. Conflict rules for edit/edit, edit/delete, rename/rename, a directory moved into a subtree the
+   other side moved, type changes and name collisions, with a way to report conflicts and choose.
+3. One atomic apply in the replicated catalog (a new command that re-checks every precondition at
+   apply time and changes all or nothing), in bounded size, with extents shared from the workspace
+   rather than copied, quota accounting, activity records and recall of client cache leases. Source
+   and workspace must be in the same metadata group.
+4. Handling of what a path list does not carry: hard link sets, ACLs and other attributes, open files
+   and locks on the source, and retention-locked data.
+5. Authorisation of its own: it writes to the source, which no workspace operation does today, and
+   would need a pre-merge snapshot, audit, and the two-phase confirmation of the other MCP writes.
+
+Tested: the classification against a model that replays each listing over the base tree (300 random
+workloads, in memory and paged from the store, plus rename, hard link, attribute-only, symlink and
+replacement cases), the engine (paging, cursors, reopen, concurrent renames, deleted snapshot,
+refusals), the driver against in-process nodes, and the REST route and MCP tool for tenant isolation
+and against one in-process node. Not run on a lab cluster or through a FUSE mount; not measured.
 
 ## NFS
 
@@ -666,6 +925,14 @@ exactly as over TCP.
   clone isolation, concurrent creates, direct reads (across extents, after a rewrite) and their
   fallback to the leader; `crates/atlas-native-fuse/src/dirs.rs` unit tests page a 2500-entry
   listing through small kernel buffers with one request per page, and rewind on a seek back.
+- Lost write-back: unit tests in `crates/atlas-native-fuse/src/handles.rs` (who is told) and
+  `invalidate.rs`, and the "Lost write-back" cases of `tests/ops.rs`, which make a quota refuse
+  buffered bytes with runs sent in the background and in the calling thread. Through a kernel mount
+  (lab, Linux 7.0, rootless container, 3+3 node cluster in it, 2026-11-28): separate processes
+  with a quota or stopped data nodes covered `fsync`, `close`, `dup`, `O_SYNC`/`O_DSYNC`,
+  `O_DIRECT`, shared mappings, page-cache invalidation, directory `fsync`, the unmount log and a
+  30 s run of 8 processes against failing sends. Not tested: the NFS and SMB gateways, power
+  loss, and `--cache-leases`, `--direct-writes` or `--direct-reads` combined with failures.
 - `crates/atlas-native/tests/direct_writes.rs` and the `direct_writes_*` / `a_*` tests at the end of
   `crates/atlas-native-fuse/tests/ops.rs`: direct writes against in-process data nodes that
   require grants: grant scoping and expiry, a client dying between data and commit (space

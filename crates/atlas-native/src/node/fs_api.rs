@@ -15,10 +15,14 @@ use super::{
     body_json, cache_leases::Change, client_id, query_u64, read_range, MetaGroup, NodeShared,
 };
 use crate::{
-    engine::{DirectCommit, LockRequest, NativeEngine, NativeError, NewNode, ObjectKind, DEFAULT_DIFF_LIMIT},
+    engine::{
+        DirectCommit, LockRequest, NativeEngine, NativeError, NewNode, ObjectKind,
+        DEFAULT_CHANGES_LIMIT, DEFAULT_DIFF_LIMIT,
+    },
     http::{Request, Response},
     leases::{LockKind, Session},
-    namespace::{FsQuota, ReplicaInode, SetAttr, XattrMode},
+    metadata::MetaError,
+    namespace::{ConditionalRename, FsQuota, ReplicaInode, SetAttr, XattrMode},
     raft::Role,
 };
 
@@ -203,6 +207,21 @@ fn fs_route(
             200,
             &json!({ "interval_secs": crate::activity::INTERVAL_SECS, "samples": e.fs_activity.samples(fs) }),
         )),
+        // Paths changed since the snapshot the filesystem was cloned from; leader only.
+        ("GET", ["v1", "fs", fs, "changes"]) => {
+            let limit = match req.query.get("limit") {
+                Some(l) => l.parse().map_err(|_| {
+                    NativeError::Invalid("query parameter limit must be an integer".into())
+                })?,
+                None => DEFAULT_CHANGES_LIMIT,
+            };
+            e.ensure_leader()?;
+            let cursor = req.query.get("cursor").map(String::as_str);
+            Ok(Response::json(
+                200,
+                &json!(e.fs_changes(fs, cursor, limit)?),
+            ))
+        }
         ("GET", ["v1", "fs", fs, "statfs"]) => Ok(Response::json(200, &json!(e.fs_statfs(fs)?))),
         ("GET", ["v1", "fs", fs, "quota"]) => Ok(Response::json(
             200,
@@ -308,6 +327,18 @@ fn fs_route(
             e.fs_rename(fs, parent, name, new_parent, new_name)?;
             Ok(Response::text(204, ""))
         }
+        // A route of its own: a node that predates it answers 404, never a plain rename.
+        ("POST", ["v1", "fs", fs, "rename-if"]) => {
+            let mut r: ConditionalRename = serde_json::from_slice(&req.body)
+                .map_err(|err| NativeError::Invalid(format!("invalid rename: {err}")))?;
+            r.fs = (*fs).to_string();
+            let mut inos = vec![r.parent, r.new_parent];
+            inos.extend(child(e, fs, r.parent, &r.name));
+            inos.extend(child(e, fs, r.new_parent, &r.new_name));
+            let _change = change(g, req, fs, &inos)?;
+            e.fs_rename_if(r)?;
+            Ok(Response::text(204, ""))
+        }
         ("POST", ["v1", "fs", fs, "snapshots"]) => {
             let body = parse(req)?;
             let name = str_field(&body, "name")?;
@@ -404,12 +435,19 @@ fn inode_route(
             // The directory's lease covers the name, the child's its attributes; each is read
             // after its lease is granted.
             let dir = lease(g, req, fs, &[ino])?;
-            let found = e.fs_lookup(fs, ino, &name)?;
-            let lease = match dir {
-                Some(_) => lease(g, req, fs, &[found.ino])?,
-                None => None,
-            };
-            leased(e.fs_getattr(fs, found.ino)?, lease)
+            let mut tries = 0;
+            loop {
+                let found = e.fs_lookup(fs, ino, &name)?;
+                let lease = match dir {
+                    Some(_) => lease(g, req, fs, &[found.ino])?,
+                    None => None,
+                };
+                match e.fs_getattr(fs, found.ino) {
+                    // Renamed over between the two reads: the name now has another inode.
+                    Err(NativeError::Metadata(MetaError::NotFound(_))) if tries < 8 => tries += 1,
+                    a => break leased(a?, lease),
+                }
+            }
         }
         ("GET", ["entries"]) => {
             let after = req.query.get("after").map(|a| pct_decode(a)).transpose()?;
@@ -535,6 +573,12 @@ fn inode_route(
             };
             Ok(Response::bytes(200, e.read_file(fs, ino, offset, len)?))
         }
+        // Whether the file's data changed since an earlier call (`atlas-native-mount
+        // --keep-cache`, which asks with `?barrier=1`); null: don't keep it.
+        ("GET", ["content-tag"]) => Ok(Response::json(
+            200,
+            &json!({ "tag": e.fs_content_tag(fs, ino)? }),
+        )),
         ("GET", ["layout"]) => {
             let (offset, len) = match read_range(sh, req) {
                 Ok(r) => r,

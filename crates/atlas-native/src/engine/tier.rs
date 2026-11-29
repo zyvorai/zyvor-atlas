@@ -55,6 +55,7 @@ impl NativeEngine {
                     let e = &m.extent;
                     m.refs > 0
                         && !m.tombstoned
+                        && !e.delta
                         && e.object.is_none()
                         && !e.replicas.is_empty()
                         && e.payload_len >= policy.min_bytes
@@ -91,7 +92,7 @@ impl NativeEngine {
         let Some(ext) = self.with_catalog(|c| c.extents.get(id).map(|e| e.extent.clone()))? else {
             return Ok(None);
         };
-        if ext.object.is_some() || ext.replicas.is_empty() {
+        if ext.delta || ext.object.is_some() || ext.replicas.is_empty() {
             return Ok(None);
         }
         let data = self.read_placed(&ext)?;
@@ -129,6 +130,9 @@ impl NativeEngine {
             .repair_lock
             .lock()
             .map_err(|_| NativeError::Poisoned("repair"))?;
+        // A tiering record whose log sync failed is not in the catalog, yet a restart may
+        // apply it: its object must stay. Checked under the lock tiering commits under.
+        self.check_log()?;
         let prefix = self.object_key("");
         let keys = store.list(&prefix)?;
         let live: BTreeSet<String> = self.with_catalog(|c| {

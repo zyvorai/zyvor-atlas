@@ -45,6 +45,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_millis(200);
 const RECONNECT_BACKOFF: Duration = Duration::from_millis(100);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+/// How often an idle log sync thread looks for work it was not woken for.
+const LOG_SYNC_IDLE: Duration = Duration::from_millis(50);
 /// How long [`RaftServer::read_barrier`] waits for an answer before asking again.
 pub const READ_RETRY: Duration = Duration::from_millis(500);
 
@@ -156,6 +158,8 @@ struct Shared {
     group: u32,
     node: Mutex<RaftNode>,
     changed: Condvar,
+    /// Wakes the thread that syncs the leader's log (`RaftConfig::parallel_log_sync`).
+    log_dirty: Condvar,
     stop: AtomicBool,
     fatal: Mutex<Option<String>>,
     peers: Mutex<BTreeMap<NodeId, Peer>>,
@@ -176,6 +180,10 @@ impl Shared {
     }
 
     fn flush(&self, node: &mut RaftNode) -> Result<(), RaftError> {
+        // Every path that appends to the log ends here.
+        if node.log_sync_due() {
+            self.log_dirty.notify_one();
+        }
         let msgs = node.take_messages()?;
         if msgs.is_empty() {
             return Ok(());
@@ -282,7 +290,13 @@ impl Shared {
             f.get_or_insert_with(|| err.to_string());
         }
         self.stop.store(true, Ordering::SeqCst);
+        self.wake_all();
+    }
+
+    /// Wakes everything waiting on the node.
+    fn wake_all(&self) {
         self.changed.notify_all();
+        self.log_dirty.notify_all();
     }
 }
 
@@ -457,6 +471,9 @@ impl RaftServer {
         let mut node = RaftNode::open(cfg.clone())?;
         let tick_ms = u64::try_from(tick.as_millis()).unwrap_or(u64::MAX);
         node.configure_read_lease_clock(tick_ms, 0);
+        if cfg.parallel_log_sync {
+            node.sync_leader_log_externally();
+        }
 
         let stop = Arc::new(AtomicBool::new(false));
         let mut threads = Vec::new();
@@ -465,6 +482,7 @@ impl RaftServer {
             group,
             node: Mutex::new(node),
             changed: Condvar::new(),
+            log_dirty: Condvar::new(),
             stop: AtomicBool::new(false),
             fatal: Mutex::new(None),
             peers: Mutex::new(BTreeMap::new()),
@@ -503,6 +521,10 @@ impl RaftServer {
                 drive(&shared, in_rx, tick);
                 stop.store(true, Ordering::SeqCst);
             }));
+        }
+        if cfg.parallel_log_sync {
+            let shared = shared.clone();
+            threads.push(thread::spawn(move || sync_log(&shared)));
         }
         Ok(Self {
             shared,
@@ -664,6 +686,8 @@ impl RaftServer {
             return Ok(index);
         }
         let mut asked: Option<(u64, Instant)> = None;
+        // When the ReadIndex that succeeds was sent, on the lease clock.
+        let mut sent_ms = lease_now_ms();
         let index = loop {
             if self.shared.stop.load(Ordering::SeqCst) {
                 return Err(RaftError::Shutdown);
@@ -689,6 +713,7 @@ impl RaftServer {
                 });
             }
             if asked.is_none() {
+                sent_ms = lease_now_ms();
                 match node.read_index() {
                     Ok(id) => asked = Some((id, now)),
                     // No leader known yet: an election may be under way.
@@ -723,8 +748,11 @@ impl RaftServer {
                 .map_err(|_| RaftError::Shutdown)?
                 .0;
         }
-        node.observe_lease_now(lease_now_ms());
+        // The lease runs from the send, not from now: a slow round must not stretch it past the
+        // earliest moment another leader could have been elected.
+        node.observe_lease_now(sent_ms);
         node.grant_read_lease(index);
+        node.observe_lease_now(lease_now_ms());
         Ok(index)
     }
 
@@ -736,6 +764,87 @@ impl RaftServer {
         timeout: Duration,
     ) -> Result<u64, RaftError> {
         self.propose_inner(command, Some(term), timeout)
+    }
+
+    /// The current term if this node leads it.
+    pub fn leader_term(&self) -> Result<Option<u64>, RaftError> {
+        let n = self.shared.lock()?;
+        Ok(n.is_leader().then(|| n.term()))
+    }
+
+    /// See [`RaftNode::peers_support`].
+    pub fn peers_support(&self, cap: u64) -> Result<bool, RaftError> {
+        Ok(self.shared.lock()?.peers_support(cap))
+    }
+
+    /// Proposes, in `term` only, the command `build` makes from the catalog it will apply on
+    /// ([`RaftNode::speculative`]), without waiting for it: nothing can be proposed in between.
+    /// `None` from `build` proposes nothing. Returns the index to [`Self::wait_applied`] for.
+    pub fn propose_with(
+        &self,
+        term: u64,
+        build: impl FnOnce(&Catalog) -> Option<MetaCommand>,
+    ) -> Result<Option<u64>, RaftError> {
+        let mut node = self.shared.lock()?;
+        if node.term() != term {
+            return Err(RaftError::TermChanged {
+                expected: term,
+                current: node.term(),
+            });
+        }
+        let Some(command) = build(node.speculative()?) else {
+            return Ok(None);
+        };
+        let index = node.propose(command)?;
+        self.shared.flush(&mut node)?;
+        Ok(Some(index))
+    }
+
+    /// Blocks until `index`, proposed in `term`, is applied here. `LeadershipLost` if this node
+    /// stops leading that term first: the entry may or may not commit.
+    pub fn wait_applied(&self, index: u64, term: u64, timeout: Duration) -> Result<(), RaftError> {
+        let deadline = Instant::now() + timeout;
+        let node = self.shared.lock()?;
+        self.await_applied(node, index, term, deadline)
+    }
+
+    fn await_applied(
+        &self,
+        mut node: MutexGuard<'_, RaftNode>,
+        index: u64,
+        term: u64,
+        deadline: Instant,
+    ) -> Result<(), RaftError> {
+        loop {
+            if self.shared.stop.load(Ordering::SeqCst) {
+                return Err(RaftError::Shutdown);
+            }
+            if !node.is_leader() || node.term() != term {
+                return Err(RaftError::LeadershipLost { index });
+            }
+            if node.applied_index() >= index {
+                return Ok(());
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return Err(RaftError::Timeout { index });
+            }
+            node = self
+                .shared
+                .changed
+                .wait_timeout(node, deadline - now)
+                .map_err(|_| RaftError::Shutdown)?
+                .0;
+        }
+    }
+
+    /// Stops this replica at once, as a killed process would: it sends and answers nothing more
+    /// and every wait on it fails. For failover tests; [`Self::shutdown`] still joins threads.
+    #[doc(hidden)]
+    pub fn halt(&self) {
+        self.shared.stop.store(true, Ordering::SeqCst);
+        self.shared.wake_all();
+        self.mux.unregister(self.shared.group);
     }
 
     /// Prometheus text exposition for this node's Raft state and transport.
@@ -823,6 +932,19 @@ impl RaftServer {
             &node,
             c.append_rejections,
         );
+        p.family(
+            "atlas_native_raft_parallel_log_syncs_total",
+            "counter",
+            "Leader log syncs run on their own thread (metadata.parallel_log_sync).",
+        )
+        .sample(
+            "atlas_native_raft_parallel_log_syncs_total",
+            &node,
+            c.external_log_syncs,
+        );
+        let name = "atlas_native_raft_wal_sync_seconds";
+        p.family(name, "histogram", "Fsyncs of the Raft log.")
+            .histogram(name, &node, &n.wal_sync_latency());
         p.family(
             "atlas_native_raft_peer_match_index",
             "gauge",
@@ -918,6 +1040,11 @@ impl RaftServer {
         Ok(p.finish())
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_node<R>(&self, f: impl FnOnce(&mut RaftNode) -> R) -> R {
+        f(&mut self.shared.node.lock().unwrap())
+    }
+
     /// The first fatal error (e.g. a failed fsync) that stopped this server, if any.
     pub fn fatal_error(&self) -> Option<String> {
         self.shared.fatal.lock().ok().and_then(|f| f.clone())
@@ -946,32 +1073,13 @@ impl RaftServer {
         }
         let index = node.propose(command)?;
         self.shared.flush(&mut node)?;
-        loop {
-            if self.shared.stop.load(Ordering::SeqCst) {
-                return Err(RaftError::Shutdown);
-            }
-            if !node.is_leader() || node.term() != term {
-                return Err(RaftError::LeadershipLost { index });
-            }
-            if node.applied_index() >= index {
-                return Ok(index);
-            }
-            let now = Instant::now();
-            if now >= deadline {
-                return Err(RaftError::Timeout { index });
-            }
-            node = self
-                .shared
-                .changed
-                .wait_timeout(node, deadline - now)
-                .map_err(|_| RaftError::Shutdown)?
-                .0;
-        }
+        self.await_applied(node, index, term, deadline)
+            .map(|()| index)
     }
 
     pub fn shutdown(&mut self) {
         self.shared.stop.store(true, Ordering::SeqCst);
-        self.shared.changed.notify_all();
+        self.shared.wake_all();
         self.mux.unregister(self.shared.group);
         for t in self.threads.drain(..) {
             let _ = t.join();
@@ -1038,6 +1146,50 @@ fn drive(shared: &Shared, inbound: Receiver<Envelope>, tick: Duration) {
         let result = result.and_then(|_| shared.flush(&mut node));
         drop(node);
         if let Err(e) = result {
+            shared.fail(e);
+            return;
+        }
+        shared.changed.notify_all();
+    }
+}
+
+/// Syncs the log of a leading node without holding it, one sync at a time: entries appended
+/// during one are covered by the next. Stops the server if a sync fails.
+fn sync_log(shared: &Shared) {
+    let Ok(mut node) = shared.node.lock() else {
+        return;
+    };
+    while !shared.stop.load(Ordering::SeqCst) {
+        let sync = match node.begin_log_sync() {
+            Ok(sync) => sync,
+            Err(e) => {
+                drop(node);
+                shared.fail(e);
+                return;
+            }
+        };
+        let Some(sync) = sync else {
+            node = match shared.log_dirty.wait_timeout(node, LOG_SYNC_IDLE) {
+                Ok((node, _)) => node,
+                Err(_) => return,
+            };
+            continue;
+        };
+        drop(node);
+        let synced = sync.run();
+        node = match shared.node.lock() {
+            Ok(node) => node,
+            Err(_) => return,
+        };
+        // A halted replica does nothing more, as if the process had died during the sync.
+        if shared.stop.load(Ordering::SeqCst) {
+            return;
+        }
+        let result = node
+            .finish_log_sync(synced)
+            .and_then(|()| shared.flush(&mut node));
+        if let Err(e) = result {
+            drop(node);
             shared.fail(e);
             return;
         }
@@ -1263,6 +1415,7 @@ mod tests {
                 name: "v".into(),
                 size_bytes: 8192,
                 extents: [(4096, "e1".to_string())].into(),
+                deltas: Default::default(),
             },
         );
         let snap = Envelope {
