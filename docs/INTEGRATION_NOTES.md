@@ -53,6 +53,12 @@ their finished commits were merged afterwards:
 | 28 | `feat/fuse-keep-cache` | `0151c25c` | none |
 | 29 | `feat/small-write-concurrency` | `b0bf856b` | one comment in `engine.rs` |
 | 30 | `fix/snapshot-model-test` (snapshot and truncate fix) | `afefc3d2` | `raft.rs` |
+| 31 | `origin/main` (#445, the row 30 fix as ported to `main`; #446, the cargo-deny fix) | `44b85aba` | `CHANGELOG.md`, `engine.rs`, `engine/files.rs`, `tests/fs.rs`, `NATIVE_FS.md` |
+
+In row 31 the code and `NATIVE_FS.md` conflicts were between the port and the version already here,
+which also holds atomic truncate: this branch's text was taken. The changelog keeps both sides.
+Between rows 30 and 31, three features were developed on top of this branch (see
+[Test results](#test-results)).
 
 `feat/preallocation` (`98aa5d62`) has the same tree as the snapshot in row 4; nothing was merged.
 The bucket-settings console work finished on `feat/ui-apple` (`c29f0875`); its content is here
@@ -173,8 +179,7 @@ branch (row 29) had loosened is strict again since row 30.
      truncates again (`b0bf856b`, row 29, had loosened it). Before the fix a throwaway probe test
      (one writer rewriting 8 KiB and truncating to 100 bytes, up to 600 snapshots, local metadata
      backend) found bad snapshots in 143 of 600 on `main` `637cd863`, 1 of 600 on `cfa2fa05` and 2
-     of 600 on the combined tree before row 30. `main` `637cd863` still has this; its port of the
-     fix (`a4762c0d`, branch `fix/native-snapshot-truncate-main`) is not merged.
+     of 600 on the combined tree before row 30. `main` has the fix since #445 (`a4762c0d`).
    - **Open by default: the second command is never made.** If the leader stops or loses its term
      between the two, the first command times out but applies later, or a process on a local log
      crashes, the file keeps its old size with zeros from the new end to the end of that extent.
@@ -398,8 +403,8 @@ builder image as above; only this subsection was written afterwards.
 
 ## Not run
 
-- `cargo-deny` (reported to fail on `main` too), `npm audit`, the website audit, coverage, the
-  Docker image builds and the GitHub workflows themselves.
+- In the lab runs above: `cargo-deny`, `npm audit`, the website audit, coverage and the Docker
+  image builds. GitHub's `atlas-ci` runs them on the pull request to `main`.
 - Tests under the native `s3` (tiering), `rdma`, `cufile`, `ublk`, atlas-io `bpf` and atlas-io `mcp`
   features: compiled and linted only. DataBridge optional connectors: compiled only.
 - `ignored` tests, including the benches and `prealloc_probe`, other than the writeback ones.
