@@ -10,9 +10,11 @@ use crate::{
     leases::{LeaseOp, Leases},
     membership::Membership,
     namespace::{FsId, FsMeta, FsOp, FsSnapshotMeta},
+    raft::CAP_DEGRADED_WRITES,
     tracked::Tracked,
 };
 
+mod degraded;
 mod delta;
 pub(crate) use delta::{device_cost, dirty_cells};
 pub use delta::{CellFold, DeltaCell, DeltaItem, DeltaMap, DeltaRef, DeltaTarget, DeltaTotals};
@@ -276,6 +278,16 @@ pub enum MetaCommand {
     ReplaceReplica {
         extent_id: ExtentId,
         old: ReplicaRef,
+        new: ReplicaRef,
+    },
+    /// Records that extents may from now on be committed with fewer copies than configured,
+    /// because every metadata node can add the missing ones later (`docs/NATIVE_METADATA.md`,
+    /// "Degraded writes"). Older builds cannot decode it.
+    AllowDegradedWrites,
+    /// Adds a replica `new` (already written by the repairer) to a live replicated extent that
+    /// has fewer than it should, and reserves its range.
+    AddReplica {
+        extent_id: ExtentId,
         new: ReplicaRef,
     },
     /// Moves an extent's data to object `key` (already uploaded and verified by the leader) and
@@ -743,6 +755,8 @@ impl Catalog {
                     .release(&old.node_id, old.device_index, old.offset, len)
                     .map_err(MetaError::Invalid)?;
             }
+            MetaCommand::AllowDegradedWrites => self.features |= CAP_DEGRADED_WRITES,
+            MetaCommand::AddReplica { extent_id, new } => self.add_replica(extent_id, new)?,
             MetaCommand::ChangeMembership { membership, addrs } => {
                 if membership.voters().is_empty() {
                     return Err(MetaError::Invalid("membership has no voters".into()));

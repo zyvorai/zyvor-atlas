@@ -8,7 +8,9 @@
 //!   [`RebuildConfig::delay`] are found from metadata alone and rebuilt onto other nodes, those
 //!   with the least spare redundancy first, without waiting on reads from the lost nodes. Parts
 //!   on devices that have refused writes for as long are moved to devices that accept them, on
-//!   the same node or another.
+//!   the same node or another. Extents committed without all their copies
+//!   (`metadata.min_replicas`) get them as soon as a node can take them, without any delay;
+//!   with nothing else wrong they are looked for every few seconds.
 //! - **Scrub:** with nothing to rebuild, the next batch of extents (in id order, resuming where
 //!   the last batch stopped) is read back and verified, so bit rot and silently lost parts are
 //!   found; one pass over every extent starts each [`RebuildConfig::scrub_interval`].
@@ -51,7 +53,7 @@ pub struct RebuildStatus {
     pub lost_nodes: Vec<String>,
     /// Devices (`node/index`) that have refused writes for at least the delay.
     pub failed_devices: Vec<String>,
-    /// Extents with parts on lost nodes or failed devices.
+    /// Extents with parts on lost nodes or failed devices, or lacking copies.
     pub degraded_extents: u64,
     /// Degraded extents that one more lost part would make unreadable.
     pub at_risk_extents: u64,
@@ -115,6 +117,10 @@ pub struct Rebuilder {
     pass_started: Instant,
     next_pass: Instant,
     last_probe: Option<Instant>,
+    /// When extents lacking copies were last looked for, and whether there were any: then they
+    /// are looked for at every step.
+    last_short_scan: Option<Instant>,
+    found_short: bool,
     /// Extents whose last rebuild made no progress, and when to try them again.
     stuck: BTreeMap<String, Instant>,
     status: RebuildStatus,
@@ -132,6 +138,8 @@ impl Rebuilder {
             pass_started: now,
             next_pass: now + cfg.scrub_interval,
             last_probe: None,
+            last_short_scan: None,
+            found_short: false,
             stuck: BTreeMap::new(),
             status: RebuildStatus::default(),
         }
@@ -154,7 +162,17 @@ impl Rebuilder {
         }
         let lost = e.lost_nodes(self.cfg.delay);
         let failed = e.failed_devices(self.cfg.delay);
-        let degraded = e.degraded_extents_on(&lost, &failed)?;
+        let scan_short = self.found_short
+            || !lost.is_empty()
+            || !failed.is_empty()
+            || self
+                .last_short_scan
+                .is_none_or(|t| now.duration_since(t) >= PROBE_EVERY);
+        let degraded = e.scan_degraded(&lost, &failed, scan_short)?;
+        if scan_short {
+            self.last_short_scan = Some(now);
+            self.found_short = degraded.iter().any(|d| d.short > 0);
+        }
         self.stuck.retain(|_, until| *until > now);
         self.status.lost_nodes = lost.iter().cloned().collect();
         self.status.failed_devices = failed.iter().map(|(n, i)| format!("{n}/{i}")).collect();
@@ -170,7 +188,7 @@ impl Rebuilder {
         // it has nowhere to go.
         let work: Vec<&str> = degraded
             .iter()
-            .filter(|d| d.rebuildable() && (d.lost > 0 || d.movable))
+            .filter(|d| d.rebuildable() && (d.lost > 0 || d.movable || d.fillable))
             .filter(|d| !self.stuck.contains_key(&d.extent_id))
             .take(BATCH)
             .map(|d| d.extent_id.as_str())

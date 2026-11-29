@@ -21,6 +21,9 @@ pub struct Degraded {
     /// Parts on devices of other nodes that refuse writes. They may still be read, and are
     /// moved.
     pub failed: usize,
+    /// Copies a replicated extent was committed without and still lacks
+    /// ([`super::EngineConfig::min_replicas`]).
+    pub short: usize,
     /// How many more parts it can lose and still be read from sound devices: replicas left
     /// minus one, or parity shards minus the parts above.
     pub spare: i64,
@@ -28,6 +31,8 @@ pub struct Degraded {
     /// holds no other part (nor shares a host with one, when placement requires distinct
     /// hosts) and has a device that accepts writes.
     pub movable: bool,
+    /// Whether a missing copy (`short`) has a node to go to, by the same rules.
+    pub fillable: bool,
 }
 
 impl Degraded {
@@ -80,13 +85,30 @@ impl NativeEngine {
     }
 
     /// [`Self::degraded_extents`], counting parts on `failed` devices
-    /// ([`Self::failed_devices`]) as well.
+    /// ([`Self::failed_devices`]) as well, and extents that lack copies.
     pub fn degraded_extents_on(
         &self,
         lost: &BTreeSet<String>,
         failed: &BTreeSet<(String, usize)>,
     ) -> Result<Vec<Degraded>, NativeError> {
-        if lost.is_empty() && failed.is_empty() {
+        self.scan_degraded(lost, failed, true)
+    }
+
+    /// [`Self::degraded_extents_on`]. With `short` off and nothing lost or failed, the extents
+    /// are not walked.
+    pub(crate) fn scan_degraded(
+        &self,
+        lost: &BTreeSet<String>,
+        failed: &BTreeSet<(String, usize)>,
+        short: bool,
+    ) -> Result<Vec<Degraded>, NativeError> {
+        // Copies each replicated extent should have; 0 if none can be short of one.
+        let want = if short && self.degraded_writes_allowed()? {
+            self.cfg.placement.replicas
+        } else {
+            0
+        };
+        if lost.is_empty() && failed.is_empty() && want == 0 {
             return Ok(Vec::new());
         }
         let on_failed = |node: &str, device: usize| failed.contains(&(node.to_string(), device));
@@ -95,7 +117,7 @@ impl NativeEngine {
             .nodes
             .iter()
             .filter(|n| {
-                !failed.is_empty()
+                (want > 0 || !failed.is_empty())
                     && !lost.contains(&n.spec.id)
                     && self.is_up(n)
                     && (0..n.devices.len()).any(|i| !on_failed(&n.spec.id, i))
@@ -125,9 +147,26 @@ impl NativeEngine {
                             !lost.contains(&r.node_id) && on_failed(&r.node_id, r.device_index)
                         })
                         .collect();
-                    if n + moving.len() == 0 {
+                    let missing = if e.ec.is_none()
+                        && e.object.is_none()
+                        && !e.replicas.is_empty()
+                        && !m.tombstoned
+                        && m.refs > 0
+                    {
+                        want.saturating_sub(e.replicas.len())
+                    } else {
+                        0
+                    };
+                    if n + moving.len() + missing == 0 {
                         return None;
                     }
+                    let fillable = missing > 0
+                        && targets.iter().any(|(node, host)| {
+                            e.replicas.iter().all(|r| {
+                                r.node_id != *node
+                                    && !(distinct && hosts.get(r.node_id.as_str()) == Some(host))
+                            })
+                        });
                     let movable = moving.iter().any(|part| {
                         targets.iter().any(|(node, host)| {
                             e.replicas.iter().filter(|r| r != part).all(|r| {
@@ -144,8 +183,10 @@ impl NativeEngine {
                         extent_id: e.id.clone(),
                         lost: n,
                         failed: moving.len(),
+                        short: missing,
                         spare: tolerance as i64 - (n + moving.len()) as i64,
                         movable,
+                        fillable,
                     })
                 })
                 .collect()

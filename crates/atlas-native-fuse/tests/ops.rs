@@ -143,6 +143,7 @@ impl Cluster {
                     concurrent_commits: None,
                     atomic_truncate: None,
                     spread_placement: None,
+                    min_replicas: None,
                     delta_writes: delta_writes.clone(),
                     rebuild_delay_secs: 60,
                     rebuild_bytes_per_sec: 0,

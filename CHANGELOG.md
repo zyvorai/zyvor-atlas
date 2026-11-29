@@ -9,6 +9,10 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Added (atlas-native degraded writes)
+
+- `metadata.min_replicas` (unset by default): a replicated write commits with at least that many copies when data nodes are down, and the leader adds the missing copies when a node can take them. Older builds cannot replay a log once it has been used. In-process tests only (`docs/NATIVE_METADATA.md`).
+
 ### Added (atlas-native spread placement)
 
 - `metadata.spread_placement` (off by default): new extents are spread over all eligible data nodes in proportion to their configured `free_bytes` (weighted rendezvous hashing), instead of always going to the same nodes when those values are equal. Existing data does not move; there is no rebalance. In-process tests only (`docs/NATIVE_METADATA.md`).

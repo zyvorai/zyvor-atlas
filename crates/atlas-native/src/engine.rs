@@ -41,6 +41,7 @@ mod changes;
 mod combiner;
 mod concurrent;
 mod content_tag;
+mod degraded;
 mod delta;
 mod devices;
 mod direct;
@@ -291,6 +292,12 @@ pub struct EngineConfig {
     /// `free_bytes` are then always preferred in id order. Data already stored does not move
     /// when this changes or a node is added (`docs/NATIVE_METADATA.md`, "Spread placement").
     pub spread_placement: bool,
+    /// Commit a replicated extent once at least this many of `placement.replicas` copies are
+    /// written, and add the rest when a node can take them, so that writes carry on while nodes
+    /// are down (`docs/NATIVE_METADATA.md`, "Degraded writes"). `None`, the default, requires
+    /// every copy. At least 2 unless `replicas` is 1. Takes effect only once every metadata
+    /// node decodes the commands it needs: a build without them cannot read a log that holds one.
+    pub min_replicas: Option<usize>,
 }
 
 /// See [`NativeEngine::data_reduction`].
@@ -336,6 +343,7 @@ impl EngineConfig {
             concurrent_commits: cfg!(feature = "concurrent-commits-test"),
             atomic_truncate: cfg!(feature = "atomic-truncate-test"),
             spread_placement: false,
+            min_replicas: None,
         }
     }
 }
@@ -530,6 +538,15 @@ impl NativeEngine {
             return Err(NativeError::Invalid("extent_bytes must be > 0".into()));
         }
         cfg.delta_writes.validate()?;
+        if let Some(min) = cfg.min_replicas {
+            let all = cfg.placement.replicas;
+            if min > all || min < all.min(2) {
+                return Err(NativeError::Invalid(format!(
+                    "min_replicas {min} must be between {} and replicas ({all})",
+                    all.min(2)
+                )));
+            }
+        }
         if let Some((n, _)) = nodes.iter().find(|(_, d)| d.is_empty()) {
             return Err(NativeError::Invalid(format!(
                 "node {} has no devices",
@@ -1100,7 +1117,8 @@ impl NativeEngine {
         })
     }
 
-    /// Writes `chunk` to the configured number of nodes of `order` and returns the replicas.
+    /// Writes `chunk` to the configured number of nodes of `order` and returns the replicas:
+    /// all of them, or at least [`Self::write_floor`] when too few nodes take it.
     fn write_replicas(
         &self,
         order: Vec<String>,
@@ -1109,9 +1127,10 @@ impl NativeEngine {
         alloc: &inflight::Lease<'_>,
     ) -> Result<Vec<ReplicaRef>, NativeError> {
         let needed = self.cfg.placement.replicas;
-        if order.len() < needed {
+        let floor = self.write_floor(fence)?;
+        if order.len() < floor {
             return Err(NativeError::InsufficientReplicas {
-                needed,
+                needed: floor,
                 found: order.len(),
             });
         }
@@ -1143,9 +1162,9 @@ impl NativeEngine {
                 }
             }
         }
-        if replicas.len() < needed {
+        if replicas.len() < floor {
             return Err(NativeError::InsufficientReplicas {
-                needed,
+                needed: floor,
                 found: replicas.len(),
             });
         }
@@ -1176,7 +1195,7 @@ impl NativeEngine {
         alloc: &inflight::Lease<'_>,
     ) -> Result<Option<ExtentRef>, NativeError> {
         let order = self.placement_order(data.len() as u64, |n| !self.byte_granular(&n.id));
-        if order.len() < self.cfg.placement.replicas {
+        if order.len() < self.write_floor(fence)? {
             return Ok(None);
         }
         let replicas = self.write_replicas(order, data, fence, alloc)?;
@@ -1567,15 +1586,17 @@ impl NativeEngine {
             }
         }
         bad.append(&mut moving);
-        if bad.is_empty() {
-            return Ok(());
-        }
         let Some(data) = good else {
-            st.unrecoverable += 1;
+            if !bad.is_empty() {
+                st.unrecoverable += 1;
+            }
             return Ok(());
         };
-        let bad = bad.into_iter().map(|r| (r, data.as_slice())).collect();
-        self.replace_replicas(&ext, bad, fence, st)
+        if !bad.is_empty() {
+            let bad = bad.into_iter().map(|r| (r, data.as_slice())).collect();
+            self.replace_replicas(&ext, bad, fence, st)?;
+        }
+        self.add_missing_replicas(&ext, &data, lost, fence, st)
     }
 
     /// Writes each bad replica's (or shard's) bytes to a new node that holds no other part of

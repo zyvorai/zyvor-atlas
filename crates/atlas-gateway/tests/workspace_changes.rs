@@ -298,6 +298,7 @@ impl Node {
             concurrent_commits: None,
             atomic_truncate: None,
             spread_placement: None,
+            min_replicas: None,
             parallel_log_sync: None,
             delta_writes: Default::default(),
             rebuild_delay_secs: 60,

@@ -542,6 +542,40 @@ Limits:
 Tested in process (`tests/spread.rs`, the `placement` unit tests). Not run on a cluster of
 separate hosts, and no performance was measured.
 
+### Degraded writes (opt-in)
+
+By default a write needs every one of its `replicas` copies, so with as many data nodes as replicas,
+one node down stops writes, rolling restarts included. With `metadata.min_replicas` set below
+`replicas`, a write that cannot place every copy commits with at least that many. It must be at
+least 2 (1 with a single replica). Spare nodes are still used first: a write is short of copies
+only when fewer than `replicas` nodes take it.
+
+**What it costs.** Until the missing copy is added, an acknowledged write is on fewer disks. With 3
+replicas and a minimum of 2, losing both of those disks before then loses the data.
+
+**Healing.** The leader's rebuild controller adds the missing copies as soon as a node can take
+them, without `rebuild_delay_secs`, paced by `rebuild_bytes_per_sec`; with nothing else wrong it
+looks for them every 5 seconds. `POST /v1/repair` adds them too. They are counted in
+`atlas_native_degraded_extents`, and one with a single copy left in `atlas_native_at_risk_extents`.
+Healing continues if `min_replicas` is unset again.
+
+**Upgrading and downgrading.** The first time the leader writes with `min_replicas` set and every
+metadata node says it decodes the new commands, it records `allow_degraded_writes` in the log. Until
+then every copy is required. Once recorded it holds across leader changes, with a metadata node down
+too. Upgrade every metadata node before setting it. **A build without these commands cannot replay a
+log that holds them**, so do not downgrade a metadata node after it has been used.
+
+Limits:
+
+- Replicated extents only: erasure-coded writes and direct client writes still require every part.
+- Extents below the configured count are healed once degraded writes have been recorded, including
+  any made short by raising `replicas` afterwards.
+- Looking for short extents walks the whole extent table.
+- A write that fails below the minimum is refused; there is no read-only or full state.
+
+Tested in process (`tests/degraded.rs`). Not run on a cluster of separate hosts, with real disk or
+network failures, or across an upgrade, and no performance was measured.
+
 ### Mutual TLS (`tls` module)
 
 Both transports take an optional `TlsIdentity` (`RaftServer::start_with`,

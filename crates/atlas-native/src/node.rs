@@ -177,6 +177,10 @@ pub struct MetadataRole {
     /// the engine default, which is off.
     #[serde(default)]
     pub spread_placement: Option<bool>,
+    /// Commit writes with at least this many copies and add the rest later
+    /// ([`EngineConfig::min_replicas`]). Unset requires all `replicas`.
+    #[serde(default)]
+    pub min_replicas: Option<usize>,
     #[serde(default = "default_extent_bytes")]
     pub extent_bytes: usize,
     #[serde(default = "default_tick_ms")]
@@ -803,6 +807,7 @@ impl NativeNode {
                     if let Some(on) = m.spread_placement {
                         ecfg.spread_placement = on;
                     }
+                    ecfg.min_replicas = m.min_replicas;
                     ecfg.delta_writes = m.delta_writes.clone();
                     ecfg.grant_key = grant_key.clone();
                     ecfg.meta_group = g;
@@ -1986,7 +1991,7 @@ fn metrics(sh: &NodeShared) -> Response {
             (
                 "atlas_native_degraded_extents",
                 "gauge",
-                "Extents with replicas or shards on lost nodes or failed devices.",
+                "Extents with replicas or shards on lost nodes or failed devices, or lacking copies.",
                 |s| s.degraded_extents,
             ),
             (
@@ -2195,6 +2200,32 @@ mod tests {
         );
         assert_eq!(cfg(Some(true)), Some(true));
         assert_eq!(cfg(Some(false)), Some(false));
+    }
+
+    #[test]
+    fn the_write_minimum_is_configured_per_node_and_unset_unless_asked_for() {
+        let cfg = |value: Option<usize>| {
+            let mut metadata = serde_json::json!({
+                "listen": "127.0.0.1:0",
+                "peers": {},
+                "data_nodes": [{ "id": "d1", "addr": "d1:7000" }],
+                "replicas": 1,
+            });
+            if let Some(v) = value {
+                metadata["min_replicas"] = v.into();
+            }
+            let node: super::NodeConfig = serde_json::from_value(serde_json::json!({
+                "node_id": "m1",
+                "data_dir": "/tmp/x",
+                "http_listen": "127.0.0.1:0",
+                "metadata": metadata,
+            }))
+            .unwrap();
+            node.metadata.unwrap().min_replicas
+        };
+        assert_eq!(cfg(None), None);
+        assert_eq!(crate::engine::EngineConfig::new("/tmp/x").min_replicas, None);
+        assert_eq!(cfg(Some(2)), Some(2));
     }
 
     #[test]
