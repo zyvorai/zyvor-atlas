@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
+import type { Health } from "../api/types";
 
 export const cx = (...a: ClassValue[]) => twMerge(clsx(a));
 
@@ -111,6 +112,13 @@ export function timeAgo(iso?: string | null): string {
 }
 
 export const gib = (g: number) => g * 1024 * 1024 * 1024;
+
+/** The worst health any cluster reports; "ok" only when every cluster says so. */
+export function worstHealth(values: (Health | undefined)[]): Health {
+  if (values.includes("critical")) return "critical";
+  if (values.includes("warn")) return "warn";
+  return values.length && values.every((h) => h === "ok") ? "ok" : "unknown";
+}
 
 export function healthKind(h?: string): "success" | "warning" | "danger" | "neutral" {
   if (h === "ok") return "success";

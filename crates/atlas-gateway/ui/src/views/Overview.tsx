@@ -35,7 +35,7 @@ import { history, iopsMaxGapMs, iopsTrend, onHistory, recordSummary, seed } from
 import { depth } from "../lib/depth";
 import { poolFill, poolUsage } from "../lib/poolUsage";
 import { sendPrompt } from "../lib/prompts";
-import { fmtBytes, fmtBytesOpt, fmtForecastFill, fmtSi, num } from "../lib/format";
+import { fmtBytes, fmtBytesOpt, fmtForecastFill, fmtSi, num, worstHealth } from "../lib/format";
 import { DashboardHero, DashboardModule } from "../ui/templates/DashboardHero";
 import "./Overview.css";
 
@@ -48,13 +48,6 @@ const HEADLINE: Record<Health, string> = {
   critical: "Storage is critical.",
   unknown: "Your storage, at a glance.",
 };
-
-/** The worst health any cluster reports; "ok" only when every cluster says so. */
-function worstHealth(values: (Health | undefined)[]): Health {
-  if (values.includes("critical")) return "critical";
-  if (values.includes("warn")) return "warn";
-  return values.length && values.every((h) => h === "ok") ? "ok" : "unknown";
-}
 
 const dash = (n: number | null | undefined) => (typeof n === "number" ? num(n) : "—");
 

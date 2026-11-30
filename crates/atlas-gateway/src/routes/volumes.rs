@@ -363,6 +363,20 @@ pub(crate) async fn delete_volume(
         ));
     }
     if let Some(driver) = native_driver_for_volume(&s, &id).await? {
+        // The cluster keeps a snapshot after its volume is gone, but the snapshot's inventory row
+        // goes with the volume's: deleting now would leave one Atlas can neither show nor delete.
+        let snapshots = atlas_inventory::snapshots::list_snapshots(&s.pool, Some(&id)).await?;
+        if !snapshots.is_empty() {
+            let mut names: Vec<&str> = snapshots.iter().take(5).map(|s| s.name.as_str()).collect();
+            if snapshots.len() > names.len() {
+                names.push("...");
+            }
+            return Err(AppError::Conflict(format!(
+                "volume {id} has {} snapshot(s) ({}); delete them first",
+                snapshots.len(),
+                names.join(", ")
+            )));
+        }
         let native = vol.backend_native_id.clone().unwrap_or_else(|| id.clone());
         driver
             .delete_volume(DeleteVolumeRequest { volume_id: native })

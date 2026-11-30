@@ -755,7 +755,9 @@ backend `bkd_native`, discovers it at startup and every `ATLAS_MONITOR_INTERVAL_
   bindings as for any volume); `DELETE /volumes/{id}`, `POST /volumes/{id}/expand`,
   `POST /volumes/{id}/snapshots`, `DELETE /snapshots/{id}` and `POST /snapshots/{id}/clone` /
   `restore` (a new volume from the snapshot, recorded as its dependent so the snapshot can't be
-  deleted without `force` while it exists) likewise go straight to the cluster;
+  deleted without `force` while it exists) likewise go straight to the cluster. A volume with
+  snapshots is not deleted (409): the cluster would keep them, but Atlas would no longer list
+  them. A snapshot under a retention lock therefore keeps its volume until the lock expires;
 - block data: `PUT /volumes/{id}/data?offset=N` (raw body) and
   `GET /volumes/{id}/data?offset=N&len=M` proxy to the node data API for atlas-native volumes
   (operator role and the volume's tenant; at most 4 MiB per request, larger bodies get 413;

@@ -37,7 +37,7 @@ import { ListPage } from "../ui/templates/ListPage";
 import { navCrumbs } from "../nav/routes";
 import { Table } from "../ui/Table";
 import { poolFill, poolUsage } from "../lib/poolUsage";
-import { fmtBytesOpt, healthKind } from "../lib/format";
+import { fmtBytesOpt, healthKind, worstHealth } from "../lib/format";
 import "./Simple.css";
 
 /** Capacity turns amber and red at the same points as lib/depth.ts. */
@@ -197,7 +197,16 @@ export function Cluster() {
   const { data: osds, isLoading: osdsLoading } = useOsds();
   const { data: backends } = useBackendsSummary();
   const { data: cephDf } = useCephDf();
-  const primary = clusters?.[0];
+  const total = clusters?.length ?? 0;
+  const only = total === 1 ? clusters![0] : undefined;
+  // With several clusters, the page speaks for all of them: the worst health, and who has it.
+  const health = worstHealth((clusters || []).map((c) => c.health));
+  const unwell = health === "ok" ? [] : (clusters || []).filter((c) => c.health === health).map((c) => c.name);
+  const measured = (clusters || []).filter((c) => c.raw_capacity_bytes != null);
+  const sum = (values: (number | null | undefined)[]) => {
+    const known = values.filter((v): v is number => v != null);
+    return known.length ? known.reduce((a, b) => a + b, 0) : null;
+  };
   // What `max_bytes` means differs per driver, so the table shows poolUsage's reading of it.
   const usage = new Map((poolUsage(pools, { clusters, backends, cephDf }) ?? []).map((u) => [u.id, u]));
   const counts = [
@@ -210,8 +219,12 @@ export function Cluster() {
       eyebrow="Infrastructure"
       title="Cluster"
       state={
-        primary
-          ? `${[primary.name, `health ${primary.health}`, ...counts].join(" · ")}.`
+        total
+          ? `${[
+              only ? only.name : `${total} clusters`,
+              `health ${health}${!only && unwell.length ? ` (${unwell.join(", ")})` : ""}`,
+              ...counts,
+            ].join(" · ")}.`
           : "Waiting on cluster inventory…"
       }
       actions={
@@ -234,14 +247,19 @@ export function Cluster() {
         <div className="at-instr">
           <div className="at-caption">Health</div>
           <div className="at-val md">
-            {primary ? <HealthIndicator health={primary.health} size="lg" /> : "—"}
+            {total ? <HealthIndicator health={health} size="lg" /> : "—"}
           </div>
-          <div className="at-delta mono">{primary?.name || "—"}</div>
+          <div className="at-delta mono">
+            {only ? only.name : unwell.join(", ") || (total ? `all ${total} clusters` : "—")}
+          </div>
         </div>
         <div className="at-instr">
           <div className="at-caption">Raw</div>
-          <div className="at-val md">{fmtBytesOpt(primary?.raw_capacity_bytes)}</div>
-          <div className="at-delta">used {fmtBytesOpt(primary?.used_capacity_bytes)}</div>
+          <div className="at-val md">{fmtBytesOpt(sum(measured.map((c) => c.raw_capacity_bytes)))}</div>
+          <div className="at-delta">
+            used {fmtBytesOpt(sum(measured.map((c) => c.used_capacity_bytes)))}
+            {measured.length < total ? ` · ${measured.length} of ${total} clusters report` : ""}
+          </div>
         </div>
         <div className="at-instr">
           <div className="at-caption">Pools</div>

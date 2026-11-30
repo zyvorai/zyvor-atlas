@@ -427,7 +427,7 @@ export default function Volumes() {
           { name: "tenant_id", label: "Tenant", value: "default" },
           { name: "size_gib", label: "Size (GiB)", type: "number", value: "1", min: 1 },
           { name: "policy", label: "Policy (intent)", options: POLICIES.map((p) => ({ value: p, label: p })) },
-          { name: "namespace", label: "Namespace", value: "rook-ceph" },
+          { name: "namespace", label: "Namespace", value: "default" },
         ]}
         onSubmit={(v) =>
           submitJob(
@@ -438,7 +438,7 @@ export default function Volumes() {
               name: v.name,
               size_bytes: gib(+v.size_gib),
               policy: v.policy,
-              namespaces: { namespace: v.namespace },
+              kubernetes: { namespace: v.namespace },
             },
             `create ${v.name}`,
             refetch,
