@@ -88,6 +88,13 @@ impl Losses {
     /// (the client already retried what could be retried).
     fn record(&self, run: (u64, u64, usize), errno: Errno) {
         let (ino, offset, len) = run;
+        self.forget(ino);
+        self.handles.fail(ino, errno);
+        // Again: an open that began since `forget` must not have missed the failure.
+        if let Some(k) = &self.keep {
+            k.changed(ino);
+        }
+        // Last: nothing the loss depends on comes after the log.
         tracing::error!(
             ino,
             offset,
@@ -95,12 +102,13 @@ impl Losses {
             errno,
             "write-back failed: accepted bytes were not stored"
         );
+    }
+
+    /// Sending a run of `ino` panicked, so nothing says its bytes were stored. The loss is made
+    /// due first, in case what drops the caches is what panicked.
+    fn panicked(&self, ino: u64) {
+        self.handles.fail(ino, libc::EIO);
         self.forget(ino);
-        self.handles.fail(ino, errno);
-        // Again: an open that began since `forget` must not have missed the failure.
-        if let Some(k) = &self.keep {
-            k.changed(ino);
-        }
     }
 }
 
@@ -345,7 +353,11 @@ impl Ops {
                     }
                 })
             };
-            Pipeline::new(cfg.writeback_parallel, send)
+            let panicked: SendRun = {
+                let losses = losses.clone();
+                Arc::new(move |run: &Dirty| losses.panicked(run.ino))
+            };
+            Pipeline::new(cfg.writeback_parallel, send, panicked)
         });
         Self {
             keep,

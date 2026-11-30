@@ -175,7 +175,7 @@ impl Restarts {
         match counted {
             Ok(wanted) => {
                 if !wanted {
-                    eprintln!(
+                    crate::log_line!(
                         "atlas-native: {component} failed and gets no restart ({} allowed per \
                          {} s); it stays failed until the process is restarted by hand",
                         policy.max_restarts,
@@ -187,7 +187,7 @@ impl Restarts {
             }
             Err(e) => {
                 if inner.uncounted.insert(component.to_string(), now).is_none() {
-                    eprintln!(
+                    crate::log_line!(
                         "atlas-native: {component} failed; no restart yet, it cannot be counted \
                          in {}: {e}",
                         self.path.display()

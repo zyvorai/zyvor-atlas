@@ -131,12 +131,7 @@ fn run(args: Args) -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "atlas_native_csi=info".into()),
-        )
-        .init();
+    atlas_native_fuse::logging::init("atlas_native_csi=info", std::io::stdout);
     // reqwest's rustls backend can't pick between ring and aws-lc-rs when both are compiled in.
     let _ = rustls::crypto::ring::default_provider().install_default();
     match run(Args::parse()) {

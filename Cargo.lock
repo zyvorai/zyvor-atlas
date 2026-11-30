@@ -865,7 +865,6 @@ dependencies = [
  "tonic-prost-build",
  "tower",
  "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]
@@ -913,7 +912,6 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tracing",
- "tracing-subscriber",
  "uuid",
 ]
 
@@ -933,7 +931,6 @@ dependencies = [
  "smol",
  "tempfile",
  "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]

@@ -26,6 +26,7 @@ pub mod ec;
 pub mod engine;
 #[cfg(test)]
 mod fault_tests;
+mod fence_file;
 pub mod gc;
 pub mod gpu;
 pub mod grant;
@@ -59,6 +60,17 @@ pub mod tracked;
 #[cfg(all(target_os = "linux", feature = "io-uring"))]
 pub mod uring;
 pub mod wal;
+
+/// `eprintln!` that drops the line when stderr cannot be written (a log file on a full disk)
+/// instead of panicking: the thread reporting a failure must live to act on it.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! log_line {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($arg)*);
+    }};
+}
 
 pub use alloc::{FreeList, FreeRange};
 pub use data_node::{DataNodeServer, RemoteDevice};

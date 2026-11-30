@@ -94,7 +94,7 @@ impl NativeEngine {
                     newly
                 };
                 if newly {
-                    eprintln!(
+                    crate::log_line!(
                         "atlas-native: node {} device {i} refuses writes: {cause}",
                         node.spec.id
                     );

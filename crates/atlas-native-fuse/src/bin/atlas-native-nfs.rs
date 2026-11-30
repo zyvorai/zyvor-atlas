@@ -177,13 +177,7 @@ fn shutdown(args: &Args, exports: &[Export], procs: &mut [Proc]) {
 }
 
 fn main() -> ExitCode {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "atlas_native_nfs=info".into()),
-        )
-        .with_writer(std::io::stderr)
-        .init();
+    atlas_native_fuse::logging::init("atlas_native_nfs=info", std::io::stderr);
     let args = Args::parse();
     supervise::handle_signals();
     let exports = match exports(&args) {

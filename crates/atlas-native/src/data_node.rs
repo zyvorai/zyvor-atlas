@@ -23,7 +23,8 @@
 //! Every write carries a fence (the writer's Raft term) and the metadata group it writes for.
 //! The node durably records the highest fence it has accepted from each group and rejects lower
 //! ones, so a deposed leader that has not noticed yet cannot overwrite a range the new leader of
-//! its group has reallocated. Groups have independent terms and never share a range.
+//! its group has reallocated. Groups have independent terms and never share a range. A full
+//! filesystem does not stop a node recording a new fence (see `fence_file`).
 
 use std::{
     collections::BTreeMap,
@@ -44,8 +45,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     device::{BlockStore, FileDevice},
-    durable,
     engine::NativeError,
+    fence_file::FenceFile,
     grant::{Grant, GrantKey},
     metrics::PromText,
     rdma_link::{
@@ -217,7 +218,7 @@ struct Stats {
 /// One metadata group's highest accepted fence.
 struct Fence {
     current: RwLock<u64>,
-    path: PathBuf,
+    file: FenceFile,
     /// Whether `current` is known to be on disk. A value read from the file may be one whose
     /// directory sync failed, so it is written again before a write is accepted under it.
     persisted: AtomicBool,
@@ -225,11 +226,11 @@ struct Fence {
 
 impl Fence {
     fn read(path: PathBuf) -> Result<Self, NativeError> {
-        let current = read_fence(&path)?;
+        let (file, current) = FenceFile::open(path)?;
         Ok(Self {
             persisted: AtomicBool::new(current == 0),
             current: RwLock::new(current),
-            path,
+            file,
         })
     }
 }
@@ -261,17 +262,6 @@ fn fence_path(root: &Path, group: u32) -> PathBuf {
         root.join("fence")
     } else {
         root.join(format!("fence.g{group}"))
-    }
-}
-
-fn read_fence(path: &Path) -> Result<u64, NativeError> {
-    match fs::read_to_string(path) {
-        Ok(s) => s
-            .trim()
-            .parse()
-            .map_err(|e| NativeError::Invalid(format!("corrupt fence file: {e}"))),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(0),
-        Err(e) => Err(e.into()),
     }
 }
 
@@ -357,7 +347,7 @@ impl Shared {
             };
             let unpersisted = fence == *current && !f.persisted.load(Ordering::Acquire);
             if fence > *current || unpersisted {
-                if let Err(e) = durable::write_atomic(&f.path, fence.to_string().as_bytes()) {
+                if let Err(e) = f.file.store(fence) {
                     self.stats.errors.fetch_add(1, Ordering::Relaxed);
                     return Response::Error {
                         message: format!("persist fence: {e}"),
@@ -433,7 +423,8 @@ impl DataNodeServer {
         Self::start_devices(id, root, vec![device], listener, tls)
     }
 
-    /// Serves `devices` (index = position; at least one); `root` holds the fence files.
+    /// Serves `devices` (index = position; at least one); `root` holds the fence files and the
+    /// reserve beside each that takes the fence while the filesystem is full.
     pub fn start_devices(
         id: impl Into<String>,
         root: impl AsRef<Path>,
