@@ -148,6 +148,8 @@ fn start_node(root: &Path, server: &(String, String), client_ca: &str) -> Native
             atomic_truncate: None,
             spread_placement: None,
             min_replicas: None,
+            drain_nodes: Vec::new(),
+            rebalance_threshold_percent: None,
             delta_writes: Default::default(),
             rebuild_delay_secs: 60,
             rebuild_bytes_per_sec: 0,
