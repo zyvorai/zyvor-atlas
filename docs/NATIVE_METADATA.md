@@ -533,8 +533,8 @@ on or off at any time; set it on every metadata node so a leader change does not
 
 Limits:
 
-- **Existing data does not move**, when it is turned on or when a node is added. Nodes even out only
-  as new data arrives and old data is freed. There is no rebalance or drain.
+- **Spreading itself moves no existing data**, when it is turned on or when a node is added. Moving
+  it is [Drain and rebalance](#drain-and-rebalance-opt-in).
 - The weight is the configured capacity, not the space in use: a node that is already fuller than
   the others is not avoided, and no full threshold exists.
 - With rack or host rules, or when a node's weight is large next to the others', shares are not
@@ -577,6 +577,55 @@ Limits:
 
 Tested in process (`tests/degraded.rs`). Not run on a cluster of separate hosts, with real disk or
 network failures, or across an upgrade, and no performance was measured.
+
+### Drain and rebalance (opt-in)
+
+The leader's rebuild controller can move stored data between data nodes. A move copies one replica or
+shard to another node and then commits `replace_replica`, the command repair already uses, so the
+part stays where it was until its replacement is committed and an extent never has fewer parts. No
+new command or capability bit is involved. Both settings are unset by default.
+
+**Draining a node** (to remove or replace it):
+
+1. Add its id to `metadata.drain_nodes` on every metadata node and restart them one at a time (the
+   leader's setting applies).
+2. New data now goes to it only when the other nodes cannot hold every part: with as many data nodes
+   as parts it still takes writes, and nothing can move off it. Add a node first.
+3. Wait until the leader of **every** group reports `"extents": 0` for it under `rebuild[].draining`
+   in `GET /v1/status` (also `atlas_native_draining_extents`). A missing entry means not yet known,
+   never empty: there is none while rebuild work is waiting or before a new leader's first look.
+   `blocked` counts extents that no node can take now (too few nodes or hosts, or none that takes
+   delta writes). Extents no longer referenced are counted until garbage collection reclaims them,
+   so with `gc_interval_secs` 0 the count does not reach zero by itself.
+4. Remove the node from `data_nodes` and from `drain_nodes` on every metadata node. Give a
+   replacement a new id.
+
+**Rebalancing.** With `metadata.rebalance_threshold_percent` set (1 to 100), parts move from nodes
+holding more than their share of the stored bytes to nodes holding less, shares being in proportion
+to each node's `free_bytes`, until every node is within that percentage of its share or no move
+brings it closer. A move never takes a node past its share, so it ends, and nothing moves while all
+nodes are within the threshold. It runs only when no part can leave a draining node and every node that is
+not draining answers, and it never puts an extent on fewer hosts or racks than the rules or its
+current placement give it.
+
+Both are paced by `rebuild_bytes_per_sec`, run after any rebuild work, and put scrubbing off while
+there is something to move. They need the rebuild controller (`repair_interval_secs` above 0). Each
+group balances its own extents. `atlas_native_moved_bytes_total` counts the bytes written.
+
+Limits:
+
+- Writes of the group wait while one part is copied, as they do during repair.
+- A move frees the old range at once. A read that resolved the old location just before can fail its
+  checksum and go to another replica; with `replicas` 1 there is none to go to.
+- Shares count the bytes the catalog places on each node, not how full its disks really are, and
+  nothing stops a node filling up. Tiered extents have no parts on data nodes and are not counted.
+- Moves ignore locality pinning: pin again afterwards.
+- Planning walks the whole extent table, every 5 seconds while there is nothing to move.
+- Metadata nodes that disagree about these settings can move data back and forth across leader
+  changes, so change them one node at a time and finish.
+
+Tested in process (`tests/balance.rs`). Not run on a cluster of separate hosts, under real disk or
+network failures, or at any size beyond hundreds of extents, and no performance was measured.
 
 ### Mutual TLS (`tls` module)
 

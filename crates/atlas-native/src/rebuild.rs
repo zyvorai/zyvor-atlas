@@ -11,11 +11,14 @@
 //!   the same node or another. Extents committed without all their copies
 //!   (`metadata.min_replicas`) get them as soon as a node can take them, without any delay;
 //!   with nothing else wrong they are looked for every few seconds.
+//! - **Move:** with nothing to rebuild, parts are moved off the nodes being drained
+//!   (`metadata.drain_nodes`) and then from fuller nodes to emptier ones
+//!   (`metadata.rebalance_threshold_percent`), if either is configured.
 //! - **Scrub:** with nothing to rebuild, the next batch of extents (in id order, resuming where
 //!   the last batch stopped) is read back and verified, so bit rot and silently lost parts are
 //!   found; one pass over every extent starts each [`RebuildConfig::scrub_interval`].
 //!
-//! Rebuild and scrub traffic are paced separately (bytes read plus written per second), so
+//! Rebuild traffic, moves included, and scrub traffic are paced separately (bytes read plus written per second), so
 //! neither saturates the data nodes ahead of client I/O.
 
 use std::{
@@ -24,7 +27,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::engine::{NativeEngine, NativeError, RepairStats};
+use crate::engine::{DrainProgress, NativeEngine, NativeError, RepairStats};
 
 /// Extents handled per step, after which the degraded list is recomputed.
 const BATCH: usize = 64;
@@ -61,6 +64,12 @@ pub struct RebuildStatus {
     pub unrecoverable_extents: u64,
     /// Totals of the rebuilds this controller ran.
     pub rebuilt: RepairStats,
+    /// What each draining node still holds, as of the last plan of moves. Empty while there is
+    /// rebuild work and until the first plan: a node is empty only when its entry says so.
+    pub draining: Vec<DrainProgress>,
+    /// Parts this controller moved to drain or balance nodes, and the bytes written for them.
+    pub moved_parts: u64,
+    pub moved_bytes: u64,
     pub scrub: ScrubStatus,
 }
 
@@ -121,6 +130,10 @@ pub struct Rebuilder {
     /// are looked for at every step.
     last_short_scan: Option<Instant>,
     found_short: bool,
+    /// When moves were last planned, and whether there were any: then they are planned again at
+    /// the next step.
+    last_plan: Option<Instant>,
+    found_moves: bool,
     /// Extents whose last rebuild made no progress, and when to try them again.
     stuck: BTreeMap<String, Instant>,
     status: RebuildStatus,
@@ -140,6 +153,8 @@ impl Rebuilder {
             last_probe: None,
             last_short_scan: None,
             found_short: false,
+            last_plan: None,
+            found_moves: false,
             stuck: BTreeMap::new(),
             status: RebuildStatus::default(),
         }
@@ -194,6 +209,7 @@ impl Rebuilder {
             .map(|d| d.extent_id.as_str())
             .collect();
         if !work.is_empty() {
+            self.status.draining.clear();
             for id in work {
                 if stop.load(Ordering::SeqCst) {
                     break;
@@ -207,6 +223,35 @@ impl Rebuilder {
                     .pace(st.bytes_read + st.bytes_written, stop);
             }
             return Ok(true);
+        }
+
+        if e.moves_configured()
+            && (self.found_moves
+                || self
+                    .last_plan
+                    .is_none_or(|t| now.duration_since(t) >= PROBE_EVERY))
+        {
+            let skip = self.stuck.keys().cloned().collect();
+            let plan = e.plan_moves(&lost, &skip, BATCH)?;
+            self.last_plan = Some(now);
+            self.found_moves = !plan.moves.is_empty();
+            self.status.draining = plan.draining;
+            if self.found_moves {
+                for mv in plan.moves {
+                    if stop.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let st = e.move_part(&mv)?;
+                    if st.replicas_repaired == 0 {
+                        self.stuck.insert(mv.extent_id, now + RETRY_AFTER);
+                    }
+                    self.status.moved_parts += st.replicas_repaired;
+                    self.status.moved_bytes += st.bytes_written;
+                    self.rebuild_pacer
+                        .pace(st.bytes_read + st.bytes_written, stop);
+                }
+                return Ok(true);
+            }
         }
 
         if self.cfg.scrub_interval.is_zero() || (self.cursor.is_none() && now < self.next_pass) {

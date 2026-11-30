@@ -358,7 +358,9 @@ impl NativeEngine {
         // No replica is on a target host, so the new copy never shares a host with the others.
         let taken: BTreeSet<&str> = ext.replicas.iter().map(|r| r.node_id.as_str()).collect();
         let order = self.placement_order(data.len() as u64, |n| {
-            !targets.contains(n.failure_domain.host.as_str()) || taken.contains(n.id.as_str())
+            !targets.contains(n.failure_domain.host.as_str())
+                || taken.contains(n.id.as_str())
+                || self.draining(&n.id)
         });
         let alloc = self.lease(fence)?;
         let mut placed = None;

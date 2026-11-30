@@ -38,6 +38,7 @@ use crate::{
     wal::{Wal, WalError, WalRecord},
 };
 
+mod balance;
 mod capacity;
 mod changes;
 mod combiner;
@@ -59,6 +60,7 @@ mod replica;
 mod tier;
 use delta::{CellView, Scope};
 
+pub use balance::{DrainProgress, Move, MovePlan, MoveReason};
 pub use changes::{
     ChangeKind, ChangeLimits, ChangeSummary, ChangedField, FsChange, FsChangesPage,
     DEFAULT_CHANGES_LIMIT, MAX_CHANGES_LIMIT,
@@ -308,8 +310,9 @@ pub struct EngineConfig {
     pub atomic_truncate: bool,
     /// Spread new data over all eligible nodes in proportion to their configured `free_bytes`
     /// ([`crate::placement::select_replicas_spread`]). Off by default: nodes with equal
-    /// `free_bytes` are then always preferred in id order. Data already stored does not move
-    /// when this changes or a node is added (`docs/NATIVE_METADATA.md`, "Spread placement").
+    /// `free_bytes` are then always preferred in id order. This moves no data already stored
+    /// when it changes or a node is added (`docs/NATIVE_METADATA.md`, "Spread placement";
+    /// [`Self::rebalance_threshold_percent`] does).
     pub spread_placement: bool,
     /// Commit a replicated extent once at least this many of `placement.replicas` copies are
     /// written, and add the rest when a node can take them, so that writes carry on while nodes
@@ -317,6 +320,14 @@ pub struct EngineConfig {
     /// every copy. At least 2 unless `replicas` is 1. Takes effect only once every metadata
     /// node decodes the commands it needs: a build without them cannot read a log that holds one.
     pub min_replicas: Option<usize>,
+    /// Data nodes to empty: the rebuild controller moves their parts to other nodes, and new
+    /// data goes to them only when the others cannot hold every part of it
+    /// (`docs/NATIVE_METADATA.md`, "Drain and rebalance").
+    pub drain_nodes: BTreeSet<String>,
+    /// Move parts from fuller nodes to emptier ones while a node's stored bytes differ from its
+    /// share (in proportion to `free_bytes`) by more than this percentage of the share. `None`,
+    /// the default, moves nothing.
+    pub rebalance_threshold_percent: Option<u32>,
 }
 
 /// See [`NativeEngine::data_reduction`].
@@ -363,6 +374,8 @@ impl EngineConfig {
             atomic_truncate: cfg!(feature = "atomic-truncate-test"),
             spread_placement: false,
             min_replicas: None,
+            drain_nodes: BTreeSet::new(),
+            rebalance_threshold_percent: None,
         }
     }
 }
@@ -451,6 +464,8 @@ pub struct NodeStatus {
     pub failures: u64,
     /// Devices known to refuse writes until the node restarts.
     pub failed_devices: Vec<usize>,
+    /// Being emptied ([`EngineConfig::drain_nodes`]).
+    pub draining: bool,
 }
 
 /// The kinds of catalog object an id can name.
@@ -578,6 +593,23 @@ impl NativeEngine {
                     all.min(2)
                 )));
             }
+        }
+        if let Some(id) = cfg
+            .drain_nodes
+            .iter()
+            .find(|id| !nodes.iter().any(|(n, _)| n.id == **id))
+        {
+            return Err(NativeError::Invalid(format!(
+                "drain_nodes names {id:?}, which is not a data node"
+            )));
+        }
+        if cfg
+            .rebalance_threshold_percent
+            .is_some_and(|p| !(1..=100).contains(&p))
+        {
+            return Err(NativeError::Invalid(
+                "rebalance_threshold_percent must be between 1 and 100".into(),
+            ));
         }
         if let Some((n, _)) = nodes.iter().find(|(_, d)| d.is_empty()) {
             return Err(NativeError::Invalid(format!(
@@ -1812,6 +1844,7 @@ impl NativeEngine {
                 up: self.is_up(n),
                 failures: n.health.failures.load(Ordering::Relaxed),
                 failed_devices: self.known_failed(n),
+                draining: self.draining(&n.spec.id),
             })
             .collect()
     }
@@ -2220,24 +2253,39 @@ impl NativeEngine {
 
     /// Every eligible node not excluded by `skip`, in placement preference order (rack spread
     /// first, distinct hosts when the policy requires them). A node is eligible while it is up
-    /// and one of its devices is not backed off.
+    /// and one of its devices is not backed off. Draining nodes come after all the others.
     fn placement_order(&self, len: u64, skip: impl Fn(&Node) -> bool) -> Vec<String> {
-        let specs: Vec<Node> = self
+        let (mut draining, specs): (Vec<Node>, Vec<Node>) = self
             .nodes
             .iter()
             .filter(|n| self.is_up(n) && self.has_offered_device(n) && !skip(&n.spec))
             .map(|n| n.spec.clone())
-            .collect();
-        let policy = PlacementPolicy {
-            replicas: specs.len(),
-            ..self.cfg.placement
+            .partition(|n| self.draining(&n.id));
+        // A key of its own for every extent placed.
+        let key = Uuid::new_v4();
+        let ordered = |specs: &[Node]| {
+            let policy = PlacementPolicy {
+                replicas: specs.len(),
+                ..self.cfg.placement
+            };
+            if self.cfg.spread_placement {
+                select_replicas_spread(specs, len, policy, key.as_bytes())
+            } else {
+                select_replicas(specs, len, policy)
+            }
         };
-        if self.cfg.spread_placement {
-            // A key of its own for every extent placed.
-            select_replicas_spread(&specs, len, policy, Uuid::new_v4().as_bytes())
-        } else {
-            select_replicas(&specs, len, policy)
+        let mut order = ordered(&specs);
+        if !draining.is_empty() {
+            if self.cfg.placement.require_distinct_hosts {
+                draining.retain(|d| {
+                    !specs.iter().any(|n| {
+                        order.contains(&n.id) && n.failure_domain.host == d.failure_domain.host
+                    })
+                });
+            }
+            order.extend(ordered(&draining));
         }
+        order
     }
 
     /// Writes one replica of `data` to a device of `node_id`, reusing free space when there is

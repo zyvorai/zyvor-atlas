@@ -181,6 +181,13 @@ pub struct MetadataRole {
     /// ([`EngineConfig::min_replicas`]). Unset requires all `replicas`.
     #[serde(default)]
     pub min_replicas: Option<usize>,
+    /// Ids of `data_nodes` to empty ([`EngineConfig::drain_nodes`]).
+    #[serde(default)]
+    pub drain_nodes: Vec<String>,
+    /// Balance stored data between data nodes to within this percentage of each node's share
+    /// ([`EngineConfig::rebalance_threshold_percent`]). Unset moves nothing.
+    #[serde(default)]
+    pub rebalance_threshold_percent: Option<u32>,
     #[serde(default = "default_extent_bytes")]
     pub extent_bytes: usize,
     #[serde(default = "default_tick_ms")]
@@ -496,6 +503,30 @@ impl NodeConfig {
             if ids.windows(2).any(|w| w[0] == w[1]) {
                 return invalid("metadata.data_nodes ids must be unique".into());
             }
+            if let Some(id) = m
+                .drain_nodes
+                .iter()
+                .find(|id| !m.data_nodes.iter().any(|d| d.id == **id))
+            {
+                return invalid(format!("metadata.drain_nodes: {id:?} is not a data node"));
+            }
+            if m.rebalance_threshold_percent
+                .is_some_and(|p| !(1..=100).contains(&p))
+            {
+                return invalid(
+                    "metadata.rebalance_threshold_percent must be between 1 and 100".into(),
+                );
+            }
+            // The rebuild controller does the moving, and it is off without scrubbing.
+            if m.repair_interval_secs == 0
+                && (!m.drain_nodes.is_empty() || m.rebalance_threshold_percent.is_some())
+            {
+                return invalid(
+                    "metadata.drain_nodes and rebalance_threshold_percent need \
+                     repair_interval_secs above 0"
+                        .into(),
+                );
+            }
         }
         Ok(())
     }
@@ -808,6 +839,8 @@ impl NativeNode {
                         ecfg.spread_placement = on;
                     }
                     ecfg.min_replicas = m.min_replicas;
+                    ecfg.drain_nodes = m.drain_nodes.iter().cloned().collect();
+                    ecfg.rebalance_threshold_percent = m.rebalance_threshold_percent;
                     ecfg.delta_writes = m.delta_writes.clone();
                     ecfg.grant_key = grant_key.clone();
                     ecfg.meta_group = g;
@@ -1978,7 +2011,7 @@ fn metrics(sh: &NodeShared) -> Response {
             })
             .unwrap_or_default();
         type Pick = fn(&RebuildStatus) -> u64;
-        let families: [(&str, &str, &str, Pick); 8] = [
+        let families: [(&str, &str, &str, Pick); 9] = [
             (
                 "atlas_native_lost_nodes",
                 "gauge",
@@ -2016,6 +2049,12 @@ fn metrics(sh: &NodeShared) -> Response {
                 |s| s.rebuilt.bytes_read + s.rebuilt.bytes_written,
             ),
             (
+                "atlas_native_moved_bytes_total",
+                "counter",
+                "Bytes written to drain or balance data nodes since this node became leader.",
+                |s| s.moved_bytes,
+            ),
+            (
                 "atlas_native_scrub_passes_total",
                 "counter",
                 "Completed scrub passes since this node became leader.",
@@ -2038,6 +2077,30 @@ fn metrics(sh: &NodeShared) -> Response {
                         pick(s),
                     );
                 }
+            }
+        }
+        // Only nodes a plan has reported: a missing sample is not an empty node.
+        let draining = rebuild
+            .iter()
+            .flat_map(|(group, s)| s.draining.iter().map(move |d| (group.as_str(), d)));
+        let mut draining = draining.peekable();
+        if draining.peek().is_some() {
+            let name = "atlas_native_draining_extents";
+            let fam = p.family(
+                name,
+                "gauge",
+                "Extents with a part still on a draining data node.",
+            );
+            for (group, d) in draining {
+                fam.sample(
+                    name,
+                    &[
+                        ("node", sh.id.as_str()),
+                        ("group", group),
+                        ("data_node", d.node_id.as_str()),
+                    ],
+                    d.extents,
+                );
             }
         }
         parts.push(p.finish());
@@ -2227,7 +2290,10 @@ mod tests {
             node.metadata.unwrap().min_replicas
         };
         assert_eq!(cfg(None), None);
-        assert_eq!(crate::engine::EngineConfig::new("/tmp/x").min_replicas, None);
+        assert_eq!(
+            crate::engine::EngineConfig::new("/tmp/x").min_replicas,
+            None
+        );
         assert_eq!(cfg(Some(2)), Some(2));
     }
 
@@ -2256,6 +2322,53 @@ mod tests {
         assert!(!crate::engine::EngineConfig::new("/tmp/x").spread_placement);
         assert_eq!(cfg(Some(true)), Some(true));
         assert_eq!(cfg(Some(false)), Some(false));
+    }
+
+    #[test]
+    fn drain_and_rebalance_are_configured_per_node_and_checked() {
+        let cfg = |extra: serde_json::Value| {
+            let mut metadata = serde_json::json!({
+                "listen": "127.0.0.1:0",
+                "peers": {},
+                "data_nodes": [{ "id": "d1", "addr": "d1:7000" }],
+                "replicas": 1,
+            });
+            for (k, v) in extra.as_object().unwrap() {
+                metadata[k] = v.clone();
+            }
+            let node: super::NodeConfig = serde_json::from_value(serde_json::json!({
+                "node_id": "m1",
+                "data_dir": "/tmp/x",
+                "http_listen": "127.0.0.1:0",
+                "metadata": metadata,
+            }))
+            .unwrap();
+            node.validate().map(|()| node.metadata.unwrap())
+        };
+        let unset = cfg(serde_json::json!({})).unwrap();
+        assert!(unset.drain_nodes.is_empty());
+        assert_eq!(unset.rebalance_threshold_percent, None);
+        let engine = crate::engine::EngineConfig::new("/tmp/x");
+        assert!(engine.drain_nodes.is_empty());
+        assert_eq!(engine.rebalance_threshold_percent, None);
+
+        let set = cfg(serde_json::json!({
+            "drain_nodes": ["d1"],
+            "rebalance_threshold_percent": 10,
+        }))
+        .unwrap();
+        assert_eq!(set.drain_nodes, ["d1"]);
+        assert_eq!(set.rebalance_threshold_percent, Some(10));
+
+        for bad in [
+            serde_json::json!({ "drain_nodes": ["d2"] }),
+            serde_json::json!({ "rebalance_threshold_percent": 0 }),
+            serde_json::json!({ "rebalance_threshold_percent": 101 }),
+            serde_json::json!({ "drain_nodes": ["d1"], "repair_interval_secs": 0 }),
+            serde_json::json!({ "rebalance_threshold_percent": 5, "repair_interval_secs": 0 }),
+        ] {
+            assert!(cfg(bad.clone()).is_err(), "{bad}");
+        }
     }
 
     #[test]

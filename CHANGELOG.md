@@ -9,6 +9,10 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Added (atlas-native drain and rebalance)
+
+- `metadata.drain_nodes` (empty by default) moves every replica and shard off the named data nodes, and `metadata.rebalance_threshold_percent` (unset by default) moves data from fuller nodes to emptier ones until each is within that percentage of its share by `free_bytes`. The leader's rebuild controller does it, paced by `rebuild_bytes_per_sec`, with the replica-move command repair already uses, so there is no new log command. `GET /v1/status` reports what each draining node still holds under `rebuild[].draining`; new metrics `atlas_native_draining_extents` and `atlas_native_moved_bytes_total`. Tested in process only; not measured. See `docs/NATIVE_METADATA.md`, "Drain and rebalance".
+
 ### Changed (atlas-native full disks)
 
 - A write that fails because data nodes have no room now ends in `ENOSPC` ("no space left") instead of `EIO`, after the same retries. `statfs` (`df`) reports the room left on the data nodes instead of a fixed 1 TiB of free space, when every data node can tell (`docs/NATIVE_FS.md`, "Capacity and full disks"). Data nodes log and count writes they refuse for lack of space.
