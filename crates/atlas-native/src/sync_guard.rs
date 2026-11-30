@@ -102,7 +102,9 @@ impl SyncGuard {
     fn record(name: &str, state: &mut State, e: &io::Error) {
         if state.failed.is_none() {
             let cause = e.to_string();
-            eprintln!("atlas-native: {name} failed, refusing writes until it is reopened: {cause}");
+            crate::log_line!(
+                "atlas-native: {name} failed, refusing writes until it is reopened: {cause}"
+            );
             state.failed = Some((e.kind(), cause));
         }
     }
@@ -150,5 +152,39 @@ impl SyncGuard {
         }
         Self::refused(&self.name, &state)?;
         Ok(value)
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use std::{fs::File, io, process::Command};
+
+    use super::SyncGuard;
+
+    /// Runs itself again with stderr on a full device, as a node whose log file is on a full
+    /// disk.
+    #[test]
+    fn a_failure_is_kept_when_it_cannot_be_logged() {
+        const CHILD: &str = "ATLAS_SYNC_GUARD_FULL_LOG";
+        if std::env::var_os(CHILD).is_some() {
+            let guard = SyncGuard::new("device");
+            let failed: io::Result<()> = guard.run(|| Err(io::Error::other("disk gone")));
+            assert!(failed.is_err());
+            assert!(guard.failure().is_some());
+            assert!(guard.run(|| Ok(())).is_err());
+            return;
+        }
+        let full = File::options().write(true).open("/dev/full").unwrap();
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "sync_guard::tests::a_failure_is_kept_when_it_cannot_be_logged",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .stderr(full)
+            .status()
+            .unwrap();
+        assert!(status.success(), "{status}");
     }
 }

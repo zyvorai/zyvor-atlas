@@ -25,7 +25,6 @@ tokio-stream = { version = "0.1", features = ["net"] }
 tonic = "0.14"
 tonic-prost = "0.14"
 tracing.workspace = true
-tracing-subscriber.workspace = true
 
 [build-dependencies]
 tonic-prost-build = "0.14"

@@ -1390,6 +1390,36 @@ fn a_loss_found_in_the_background_reaches_handles_with_nobody_waiting() {
 }
 
 #[test]
+fn a_panic_while_recording_a_loss_still_ends_the_fsync_with_an_error() {
+    let c = Cluster::start();
+    create_fs(&c, "panic");
+    set_quota(&c, "panic", 64 << 10);
+    let ops = Arc::new(mount(
+        &c,
+        "panic",
+        OpsConfig {
+            writeback_bytes: 128 << 10,
+            ..sending(2)
+        },
+    ));
+    ops.on_lost_writes(|_| panic!("the hook panics"));
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        // More failed runs than there are workers.
+        for i in 0..6 {
+            let ino = new_file(&ops, &format!("f{i}"));
+            let h = ops.open(ino, true).unwrap();
+            accept(&ops, h);
+            assert!(ops.fsync(h).is_err(), "file {i}");
+        }
+        done.send(()).unwrap();
+    });
+    finished
+        .recv_timeout(Duration::from_secs(60))
+        .expect("an fsync never returned, or reported nothing");
+}
+
+#[test]
 fn a_loss_nobody_synced_reaches_a_later_openers_fsync() {
     let c = Cluster::start();
     for p in PARALLEL {

@@ -414,7 +414,7 @@ impl Work {
             if let Err(e) = written {
                 // Nothing was lost: appends go on without prepared space.
                 if !failing {
-                    eprintln!(
+                    crate::log_line!(
                         "atlas-native: cannot preallocate {} at {from}, retrying: {e}",
                         self.name
                     );

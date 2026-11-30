@@ -84,7 +84,7 @@ pub(crate) struct FailedDevice {
 impl FailedDevice {
     pub fn new(path: &Path, error: &io::Error) -> Self {
         let cause = format!("{} could not be opened: {error}", path.display());
-        eprintln!("atlas-native: device {cause}");
+        crate::log_line!("atlas-native: device {cause}");
         Self { cause }
     }
 
@@ -298,7 +298,7 @@ impl FileDevice {
     fn cut_to_used_length(&self) {
         let keep_length = self.guard.failure().is_some();
         if let Err(e) = self.tail.seal(&self.positional, keep_length) {
-            eprintln!(
+            crate::log_line!(
                 "atlas-native: could not cut {} back to its used length: {e}",
                 self.path.display()
             );

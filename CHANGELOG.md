@@ -9,6 +9,11 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Fixed (atlas-native full disks)
+
+- A data node whose disk was full refused every write after a restart or a leader change, because it could not record the new term, so deleting files did not make the cluster writable. It now keeps an 8 KiB reserve beside each fence file for this. Before downgrading a data node whose disk was full, see `docs/NATIVE_NODE.md`, "Full data disks".
+- `atlas-native-mount` could hang in `fsync` and `close` for ever when its log could not be written (stderr redirected to a file on a full disk): the logger panicked in the thread reporting a failed write-back. The native binaries now drop log lines they cannot write, a write-back run that panics is reported as lost, and the data node no longer panics while recording a failed sync that it cannot log.
+
 ### Added (atlas-native degraded writes)
 
 - `metadata.min_replicas` (unset by default): a replicated write commits with at least that many copies when data nodes are down, and the leader adds the missing copies when a node can take them. Older builds cannot replay a log once it has been used. In-process tests only (`docs/NATIVE_METADATA.md`).

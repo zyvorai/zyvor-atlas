@@ -18,6 +18,7 @@ pub mod handles;
 pub mod invalidate;
 pub mod keepcache;
 pub mod locks;
+pub mod logging;
 pub mod nfs;
 pub mod ops;
 pub mod pipeline;

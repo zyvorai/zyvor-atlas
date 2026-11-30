@@ -237,7 +237,8 @@ What the node does about it:
 | --- | --- |
 | Data devices (`file`, `aligned`) | Asks Linux to drop the file's cached pages (`posix_fadvise`), so reads come from the disk. `io_uring` uses `O_DIRECT`. Nothing refers to the ranges of unacknowledged writes in any case: a write is committed only after its sync, and every sync it could depend on, succeeded. |
 | Metadata log | Read as the cache has it and written to a new, synced file. A record whose sync failed can therefore come back and take effect: its outcome was unknown, as after a crash. If the cache has dropped it, the disk's content is read: a torn last line is discarded; damage further in stops the replica from opening. |
-| Term and vote, fences, high-water marks | Written again (new file, synced) before the node acts on them. |
+| Term and vote, high-water marks | Written again (new file, synced) before the node acts on them. |
+| Fences | Written again before the node accepts a write under them: a new synced file, or in place in the reserve if the filesystem is full ([Full data disks](#full-data-disks)). |
 | Catalog store | Cached pages dropped before it is opened. |
 | Restart counts | If unreadable, no restart is asked for. |
 
@@ -263,6 +264,26 @@ Limits:
 
 `deploy/native/writeback-error-lab.sh` runs `tests/writeback_errors.rs` against real kernel
 writeback errors (a device-mapper target that fails chosen blocks; needs sudo on a lab host).
+
+### Full data disks
+
+A data node records the highest term it has accepted before it accepts a write under it, normally
+by replacing its `fence` file (`fence.g<n>` for further metadata groups). Beside each it keeps
+`fence.reserve`, 8 KiB written out while there is space. If replacing the file fails for lack of
+space (`ENOSPC` or `EDQUOT`; any other error is reported as before), the term is written into the
+reserve in place. So after a restart or a leader change on a full cluster, deleting files makes the
+freed ranges writable again. Appending new data still needs space.
+
+Limits:
+
+- A copy-on-write filesystem (btrfs, ZFS) can need free space to overwrite a file, and a node
+  there may still refuse writes while full.
+- The reserve is made when the node has room for it: at start, or on the first write of a further
+  metadata group. A node whose disk is already full when it first runs a build with the reserve
+  needs space once.
+- Builds without the reserve read only the `fence` file. Before downgrading a data node whose disk
+  was full, free space and let it accept a write under a newer term (a leader change does it),
+  or it forgets the terms it recorded in the reserve and accepts writes from those deposed leaders.
 
 ### Preallocation
 

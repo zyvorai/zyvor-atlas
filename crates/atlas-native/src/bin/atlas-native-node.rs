@@ -15,14 +15,14 @@ fn main() -> ExitCode {
     let path = match args.as_slice() {
         [_, flag, path] if flag == "--config" => path,
         _ => {
-            eprintln!("usage: atlas-native-node --config <file.json>");
+            atlas_native::log_line!("usage: atlas-native-node --config <file.json>");
             return ExitCode::from(2);
         }
     };
     let cfg = match NodeConfig::from_file(path) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("atlas-native-node: invalid config {path}: {e}");
+            atlas_native::log_line!("atlas-native-node: invalid config {path}: {e}");
             return ExitCode::from(2);
         }
     };
@@ -39,11 +39,11 @@ fn main() -> ExitCode {
     let node = match NativeNode::start(cfg) {
         Ok(n) => n,
         Err(e) => {
-            eprintln!("atlas-native-node: failed to start: {e}");
+            atlas_native::log_line!("atlas-native-node: failed to start: {e}");
             return ExitCode::FAILURE;
         }
     };
-    eprintln!(
+    atlas_native::log_line!(
         "atlas-native-node {}: http={} data_node={:?} metadata={:?}",
         node.id(),
         node.http_addr(),
@@ -52,7 +52,10 @@ fn main() -> ExitCode {
     );
     if std::env::var("ATLAS_NATIVE_RDMA").is_ok_and(|v| v == "1") {
         if let Some(w) = atlas_native::rdma_link::memlock_warning() {
-            eprintln!("atlas-native-node {}: warning: RDMA is enabled but {w}", node.id());
+            atlas_native::log_line!(
+                "atlas-native-node {}: warning: RDMA is enabled but {w}",
+                node.id()
+            );
         }
     }
     // Raft state and data are crash-safe on disk, so termination needs no graceful path (with
@@ -67,7 +70,7 @@ fn main() -> ExitCode {
             std::process::exit(0);
         }
         if let Some(reason) = node.restart_reason() {
-            eprintln!(
+            atlas_native::log_line!(
                 "atlas-native-node {}: exiting to be restarted: {reason}",
                 node.id()
             );
