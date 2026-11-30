@@ -82,7 +82,7 @@ All routes need the API token (and client certificate where configured), like th
 | `GET /v1/fs` | `{"filesystems": [{id, name, inodes, bytes, source_snapshot, extent_bytes}]}`. |
 | `POST /v1/fs` | `{"name", "id"?, "extent_bytes"?}` → 201 `{"id"}`. Idempotent with the same `id` and name. `extent_bytes` (default 1 MiB, at most the cluster's `extent_bytes`) is the file extent grid; snapshots and clones keep it. |
 | `DELETE /v1/fs/{fs}` | 204. Snapshots and clones of it are unaffected. |
-| `GET /v1/fs/{fs}/statfs` | `{inodes, used_bytes, free_list_bytes, quota?}`. |
+| `GET /v1/fs/{fs}/statfs` | `{inodes, used_bytes, free_list_bytes, available_bytes?, quota?}`. |
 | `GET /v1/fs/{fs}/quota` | `{max_bytes?, max_inodes?}` (`{}` without a quota; see "Quotas"). |
 | `PUT /v1/fs/{fs}/quota` | `{"max_bytes"?, "max_inodes"?}` replaces the quota; `{}` removes it. Unknown fields are refused. |
 | `GET /v1/fs/{fs}/locality?path=&max_inodes=` | Where a file or directory tree's data lives (see "Dataset locality"). `path` defaults to `/`, `max_inodes` to 100000. |
@@ -274,10 +274,24 @@ either limit may be left out, and `{}` removes the quota.
 - Snapshots keep the quota they were taken with and clones inherit it. Extents that only a
   snapshot still holds don't count against the live filesystem.
 - FUSE `statfs` (`df`) reports the quota as the filesystem's size and the remaining quota as free
-  space and free inodes; without a quota it reports usage plus a large headroom, since capacity is
-  the cluster's.
+  space and free inodes, never more free space than the data nodes have room for. Without a quota
+  the size is usage plus that room ([Capacity and full disks](#capacity-and-full-disks)).
 - Upgrades: the quota is a new metadata command, so upgrade every metadata node before setting
   one; an older node cannot apply it.
+
+## Capacity and full disks
+
+`available_bytes` in `statfs` is the new data the data nodes have room for, counting every replica
+or erasure-coded shard it needs: the free space of their devices' filesystems, plus space inside
+the device files that deletes have freed. It is up to 5 seconds old, shared by all filesystems of
+the cluster, and does not count on compression or deduplication. It is absent, and `df` shows a
+large headroom instead, if a data node that takes writes cannot tell: an older build, or a device
+other than the `file` backend. Data nodes sharing one filesystem each count its free space.
+
+A write that fails because data nodes have no room is retried like one that finds too few nodes,
+since space may be freed meanwhile. If the client gives up, the call fails with `ENOSPC` (an
+older client reports `EIO`). Too few replicas for another reason stays `EIO`. A full metadata
+disk is not reported this way.
 
 ## Data path
 

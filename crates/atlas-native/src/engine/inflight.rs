@@ -8,6 +8,13 @@
 //! the applied free list minus each range a placement holds. A placement holds its ranges until
 //! its commit has applied or failed; a commit whose outcome is unknown (a timeout, a lost
 //! leadership) may still apply, so its ranges stay out of the view for [`QUARANTINE`].
+//!
+//! A placement that fails has proposed nothing, so what it appended is referenced by nothing
+//! and never will be. No catalog lists those ranges, so this engine remembers them and gives
+//! them to later placements; otherwise every retry of a write that cannot succeed (some nodes
+//! full, say) would use up more of the others. Only the memory of this engine holds them: after
+//! a restart they stay unused. Ranges it took from the catalog's free list are never
+//! remembered: another leader may have given them out meanwhile.
 
 use std::{
     collections::BTreeMap,
@@ -18,6 +25,7 @@ use std::{
 use super::{NativeEngine, NativeError};
 use crate::{
     alloc::{FreeList, FreeRange},
+    metadata::ReplicaRef,
     raft::RaftError,
     wal::WalError,
 };
@@ -40,6 +48,10 @@ struct State {
     view: Option<(FreeList, Instant, u64)>,
     held: BTreeMap<u64, Vec<FreeRange>>,
     quarantine: Vec<(Instant, FreeRange)>,
+    /// Ranges appended for placements that failed.
+    recycled: FreeList,
+    /// Of what each lease holds, the ranges it took from the catalog's free list.
+    listed: BTreeMap<u64, Vec<FreeRange>>,
     next: u64,
 }
 
@@ -61,6 +73,15 @@ impl NativeEngine {
             )));
         }
         Ok(())
+    }
+
+    /// The ranges taken back from failed placements and not yet reused.
+    pub(super) fn recycled(&self) -> Vec<FreeRange> {
+        self.inflight
+            .state
+            .lock()
+            .map(|s| s.recycled.ranges().to_vec())
+            .unwrap_or_default()
     }
 
     /// A claim on free space for data written under term `term`.
@@ -102,6 +123,16 @@ impl Lease<'_> {
             .lock()
             .map_err(|_| NativeError::Poisoned("alloc"))?;
         let s = &mut *s;
+        if let Some(offset) = s.recycled.find(node_id, device_index, len) {
+            s.recycled.reserve(node_id, device_index, offset, len);
+            s.held.entry(self.token).or_default().push(FreeRange {
+                node_id: node_id.to_string(),
+                device_index,
+                offset,
+                len,
+            });
+            return Ok(Some(offset));
+        }
         // A view from another term may predate another leader's allocations.
         if s.view
             .as_ref()
@@ -128,13 +159,38 @@ impl Lease<'_> {
             return Ok(None);
         };
         view.reserve(node_id, device_index, offset, len);
-        s.held.entry(self.token).or_default().push(FreeRange {
+        let range = FreeRange {
             node_id: node_id.to_string(),
             device_index,
             offset,
             len,
-        });
+        };
+        s.listed.entry(self.token).or_default().push(range.clone());
+        s.held.entry(self.token).or_default().push(range);
         Ok(Some(offset))
+    }
+
+    /// Takes back the `len` bytes written at each of `replicas` for a placement that failed
+    /// before anything referring to them was proposed, except those this lease took from the
+    /// catalog's free list.
+    pub fn recycle(&self, replicas: &[ReplicaRef], len: u64) {
+        // Best effort: ranges not taken back are only unused.
+        let Ok(mut s) = self.engine.inflight.state.lock() else {
+            return;
+        };
+        let s = &mut *s;
+        let listed = s.listed.get(&self.token);
+        for r in replicas {
+            let from_list = listed.into_iter().flatten().any(|f| {
+                f.node_id == r.node_id && f.device_index == r.device_index && f.offset == r.offset
+            });
+            if !from_list {
+                // Refused only for a range already held here.
+                let _ = s
+                    .recycled
+                    .release(&r.node_id, r.device_index, r.offset, len);
+            }
+        }
     }
 
     /// Keeps this lease's ranges out of the view after `e`, if `e` leaves it unknown whether
@@ -193,9 +249,68 @@ impl Drop for Lease<'_> {
     fn drop(&mut self) {
         if let Ok(mut s) = self.engine.inflight.state.lock() {
             s.held.remove(&self.token);
+            s.listed.remove(&self.token);
             if s.held.is_empty() && s.quarantine.is_empty() {
                 s.view = None;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{engine::NativeEngine, metadata::ReplicaRef, EngineConfig, FailureDomain, Node};
+
+    #[test]
+    fn only_appended_ranges_are_taken_back() {
+        let td = tempfile::tempdir().unwrap();
+        let mut cfg = EngineConfig::new(td.path());
+        cfg.extent_bytes = 16;
+        let nodes = (1..=3)
+            .map(|i| Node {
+                id: format!("n{i}"),
+                failure_domain: FailureDomain {
+                    zone: "z".into(),
+                    rack: format!("r{i}"),
+                    host: format!("h{i}"),
+                },
+                free_bytes: 1 << 30,
+                healthy: true,
+            })
+            .collect();
+        let e = NativeEngine::open(cfg, nodes).unwrap();
+        // An overwritten extent, reclaimed, puts a range per replica on the free list.
+        let v = e.create_volume("v", 16).unwrap();
+        e.write(&v, 0, &[1; 16]).unwrap();
+        e.write(&v, 0, &[2; 16]).unwrap();
+        e.gc_once().unwrap();
+        let free = e.with_catalog(|c| c.free.ranges().to_vec()).unwrap();
+        let listed = free.first().expect("a free range").clone();
+
+        let lease = e.lease(1).unwrap();
+        let offset = lease
+            .take(&listed.node_id, listed.device_index, 16)
+            .unwrap()
+            .expect("space from the free list");
+        let from_list = ReplicaRef {
+            node_id: listed.node_id.clone(),
+            device_index: listed.device_index,
+            offset,
+        };
+        let appended = ReplicaRef {
+            offset: 1 << 20,
+            ..from_list.clone()
+        };
+        lease.recycle(&[from_list, appended], 16);
+        drop(lease);
+        let taken_back: Vec<u64> = e.recycled().iter().map(|r| r.offset).collect();
+        assert_eq!(taken_back, [1 << 20]);
+
+        // It is used before the free list, by one placement at a time.
+        let (a, b) = (e.lease(1).unwrap(), e.lease(1).unwrap());
+        let node = (listed.node_id.as_str(), listed.device_index);
+        assert_eq!(a.take(node.0, node.1, 16).unwrap(), Some(1 << 20));
+        assert_eq!(b.take(node.0, node.1, 16).unwrap(), Some(offset));
+        assert!(e.recycled().is_empty());
     }
 }

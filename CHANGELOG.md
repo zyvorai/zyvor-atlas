@@ -9,8 +9,13 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Changed (atlas-native full disks)
+
+- A write that fails because data nodes have no room now ends in `ENOSPC` ("no space left") instead of `EIO`, after the same retries. `statfs` (`df`) reports the room left on the data nodes instead of a fixed 1 TiB of free space, when every data node can tell (`docs/NATIVE_FS.md`, "Capacity and full disks"). Data nodes log and count writes they refuse for lack of space.
+
 ### Fixed (atlas-native full disks)
 
+- With some data nodes full or failing, each retry of a write appended new copies to the others that were never reused, which could fill them. The leader now writes later extents over the copies of writes that failed. Copies from before a restart stay unused.
 - A data node whose disk was full refused every write after a restart or a leader change, because it could not record the new term, so deleting files did not make the cluster writable. It now keeps an 8 KiB reserve beside each fence file for this. Before downgrading a data node whose disk was full, see `docs/NATIVE_NODE.md`, "Full data disks".
 - `atlas-native-mount` could hang in `fsync` and `close` for ever when its log could not be written (stderr redirected to a file on a full disk): the logger panicked in the thread reporting a failed write-back. The native binaries now drop log lines they cannot write, a write-back run that panics is reported as lost, and the data node no longer panics while recording a failed sync that it cannot log.
 

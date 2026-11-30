@@ -68,11 +68,16 @@ fn a_new_term_overwrites_freed_space_on_a_full_disk_even_after_restarts() {
     // A new leader writes into a range that was freed.
     device.write_at(2, 0, &[2u8; 4096]).unwrap();
     assert_eq!(node.fence(), 2);
-    // Appending still needs space, and says so without blaming the term.
+    // Appending still needs space, and says that is why.
     assert!(matches!(
         device.append(2, &[9u8; 1 << 20]),
-        Err(NativeError::Remote(_))
+        Err(NativeError::Full(_))
     ));
+    assert!(device.space().unwrap().unwrap().free < 1 << 20);
+    assert!(node
+        .render_metrics()
+        .unwrap()
+        .contains("atlas_native_data_no_space_total{node=\"n1\"} 1"));
 
     // Restarts with the disk still full, at the same term and at later ones.
     for (term, next) in [(2u64, 3u64), (3, 4), (4, 4), (4, 5)] {
@@ -98,6 +103,7 @@ fn a_new_term_overwrites_freed_space_on_a_full_disk_even_after_restarts() {
     node.shutdown();
     drop(node);
     let (mut node, device) = start(&root);
+    assert!(device.space().unwrap().unwrap().free > 1 << 20);
     device.write_at(6, 0, &[6u8; 4096]).unwrap();
     node.shutdown();
     drop(node);

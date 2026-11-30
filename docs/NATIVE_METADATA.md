@@ -469,7 +469,9 @@ excludes it permanently.
   off and the replica goes to the next node, so with a spare node a write survives a data node
   dying mid-write. With fewer eligible nodes than replicas the write fails with
   `InsufficientReplicas` before any I/O. Data already written to other replicas of a failed attempt
-  is not referenced (the same leak as a crash between data write and commit).
+  is not referenced. The leader remembers the ranges that attempt appended and writes later
+  extents over them, so retrying a write that cannot succeed does not fill the other nodes; after
+  a restart they stay unused (the same leak as a crash between data write and commit).
 - **Reads** try replicas on eligible nodes first and backed-off nodes last (they may hold the only
   good copy).
 - **`repair_once`** scrubs every extent: it reads each replica and verifies its checksum. A replica

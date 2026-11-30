@@ -274,6 +274,12 @@ space (`ENOSPC` or `EDQUOT`; any other error is reported as before), the term is
 reserve in place. So after a restart or a leader change on a full cluster, deleting files makes the
 freed ranges writable again. Appending new data still needs space.
 
+A data node that refuses a write for lack of space says so to the leader, counts it in
+`atlas_native_data_no_space_total` and logs it, at most once a minute. The leader reports a write
+that fails for that reason with code `no_space` (HTTP 503), which clients see as `ENOSPC`
+([`NATIVE_FS.md`](NATIVE_FS.md), "Capacity and full disks"). Upgrade data and metadata nodes
+for both.
+
 Limits:
 
 - A copy-on-write filesystem (btrfs, ZFS) can need free space to overwrite a file, and a node

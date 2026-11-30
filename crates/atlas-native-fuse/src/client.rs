@@ -74,6 +74,7 @@ impl Error {
                 "unsupported" => libc::EOPNOTSUPP,
                 "locked" => libc::EAGAIN,
                 "quota" => libc::EDQUOT,
+                "no_space" => libc::ENOSPC,
                 // The token's roles or scope do not cover the request.
                 "forbidden" => libc::EACCES,
                 "no_session" => libc::ENOLCK,
@@ -216,6 +217,9 @@ impl Client {
         let n = self.cfg.endpoints.len();
         let start = self.preferred.load(Ordering::Relaxed) % n;
         let mut last = Error::Transport("no endpoint answered".into());
+        // What a node that took the request said: worth more than another node's "not the
+        // leader" when the caller gives up.
+        let mut unavailable = None;
         for k in 0..n {
             let i = (start + k) % n;
             match self.attempt(i, method, path, body) {
@@ -233,7 +237,7 @@ impl Client {
                     StatusCode::SERVICE_UNAVAILABLE => {
                         // A proposal that timed out may still commit.
                         *ambiguous = true;
-                        last = error;
+                        unavailable = Some(error);
                     }
                     StatusCode::NOT_FOUND if retry == Retry::Remove && *ambiguous => {
                         self.prefer(i);
@@ -246,7 +250,7 @@ impl Client {
                 },
             }
         }
-        Round::Again(last)
+        Round::Again(unavailable.unwrap_or(last))
     }
 
     /// How many endpoints are configured.
@@ -346,7 +350,51 @@ mod tests {
         assert_eq!(e("read_only", 409).errno(), libc::EROFS);
         assert_eq!(e("", 413).errno(), libc::EFBIG);
         assert_eq!(e("internal", 500).errno(), libc::EIO);
+        assert_eq!(e("no_space", 503).errno(), libc::ENOSPC);
         assert_eq!(Error::Transport("x".into()).errno(), libc::EIO);
+    }
+
+    /// A node that answers every request with `status` and `body`.
+    fn node(status: &'static str, body: &'static str) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                // A GET without a body ends with the blank line.
+                let mut request = Vec::new();
+                let mut chunk = [0u8; 1024];
+                while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match stream.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => request.extend_from_slice(&chunk[..n]),
+                    }
+                }
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        url
+    }
+
+    #[test]
+    fn giving_up_reports_what_the_leader_said_not_a_followers_redirect() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let leader = node("503 Service Unavailable", r#"{"code":"no_space"}"#);
+        let follower = node("421 Misdirected Request", r#"{"code":"not_leader"}"#);
+        let client = Client::new(ClientConfig {
+            retry_for: Duration::from_millis(300),
+            ..ClientConfig::new(vec![leader, follower])
+        })
+        .unwrap();
+        let e = client
+            .request(Method::GET, "/x", Body::Empty, Retry::Idempotent)
+            .unwrap_err();
+        assert_eq!(e.errno(), libc::ENOSPC, "{e}");
     }
 
     #[test]

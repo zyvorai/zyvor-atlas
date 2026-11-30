@@ -44,7 +44,8 @@ use rustls::{pki_types::ServerName, ClientConfig, ServerConfig};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    device::{BlockStore, FileDevice},
+    device::{BlockStore, FileDevice, Space},
+    durable,
     engine::NativeError,
     fence_file::FenceFile,
     grant::{Grant, GrantKey},
@@ -57,6 +58,8 @@ use crate::{
 };
 
 const MAX_HEADER: usize = 64 << 10;
+/// How often at most a data node logs that it has no room for writes.
+const FULL_LOG_EVERY: Duration = Duration::from_secs(60);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Payloads up to this size are sent in the same write as their header.
 const SMALL_PAYLOAD: usize = 16 << 10;
@@ -151,6 +154,9 @@ enum Response {
         /// don't send it and older clients ignore it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         failed: Option<String>,
+        /// The room left for appends. Older nodes don't send it and older clients ignore it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space: Option<Space>,
     },
     Devices {
         count: usize,
@@ -169,7 +175,20 @@ enum Response {
     Authed,
     Error {
         message: String,
+        /// The request failed for lack of space. Older nodes don't send it and older clients
+        /// ignore it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        full: bool,
     },
+}
+
+impl Response {
+    fn error(message: impl Into<String>) -> Self {
+        Self::Error {
+            message: message.into(),
+            full: false,
+        }
+    }
 }
 
 /// When `required`, a data-node connection must present a verified client certificate or an
@@ -206,6 +225,8 @@ struct Stats {
     reads: AtomicU64,
     fenced: AtomicU64,
     errors: AtomicU64,
+    /// The errors that were for lack of space.
+    no_space: AtomicU64,
     bytes_written: AtomicU64,
     bytes_read: AtomicU64,
     tls_handshake_failures: AtomicU64,
@@ -252,6 +273,8 @@ struct Shared {
     rdma: RwLock<Option<Arc<dyn RdmaTransport>>>,
     stop: AtomicBool,
     stats: Stats,
+    /// When a write refused for lack of space was last logged.
+    full_logged: Mutex<Option<Instant>>,
     conns: Mutex<BTreeMap<u64, TcpStream>>,
     next_conn: AtomicU64,
     handlers: Mutex<Vec<JoinHandle<()>>>,
@@ -312,16 +335,12 @@ impl Shared {
         fence: u64,
         write: impl FnOnce() -> Result<Response, NativeError>,
     ) -> Response {
-        let poisoned = || Response::Error {
-            message: "fence lock poisoned".into(),
-        };
+        let poisoned = || Response::error("fence lock poisoned");
         let f = match self.fence(group) {
             Ok(f) => f,
             Err(e) => {
                 self.stats.errors.fetch_add(1, Ordering::Relaxed);
-                return Response::Error {
-                    message: e.to_string(),
-                };
+                return Response::error(e.to_string());
             }
         };
         loop {
@@ -336,8 +355,10 @@ impl Shared {
                 if fence == *current && f.persisted.load(Ordering::Acquire) {
                     return write().unwrap_or_else(|e| {
                         self.stats.errors.fetch_add(1, Ordering::Relaxed);
-                        Response::Error {
-                            message: e.to_string(),
+                        if e.is_out_of_space() {
+                            self.refused_full(e.to_string())
+                        } else {
+                            Response::error(e.to_string())
                         }
                     });
                 }
@@ -349,13 +370,35 @@ impl Shared {
             if fence > *current || unpersisted {
                 if let Err(e) = f.file.store(fence) {
                     self.stats.errors.fetch_add(1, Ordering::Relaxed);
-                    return Response::Error {
-                        message: format!("persist fence: {e}"),
+                    let message = format!("persist fence: {e}");
+                    return if durable::out_of_space(&e) {
+                        self.refused_full(message)
+                    } else {
+                        Response::error(message)
                     };
                 }
                 *current = fence;
                 f.persisted.store(true, Ordering::Release);
             }
+        }
+    }
+
+    /// The answer to a write refused for lack of space, which is also counted and, at most
+    /// once every [`FULL_LOG_EVERY`], logged.
+    fn refused_full(&self, message: String) -> Response {
+        self.stats.no_space.fetch_add(1, Ordering::Relaxed);
+        if let Ok(mut logged) = self.full_logged.lock() {
+            if logged.is_none_or(|at| at.elapsed() >= FULL_LOG_EVERY) {
+                *logged = Some(Instant::now());
+                crate::log_line!(
+                    "atlas-native: data node {} refused a write for lack of space: {message}",
+                    self.id
+                );
+            }
+        }
+        Response::Error {
+            message,
+            full: true,
         }
     }
 
@@ -375,7 +418,7 @@ impl Shared {
         };
         let refused = |message: String| {
             self.stats.errors.fetch_add(1, Ordering::Relaxed);
-            Response::Error { message }
+            Response::error(message)
         };
         let grant = grant.ok_or_else(|| refused("write grant required".into()))?;
         key.authorize(grant, &self.id, fence, group, device, offset, len)
@@ -506,6 +549,7 @@ impl DataNodeServer {
             rdma: RwLock::new(None),
             stop: AtomicBool::new(false),
             stats: Stats::default(),
+            full_logged: Mutex::new(None),
             conns: Mutex::new(BTreeMap::new()),
             next_conn: AtomicU64::new(0),
             handlers: Mutex::new(Vec::new()),
@@ -605,6 +649,11 @@ impl DataNodeServer {
                 "atlas_native_data_errors_total",
                 "Requests that failed on the local device.",
                 &s.errors,
+            ),
+            (
+                "atlas_native_data_no_space_total",
+                "Writes refused for lack of space (also counted as errors).",
+                &s.no_space,
             ),
             (
                 "atlas_native_data_written_bytes_total",
@@ -930,13 +979,7 @@ fn serve_requests<S: Read + Write>(
                 true
             };
             if !ok {
-                let _ = write_message(
-                    &mut stream,
-                    &Response::Error {
-                        message: "unauthenticated".into(),
-                    },
-                    &[],
-                );
+                let _ = write_message(&mut stream, &Response::error("unauthenticated"), &[]);
                 return (None, authed);
             }
             authed = true;
@@ -946,13 +989,7 @@ fn serve_requests<S: Read + Write>(
             continue;
         }
         if sh.auth.required && !authed {
-            let _ = write_message(
-                &mut stream,
-                &Response::Error {
-                    message: "unauthenticated".into(),
-                },
-                &[],
-            );
+            let _ = write_message(&mut stream, &Response::error("unauthenticated"), &[]);
             return (None, authed);
         }
         let result = match req {
@@ -1021,28 +1058,30 @@ fn serve_requests<S: Read + Write>(
                     }
                     Err(e) => {
                         sh.stats.errors.fetch_add(1, Ordering::Relaxed);
-                        let resp = Response::Error {
-                            message: e.to_string(),
-                        };
+                        let resp = Response::error(e.to_string());
                         write_message(&mut stream, &resp, &[])
                     }
                 }
             }
             Request::Len { device } => {
-                let resp = match sh.device(device).and_then(|d| Ok((d.len()?, d.failure()))) {
-                    Ok((len, failed)) => Response::Len { len, failed },
-                    Err(e) => Response::Error {
-                        message: e.to_string(),
-                    },
+                let resp = match sh.device(device).and_then(|d| {
+                    let (len, failed) = (d.len()?, d.failure());
+                    // A failed device takes no writes, whatever room its filesystem has.
+                    let space = match failed {
+                        None => d.space().unwrap_or(None),
+                        Some(_) => None,
+                    };
+                    Ok((len, failed, space))
+                }) {
+                    Ok((len, failed, space)) => Response::Len { len, failed, space },
+                    Err(e) => Response::error(e.to_string()),
                 };
                 write_message(&mut stream, &resp, &[])
             }
             Request::Granularity { device } => {
                 let resp = match sh.device(device).and_then(|d| d.byte_granular()) {
                     Ok(byte_granular) => Response::Granularity { byte_granular },
-                    Err(e) => Response::Error {
-                        message: e.to_string(),
-                    },
+                    Err(e) => Response::error(e.to_string()),
                 };
                 write_message(&mut stream, &resp, &[])
             }
@@ -1073,13 +1112,7 @@ fn serve_requests<S: Read + Write>(
                 } else {
                     "RDMA is not available on this connection (already upgraded, or TLS)"
                 };
-                write_message(
-                    &mut stream,
-                    &Response::Error {
-                        message: message.into(),
-                    },
-                    &[],
-                )
+                write_message(&mut stream, &Response::error(message), &[])
             }
         };
         if result.is_err() {
@@ -1457,7 +1490,7 @@ impl RemoteDevice {
         write_message(&mut tcp, &Request::RdmaUpgrade { gid_index }, &[])?;
         match read_header::<Response>(&mut tcp)? {
             Response::RdmaReady => {}
-            Response::Error { message } => {
+            Response::Error { message, .. } => {
                 return Err(io::Error::new(io::ErrorKind::Unsupported, message))
             }
             other => {
@@ -1489,7 +1522,11 @@ impl RemoteDevice {
         let out = self.exchange_pooled(req, payload)?;
         match out.0 {
             Response::Fenced { current } => Err(NativeError::Fenced { current }),
-            Response::Error { message } => Err(NativeError::Remote(message)),
+            Response::Error {
+                message,
+                full: true,
+            } => Err(NativeError::Full(message)),
+            Response::Error { message, .. } => Err(NativeError::Remote(message)),
             _ => Ok(out),
         }
     }
@@ -1546,7 +1583,7 @@ fn authenticate(stream: &mut (impl Read + Write), token: &str) -> io::Result<()>
     )?;
     match read_header::<Response>(stream)? {
         Response::Authed => Ok(()),
-        Response::Error { message } => {
+        Response::Error { message, .. } => {
             Err(io::Error::new(io::ErrorKind::PermissionDenied, message))
         }
         other => Err(io::Error::other(format!(
@@ -1624,6 +1661,16 @@ impl BlockStore for RemoteDevice {
         };
         match self.call(&req, &[])?.0 {
             Response::Len { failed, .. } => Ok(failed),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    fn space(&self) -> Result<Option<Space>, NativeError> {
+        let req = Request::Len {
+            device: self.device,
+        };
+        match self.call(&req, &[])?.0 {
+            Response::Len { space, .. } => Ok(space),
             other => Err(unexpected(other)),
         }
     }
@@ -1782,7 +1829,9 @@ mod tests {
         let mut tcp = TcpStream::connect(node.local_addr()).unwrap();
         write_message(&mut tcp, &Request::RdmaUpgrade { gid_index: 1 }, &[]).unwrap();
         match read_header::<Response>(&mut tcp).unwrap() {
-            Response::Error { message } => assert!(message.contains("not enabled"), "{message}"),
+            Response::Error { message, .. } => {
+                assert!(message.contains("not enabled"), "{message}")
+            }
             other => panic!("expected an error, got {other:?}"),
         }
         write_message(&mut tcp, &Request::Devices, &[]).unwrap();
@@ -2036,6 +2085,7 @@ mod tests {
             rdma: RwLock::new(None),
             stop: AtomicBool::new(false),
             stats: Stats::default(),
+            full_logged: Mutex::new(None),
             conns: Mutex::new(BTreeMap::new()),
             next_conn: AtomicU64::new(0),
             handlers: Mutex::new(Vec::new()),
@@ -2065,7 +2115,7 @@ mod tests {
         let (resp, outcome) = ask_for_upgrade(false);
         assert_eq!(outcome, None, "the connection must not switch transports");
         match resp {
-            Response::Error { message } => assert!(
+            Response::Error { message, .. } => assert!(
                 message.contains("not available on this connection"),
                 "{message}"
             ),
@@ -2082,7 +2132,9 @@ mod tests {
         let (resp, outcome) = ask_for_upgrade(true);
         assert_eq!(outcome, None);
         match resp {
-            Response::Error { message } => assert!(message.contains("not enabled"), "{message}"),
+            Response::Error { message, .. } => {
+                assert!(message.contains("not enabled"), "{message}")
+            }
             other => panic!("expected an error, got {other:?}"),
         }
     }
