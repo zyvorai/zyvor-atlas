@@ -1276,6 +1276,9 @@ fn error_response(e: NativeError) -> Response {
             (400, "invalid", None)
         }
         (NativeError::ReadOnly(_), _) => (409, "read_only", None),
+        // Retried like `unavailable`, since space may be freed; a client that gives up
+        // reports it as no space.
+        (NativeError::NoSpace { .. } | NativeError::Full(_), _) => (503, "no_space", None),
         (NativeError::Raft(RaftError::NotLeader { leader }), _) => {
             (421, "not_leader", leader.clone())
         }

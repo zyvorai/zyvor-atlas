@@ -74,7 +74,7 @@ macro_rules! log_line {
 
 pub use alloc::{FreeList, FreeRange};
 pub use data_node::{DataNodeServer, RemoteDevice};
-pub use device::{BlockStore, DeviceId, FileDevice};
+pub use device::{BlockStore, DeviceId, FileDevice, Space};
 pub use engine::{
     run_folders, CommitPoint, DeltaConfig, DeltaPoint, EngineConfig, ExportInfo, ExportManifest,
     ExportStats, FileLayout, HostLocality, LayoutExtent, LayoutReplica, Locality, MetaBackend,

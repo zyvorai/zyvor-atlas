@@ -75,7 +75,7 @@ impl FenceFile {
                 Ok(())
             }
             // Only a full filesystem: any other error is a disk that cannot be trusted.
-            Err(e) if out_of_space(&e) => self.store_reserved(term).map_err(|_| e),
+            Err(e) if durable::out_of_space(&e) => self.store_reserved(term).map_err(|_| e),
             Err(e) => Err(e),
         }
     }
@@ -97,10 +97,6 @@ impl FenceFile {
             let _ = durable::write_atomic(&self.reserve, &[0u8; SLOT * SLOTS]);
         }
     }
-}
-
-fn out_of_space(e: &io::Error) -> bool {
-    matches!(e.raw_os_error(), Some(libc::ENOSPC | libc::EDQUOT))
 }
 
 fn read_main(path: &Path) -> Result<u64, NativeError> {

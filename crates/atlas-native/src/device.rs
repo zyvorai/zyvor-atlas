@@ -68,9 +68,39 @@ pub trait BlockStore: std::fmt::Debug + Send + Sync {
     fn prealloc_stats(&self) -> Option<PreallocStats> {
         None
     }
+    /// The room left for new data under this device; `None` if it cannot tell. For a remote
+    /// device a request to its node.
+    fn space(&self) -> Result<Option<Space>, NativeError> {
+        Ok(None)
+    }
     /// Called before the process exits: a device that prepares ahead stops taking appends and
     /// gives the unused space back. Nothing for any other.
     fn seal(&self) {}
+}
+
+/// Room left for appends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Space {
+    pub free: u64,
+    /// Devices of one node with the same value draw on the same room.
+    pub pool: u64,
+}
+
+/// The room left on the filesystem holding `file`, for an unprivileged writer.
+fn filesystem_space(file: &File) -> io::Result<Space> {
+    use std::os::{fd::AsRawFd, unix::fs::MetadataExt};
+    // SAFETY: `statvfs` is plain data, so all zeros is a value of it.
+    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: the descriptor is open and `stat` is writable for the duration of the call.
+    if unsafe { libc::fstatvfs(file.as_raw_fd(), &mut stat) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    #[allow(clippy::unnecessary_cast)] // the field types differ between systems
+    let free = (stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64);
+    Ok(Space {
+        free,
+        pool: file.metadata()?.dev(),
+    })
 }
 
 /// Stands in for a device that could not be opened, so that its node still starts and serves its
@@ -129,6 +159,10 @@ impl DeviceSync for DataSync {
 }
 
 impl BlockStore for FileDevice {
+    fn space(&self) -> Result<Option<Space>, NativeError> {
+        Ok(Some(filesystem_space(&self.positional)?))
+    }
+
     fn byte_granular(&self) -> Result<bool, NativeError> {
         Ok(true)
     }

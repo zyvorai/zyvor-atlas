@@ -172,6 +172,10 @@ pub struct FsStat {
     pub used_bytes: u64,
     /// Device bytes (summed over replicas) on the free lists.
     pub free_list_bytes: u64,
+    /// Bytes of new data the data nodes have room for, copies counted; absent if one of them
+    /// cannot tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub available_bytes: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota: Option<FsQuota>,
 }
@@ -315,13 +319,19 @@ impl NativeEngine {
     }
 
     pub fn fs_statfs(&self, fs: &str) -> Result<FsStat, NativeError> {
-        self.with_fs(fs, |c, f| {
+        let stat = self.with_fs(fs, |c, f| {
             Ok(FsStat {
                 inodes: f.inodes.len(),
                 used_bytes: f.usage.unwrap_or_default().used_bytes,
                 free_list_bytes: c.free.total_bytes(),
+                available_bytes: None,
                 quota: f.quota,
             })
+        })?;
+        // Asked outside the catalog: it takes requests to the data nodes.
+        Ok(FsStat {
+            available_bytes: self.available_bytes(),
+            ..stat
         })
     }
 

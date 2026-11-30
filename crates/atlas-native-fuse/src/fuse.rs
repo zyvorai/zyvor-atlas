@@ -38,18 +38,24 @@ struct StatfsCounts {
 }
 
 /// `statfs` totals: a quota's limits when one is set (so `df` shows the quota as the size),
-/// otherwise what is used plus headroom, since capacity is the cluster's, not this filesystem's.
+/// otherwise what is used plus what the cluster has room for. A cluster that cannot say how
+/// much that is shows headroom. Free space never exceeds the room there is.
 fn statfs_counts(s: &FsStat) -> StatfsCounts {
     const HEADROOM_BLOCKS: u64 = 1 << 28;
     const HEADROOM_INODES: u64 = 1 << 24;
     let used_blocks = s.used_bytes.div_ceil(STATFS_BLOCK);
     let quota = s.quota.unwrap_or_default();
+    let room = s.available_bytes.map(|b| b / STATFS_BLOCK);
     let (blocks, bfree) = match quota.max_bytes {
         Some(max) => {
             let total = max / STATFS_BLOCK;
-            (total, total.saturating_sub(used_blocks))
+            let left = total.saturating_sub(used_blocks);
+            (total, room.map_or(left, |r| left.min(r)))
         }
-        None => (used_blocks + HEADROOM_BLOCKS, HEADROOM_BLOCKS),
+        None => {
+            let free = room.unwrap_or(HEADROOM_BLOCKS);
+            (used_blocks.saturating_add(free), free)
+        }
     };
     let (files, ffree) = match quota.max_inodes {
         Some(max) => (max, max.saturating_sub(s.inodes)),
@@ -793,6 +799,7 @@ mod statfs_tests {
             inodes,
             used_bytes,
             free_list_bytes: 0,
+            available_bytes: None,
             quota,
         }
     }
@@ -817,6 +824,13 @@ mod statfs_tests {
                 ffree: 3
             }
         );
+        // Room in the cluster bounds what a quota still allows, and is the size without one.
+        let mut s = stat(10 * 4096, 5, q);
+        s.available_bytes = Some(7 * 4096 + 1);
+        assert_eq!(statfs_counts(&s).bfree, 7);
+        s.quota = None;
+        let c = statfs_counts(&s);
+        assert_eq!((c.blocks, c.bfree), (17, 7));
         // Over a lowered quota: nothing free, never an underflow.
         let c = statfs_counts(&stat(200 * 4096, 9, q));
         assert_eq!((c.bfree, c.ffree), (0, 0));

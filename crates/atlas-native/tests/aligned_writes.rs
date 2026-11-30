@@ -149,6 +149,12 @@ fn partial_writes_stay_serialized() {
     let vols: Vec<String> = (0..4)
         .map(|i| e.create_volume(format!("v{i}"), EXTENT as u64).unwrap())
         .collect();
+    // The cells exist, so each write below reads what it overwrites. (A new cell has nothing
+    // to merge, and with concurrent commits its first write does not wait for the others.)
+    for v in &vols {
+        e.write(v, 0, &[1u8; EXTENT]).unwrap();
+    }
+    max.store(0, Ordering::SeqCst);
     thread::scope(|s| {
         for (w, v) in vols.iter().enumerate() {
             let e = &e;

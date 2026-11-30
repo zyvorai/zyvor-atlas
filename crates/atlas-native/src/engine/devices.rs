@@ -123,7 +123,10 @@ impl NativeEngine {
         for (i, device) in node.devices.iter().enumerate() {
             match self.probe_device(node, i) {
                 Ok(_) => answered = true,
-                Err(e) if i == 0 && node_unreachable(device.as_ref(), &e) => return false,
+                Err(e) if i == 0 && node_unreachable(device.as_ref(), &e) => {
+                    node.health.set_full(false);
+                    return false;
+                }
                 Err(_) => {}
             }
         }

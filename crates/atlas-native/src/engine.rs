@@ -16,6 +16,7 @@ use uuid::Uuid;
 use crate::{
     checksum,
     device::{BlockStore, FileDevice},
+    durable,
     ec::{EcLayout, EcScheme},
     gc,
     grant::GrantKey,
@@ -37,6 +38,7 @@ use crate::{
     wal::{Wal, WalError, WalRecord},
 };
 
+mod capacity;
 mod changes;
 mod combiner;
 mod concurrent;
@@ -225,11 +227,28 @@ pub enum NativeError {
     Fenced { current: u64 },
     #[error("data node error: {0}")]
     Remote(String),
+    /// A data node had no room for a write.
+    #[error("data node out of space: {0}")]
+    Full(String),
+    /// Too few replicas, and there would have been enough but for nodes with no room.
+    #[error("no space left: need {needed} replicas, found room for {found}")]
+    NoSpace { needed: usize, found: usize },
     #[error("read-only: {0}")]
     ReadOnly(String),
     /// The write may or may not have happened; it was not retried.
     #[error("outcome unknown: {0}")]
     Unknown(String),
+}
+
+impl NativeError {
+    /// Whether this says that there is no room left.
+    pub(crate) fn is_out_of_space(&self) -> bool {
+        match self {
+            Self::Full(_) | Self::NoSpace { .. } => true,
+            Self::Io(e) => durable::out_of_space(e),
+            _ => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -398,6 +417,18 @@ struct NodeHealth {
     down_until: Mutex<Option<Instant>>,
     /// First failure since the node last answered; what the rebuild controller ages.
     down_since: Mutex<Option<Instant>>,
+    /// The last write it failed was for lack of space.
+    full: AtomicBool,
+}
+
+impl NodeHealth {
+    fn is_full(&self) -> bool {
+        self.full.load(Ordering::Relaxed)
+    }
+
+    fn set_full(&self, full: bool) {
+        self.full.store(full, Ordering::Relaxed);
+    }
 }
 
 #[derive(Debug)]
@@ -483,6 +514,7 @@ pub struct NativeEngine {
     delta: delta::DeltaState,
     /// Leases clients hold to write data nodes directly, until they commit or expire.
     direct: direct::DirectWrites,
+    capacity: capacity::Capacity,
     /// One repair at a time, so two never write replacements for the same part.
     repair_lock: Mutex<()>,
     /// When each extent was last read (ms since the epoch), tracked only with an object store,
@@ -590,6 +622,7 @@ impl NativeEngine {
             inflight: Default::default(),
             delta: Default::default(),
             direct: Default::default(),
+            capacity: Default::default(),
             repair_lock: Mutex::new(()),
             reads: Mutex::new(Default::default()),
             opened_ms: now_ms(),
@@ -1005,10 +1038,24 @@ impl NativeEngine {
                         .collect()
                 })
             };
+            let mut failed = None;
             for ((cell, _), extent) in window.iter().zip(placed) {
-                let mut extent = extent?;
-                extent.logical_offset = *cell;
-                placed_all.push(extent);
+                match extent {
+                    Ok(mut extent) => {
+                        extent.logical_offset = *cell;
+                        placed_all.push(extent);
+                    }
+                    Err(e) => {
+                        failed.get_or_insert(e);
+                    }
+                }
+            }
+            if let Some(e) = failed {
+                // The write fails as a whole: the cells that were placed are not used.
+                for extent in &placed_all {
+                    alloc.recycle(&extent.replicas, extent.stored_len());
+                }
+                return Err(e);
             }
         }
         Ok(placed_all)
@@ -1129,10 +1176,7 @@ impl NativeEngine {
         let needed = self.cfg.placement.replicas;
         let floor = self.write_floor(fence)?;
         if order.len() < floor {
-            return Err(NativeError::InsufficientReplicas {
-                needed: floor,
-                found: order.len(),
-            });
+            return Err(self.short_of_replicas(floor, order.len(), &order));
         }
         // Write to the first `needed` nodes in parallel (each replica write is fsynced on its
         // node); a node that fails is replaced by the next eligible one in preference order.
@@ -1163,12 +1207,26 @@ impl NativeEngine {
             }
         }
         if replicas.len() < floor {
-            return Err(NativeError::InsufficientReplicas {
-                needed: floor,
-                found: replicas.len(),
-            });
+            alloc.recycle(&replicas, chunk.len() as u64);
+            let placed: Vec<String> = replicas.iter().map(|r| r.node_id.clone()).collect();
+            return Err(self.short_of_replicas(floor, replicas.len(), &placed));
         }
         Ok(replicas)
+    }
+
+    /// The error for a write that found `found` of the `needed` nodes, `counted` being those:
+    /// [`NativeError::NoSpace`] if nodes out of room are all that is missing.
+    fn short_of_replicas(&self, needed: usize, found: usize, counted: &[String]) -> NativeError {
+        let full = self
+            .nodes
+            .iter()
+            .filter(|n| n.health.is_full() && !counted.contains(&n.spec.id))
+            .count();
+        if full > 0 && found + full >= needed {
+            NativeError::NoSpace { needed, found }
+        } else {
+            NativeError::InsufficientReplicas { needed, found }
+        }
     }
 
     /// Whether every device of a node takes writes of any length without padding them: only
@@ -1235,7 +1293,10 @@ impl NativeEngine {
         for i in 0..needed {
             match spare.next() {
                 Some(node) => pending.push((i, node)),
-                None => return Err(NativeError::InsufficientReplicas { needed, found: i }),
+                None => {
+                    let chosen: Vec<String> = pending.iter().map(|(_, n)| n.clone()).collect();
+                    return Err(self.short_of_replicas(needed, i, &chosen));
+                }
             }
         }
         while !pending.is_empty() {
@@ -1255,19 +1316,25 @@ impl NativeEngine {
                     })
                     .collect()
             });
-            let mut retry = Vec::new();
+            // Every shard written is noted before giving up, so that all of them are taken back.
+            let mut missing = Vec::new();
             for ((i, _), r) in pending.iter().zip(placed) {
                 match r? {
                     Some(rep) => slots[*i] = Some(rep),
-                    None => match spare.next() {
-                        Some(node) => retry.push((*i, node)),
-                        None => {
-                            return Err(NativeError::InsufficientReplicas {
-                                needed,
-                                found: slots.iter().flatten().count(),
-                            })
-                        }
-                    },
+                    None => missing.push(*i),
+                }
+            }
+            let mut retry = Vec::new();
+            for i in missing {
+                match spare.next() {
+                    Some(node) => retry.push((i, node)),
+                    None => {
+                        let written: Vec<ReplicaRef> = slots.iter().flatten().cloned().collect();
+                        alloc.recycle(&written, enc.layout.shard_len as u64);
+                        let placed: Vec<String> =
+                            written.iter().map(|r| r.node_id.clone()).collect();
+                        return Err(self.short_of_replicas(needed, placed.len(), &placed));
+                    }
                 }
             }
             pending = retry;
@@ -2192,6 +2259,7 @@ impl NativeEngine {
                 Ok(true) => {}
                 Ok(false) => continue,
                 Err(_) => {
+                    node.health.set_full(false);
                     self.mark_down(node);
                     return Ok(None);
                 }
@@ -2204,6 +2272,7 @@ impl NativeEngine {
             };
             match written {
                 Ok(offset) => {
+                    node.health.set_full(false);
                     self.mark_up(node);
                     return Ok(Some(ReplicaRef {
                         node_id: node_id.to_string(),
@@ -2214,6 +2283,7 @@ impl NativeEngine {
                 Err(e @ NativeError::Fenced { .. }) => return Err(e),
                 Err(e) => {
                     self.telemetry.replica_write_failure();
+                    node.health.set_full(e.is_out_of_space());
                     if devices::node_unreachable(device.as_ref(), &e) {
                         self.mark_down(node);
                         return Ok(None);
