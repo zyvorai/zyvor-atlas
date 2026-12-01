@@ -16,6 +16,10 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 - Protection Status names the backend that stores each volume; native, NFS and ZFS volumes were labelled "Ceph RBD" or "CephFS".
 - Activity and Audit show the error and a Retry button instead of loading for ever. A signed-in console polls jobs instead of opening a stream that always got 401, and the welcome message is shown once per browser session.
 
+### Changed (volume delete)
+
+- A volume that has snapshots is no longer deleted, over REST or gRPC, and neither is an agent workspace clone (discard, reset and expiry): the answer is 409 naming the snapshots. Deleting them used to remove their records from Atlas while the snapshots stayed on the backend, which Atlas could then neither show, restore nor delete. Delete the snapshots first. A workspace that has snapshots stays after it expires until they are deleted.
+
 ### Fixed (console and atlas-native volumes)
 
 - Deleting an atlas-native volume that had snapshots removed them from Atlas while the cluster kept them, so they used space that could no longer be seen or freed from Atlas. The delete is now refused (409) until the snapshots are deleted; a retention-locked snapshot therefore keeps its volume until the lock expires. Snapshots already orphaned this way are not recovered.

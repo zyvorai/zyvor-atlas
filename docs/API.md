@@ -306,8 +306,10 @@ CephFS shared/RWX volume (see also "CephFS shared volumes (RWX)" in ROADMAP.md):
 
 ### `DELETE /api/atlas/v1/volumes/{id}`
 Delete the PVC + inventory row (async job). `404` if the volume is unknown. An atlas-native volume
-is deleted at once (`200`, no job), and **refused with `409 CONFLICT`** while it has snapshots:
-delete those first (`force`/`confirm` do not override this).
+is deleted at once (`200`, no job). Either is **refused with `409 CONFLICT`** while it has
+snapshots (gRPC: `FAILED_PRECONDITION`): delete those first (`force`/`confirm` do not override
+this). The snapshots would stay on the backend with no record left in Atlas. Discarding or
+resetting an agent workspace whose clone has snapshots is refused the same way.
 
 ### `POST /api/atlas/v1/volumes/{id}/expand`
 ```json

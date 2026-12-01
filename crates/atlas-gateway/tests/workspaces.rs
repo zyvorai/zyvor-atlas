@@ -1010,3 +1010,56 @@ async fn another_owners_reservation_does_not_count_and_a_refusal_leaves_no_row()
         before
     );
 }
+
+#[tokio::test]
+async fn a_snapshot_of_a_workspace_is_not_lost_with_it() {
+    let (addr, _) = spawn().await;
+    let api = Api::new(addr);
+    let admin = token("root", "admin", "global");
+    let op = token("agent-1", "operator", "acme");
+    let src = api.volume(&admin, "acme", "dataset-kept", 8 * MIB).await;
+    let (st, ws) = api
+        .post(
+            &op,
+            "/workspaces",
+            json!({ "source_volume_id": src, "name": "run-kept", "ttl_secs": 600 }),
+        )
+        .await;
+    assert_eq!(st, 201, "{ws}");
+    let wid = ws["id"].as_str().unwrap().to_string();
+    let wvol = ws["volume_id"].as_str().unwrap().to_string();
+    let (st, snap) = api
+        .post(
+            &op,
+            &format!("/volumes/{wvol}/snapshots"),
+            json!({ "name": "result" }),
+        )
+        .await;
+    assert_eq!(st, 201, "{snap}");
+    let sid = snap["snapshot_id"].as_str().unwrap().to_string();
+
+    for (what, outcome) in [
+        (
+            "reset",
+            api.post(&op, &format!("/workspaces/{wid}/reset"), json!({}))
+                .await,
+        ),
+        (
+            "discard",
+            api.delete(&op, &format!("/workspaces/{wid}")).await,
+        ),
+    ] {
+        assert_eq!(outcome.0, 409, "{what}: {}", outcome.1);
+        assert!(
+            outcome.1.to_string().contains("result"),
+            "{what}: {}",
+            outcome.1
+        );
+    }
+    assert_eq!(api.get(&admin, &format!("/volumes/{wvol}")).await.0, 200);
+
+    let (st, body) = api.delete(&admin, &format!("/snapshots/{sid}")).await;
+    assert_eq!(st, 200, "{body}");
+    let (st, out) = api.delete(&op, &format!("/workspaces/{wid}")).await;
+    assert_eq!(st, 200, "{out}");
+}
