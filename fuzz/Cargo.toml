@@ -1,0 +1,42 @@
+# Copyright (c) 2026 ZyvorAI Labs Private Limited.
+# SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
+
+# cargo-fuzz targets (docs/FUZZING.md). A workspace of its own, so the main build never sees the
+# nightly-only fuzzer runtime.
+[package]
+name = "atlas-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+license = "LicenseRef-Zyvor-Production-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+atlas-native = { path = "../crates/atlas-native" }
+atlas-driver-macos = { path = "../crates/atlas-driver-macos" }
+
+[workspace]
+
+[[bin]]
+name = "posix_acl"
+path = "fuzz_targets/posix_acl.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "extent_compression"
+path = "fuzz_targets/extent_compression.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "diskutil_plist"
+path = "fuzz_targets/diskutil_plist.rs"
+test = false
+doc = false
+bench = false
