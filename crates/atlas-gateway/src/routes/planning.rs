@@ -227,10 +227,11 @@ pub(crate) fn forecast_all(body: &ForecastBody) -> AppResult<Value> {
         return bad(format!("pools must hold 1..={MAX_POOLS} entries"));
     }
     let t = thresholds(body.warn_days, body.critical_days)?;
-    let mut out = Vec::with_capacity(body.pools.len());
-    for p in &body.pools {
-        out.push(forecast_pool(p, &t)?);
-    }
+    let mut out = body
+        .pools
+        .iter()
+        .map(|p| forecast_pool(p, &t))
+        .collect::<AppResult<Vec<_>>>()?;
     let rank = |v: &Value| match v["severity"].as_str() {
         Some("critical") => 0,
         Some("warning") => 1,
