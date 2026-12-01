@@ -141,6 +141,7 @@ async fn each_tool_has_its_own_budget_per_token() {
         .await
         .unwrap();
 
+    common::within_one_minute(std::time::Duration::from_secs(20)).await;
     let (mut ok, mut refused) = (0, 0);
     for _ in 0..5 {
         match call(&a, "list_clusters").await {

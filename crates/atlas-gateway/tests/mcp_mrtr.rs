@@ -996,6 +996,7 @@ async fn every_round_spends_the_call_budget() {
     )
     .await;
     // The budget is 6 calls a minute per token: six asking rounds are allowed, the seventh is not.
+    common::within_one_minute(std::time::Duration::from_secs(20)).await;
     for round in 1..=6 {
         let r = c.call_tool_once(snap("vol_bud")).await;
         assert!(

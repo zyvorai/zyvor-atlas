@@ -138,6 +138,7 @@ async fn each_token_has_its_own_call_budget() {
         .await
         .unwrap();
 
+    common::within_one_minute(std::time::Duration::from_secs(20)).await;
     let (mut ok, mut refused) = (0, 0);
     for _ in 0..6 {
         match call(&a).await {

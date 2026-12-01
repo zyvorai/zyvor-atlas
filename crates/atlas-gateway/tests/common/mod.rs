@@ -46,6 +46,19 @@ pub async fn fresh_database_url(label: &str) -> String {
     }
 }
 
+/// Rate limits and call budgets are counted per wall-clock minute. Waits for the next minute if
+/// less than `need` is left of this one, so that the calls a test makes next are counted together.
+pub async fn within_one_minute(need: std::time::Duration) {
+    let into = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("a clock after 1970")
+        .as_secs_f64()
+        % 60.0;
+    if into + need.as_secs_f64() > 60.0 {
+        tokio::time::sleep(std::time::Duration::from_secs_f64(60.5 - into)).await;
+    }
+}
+
 fn sqlite_database_url(label: &str) -> String {
     let db = format!(
         "{}/atlas-test-{label}-{}.db",
