@@ -54,6 +54,21 @@ describe("Simple views", () => {
     expect(container).not.toBeEmptyDOMElement();
   });
 
+  it("Cluster reports the worst health and every reporting cluster's capacity", async () => {
+    const clusters = [
+      { id: "n", backend_id: "bkd_native", name: "native", health: "ok", raw_capacity_bytes: null, used_capacity_bytes: null },
+      { id: "c1", backend_id: "bkd_ceph_lab", name: "ceph-lab", health: "warn", raw_capacity_bytes: 10 * TiB, used_capacity_bytes: 4 * TiB },
+      { id: "z", backend_id: "bkd_zfs", name: "zfs", health: "ok", raw_capacity_bytes: 2 * TiB, used_capacity_bytes: 1 * TiB },
+    ];
+    vi.spyOn(http, "get").mockImplementation(((url: string) =>
+      Promise.resolve({ data: url === "/clusters" ? clusters : [] })) as never);
+    const { container } = renderView(<Cluster />);
+    await screen.findByText(/3 clusters · health warn \(ceph-lab\)/);
+    expect(container).not.toHaveTextContent("health ok");
+    expect(container).toHaveTextContent("12.0 TiB");
+    expect(container).toHaveTextContent("used 5.0 TiB · 2 of 3 clusters report");
+  });
+
   it("Cluster never presents Ceph's available space as a pool's maximum", async () => {
     vi.spyOn(http, "get").mockImplementation(route as never);
     renderView(<Cluster />);

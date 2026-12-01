@@ -49,6 +49,24 @@ describe("Volumes", () => {
     expect(screen.getByRole("dialog", { name: "Create volume" })).toBeInTheDocument();
   });
 
+  it("sends the typed namespace where the gateway reads it", async () => {
+    const request = vi.spyOn(http, "request").mockResolvedValue({ data: {} } as never);
+    renderView(<Volumes />);
+    fireEvent.click(await screen.findByRole("button", { name: "Create volume" }));
+    const dialog = screen.getByRole("dialog", { name: "Create volume" });
+    expect(within(dialog).getByLabelText("Namespace")).toHaveValue("default");
+    fireEvent.change(within(dialog).getByLabelText("Name"), { target: { value: "data" } });
+    fireEvent.change(within(dialog).getByLabelText("Namespace"), { target: { value: "team-a" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create" }));
+    await flushQueries();
+    expect(request).toHaveBeenCalledWith({
+      method: "post",
+      url: "/volumes",
+      data: expect.objectContaining({ name: "data", kubernetes: { namespace: "team-a" } }),
+    });
+    expect(request.mock.calls[0][0].data).not.toHaveProperty("namespaces");
+  });
+
   it("sorts from real header buttons and says which way", async () => {
     stubVolumes();
     renderView(<Volumes />);

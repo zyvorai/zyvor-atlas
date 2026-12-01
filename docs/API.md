@@ -305,7 +305,9 @@ CephFS shared/RWX volume (see also "CephFS shared volumes (RWX)" in ROADMAP.md):
 ```
 
 ### `DELETE /api/atlas/v1/volumes/{id}`
-Delete the PVC + inventory row (async job). `404` if the volume is unknown.
+Delete the PVC + inventory row (async job). `404` if the volume is unknown. An atlas-native volume
+is deleted at once (`200`, no job), and **refused with `409 CONFLICT`** while it has snapshots:
+delete those first (`force`/`confirm` do not override this).
 
 ### `POST /api/atlas/v1/volumes/{id}/expand`
 ```json

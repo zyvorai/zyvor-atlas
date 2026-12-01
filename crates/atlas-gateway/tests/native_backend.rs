@@ -224,6 +224,51 @@ async fn native_backend_volume_and_snapshot_lifecycle() {
     assert_eq!(st, 404);
 }
 
+/// A snapshot would stay on the cluster but leave the inventory with its volume's row, so the
+/// volume is not deleted while it has one, whatever the caller confirms.
+#[tokio::test]
+async fn native_backend_volume_with_snapshots_refuses_delete() {
+    let base = format!("http://{}/api/atlas/v1", spawn().await);
+    let c = reqwest::Client::new();
+    for kind in ["block", "filesystem"] {
+        let (st, created) = send(c.post(format!("{base}/volumes")).json(&json!({
+            "tenant_id": "acme",
+            "name": format!("kept-{kind}"),
+            "size_bytes": 8_388_608,
+            "kind": kind,
+            "kubernetes": { "backend_id": NATIVE_BACKEND_ID }
+        })))
+        .await;
+        assert_eq!(st, 201, "{created}");
+        let vid = created["volume_id"].as_str().unwrap().to_string();
+        let (st, snap) = send(
+            c.post(format!("{base}/volumes/{vid}/snapshots"))
+                .json(&json!({ "name": format!("before-{kind}") })),
+        )
+        .await;
+        assert_eq!(st, 201, "{snap}");
+        let sid = snap["snapshot_id"].as_str().unwrap().to_string();
+
+        for query in ["", "?force=true", "?confirm=true"] {
+            let (st, body) = send(c.delete(format!("{base}/volumes/{vid}{query}"))).await;
+            assert_eq!(st, 409, "{kind} {query}: {body}");
+            assert!(
+                body.to_string().contains(&format!("before-{kind}")),
+                "{body}"
+            );
+        }
+        let (st, _) = send(c.get(format!("{base}/volumes/{vid}"))).await;
+        assert_eq!(st, 200, "the volume is still there");
+        let (_, snaps) = send(c.get(format!("{base}/snapshots"))).await;
+        assert!(snaps.to_string().contains(&sid), "{snaps}");
+
+        let (st, body) = send(c.delete(format!("{base}/snapshots/{sid}"))).await;
+        assert_eq!(st, 200, "{body}");
+        let (st, body) = send(c.delete(format!("{base}/volumes/{vid}?force=true"))).await;
+        assert_eq!(st, 200, "{body}");
+    }
+}
+
 #[tokio::test]
 async fn native_backend_locked_snapshot_refuses_delete() {
     let base = format!("http://{}/api/atlas/v1", spawn().await);

@@ -9,6 +9,12 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Fixed (console and atlas-native volumes)
+
+- Deleting an atlas-native volume that had snapshots removed them from Atlas while the cluster kept them, so they used space that could no longer be seen or freed from Atlas. The delete is now refused (409) until the snapshots are deleted; a retention-locked snapshot therefore keeps its volume until the lock expires. Snapshots already orphaned this way are not recovered.
+- The console's Cluster page showed the first cluster's health and capacity as if they were everything, so a healthy native cluster could hide a degraded Ceph cluster. It now shows the worst health, names the clusters that have it, and adds up the capacity of those that report it.
+- The Namespace field of the console's create-volume dialog was ignored. It is now sent, and shows `default`, the namespace such volumes have been created in.
+
 ### Added (atlas-native drain and rebalance)
 
 - `metadata.drain_nodes` (empty by default) moves every replica and shard off the named data nodes, and `metadata.rebalance_threshold_percent` (unset by default) moves data from fuller nodes to emptier ones until each is within that percentage of its share by `free_bytes`. The leader's rebuild controller does it, paced by `rebuild_bytes_per_sec`, with the replica-move command repair already uses, so there is no new log command. `GET /v1/status` reports what each draining node still holds under `rebuild[].draining`; new metrics `atlas_native_draining_extents` and `atlas_native_moved_bytes_total`. Tested in process only; not measured. See `docs/NATIVE_METADATA.md`, "Drain and rebalance".
