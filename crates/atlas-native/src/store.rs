@@ -104,8 +104,12 @@ pub const DEFAULT_STORE_CACHE_BYTES: usize = 64 << 20;
 /// Inodes the paged tables kept in memory after a checkpoint, unless configured otherwise.
 pub const DEFAULT_CACHE_INODES: usize = 256 * 1024;
 
+/// An I/O error stays the one redb was given, so its cause (no room, say) can still be told.
 fn err(e: impl Into<redb::Error>) -> io::Error {
-    io::Error::other(e.into())
+    match e.into() {
+        redb::Error::Io(e) => e,
+        other => io::Error::other(other),
+    }
 }
 
 fn json<T: Serialize + ?Sized>(v: &T) -> io::Result<Vec<u8>> {
@@ -705,6 +709,18 @@ impl Lru {
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.map.len()
+    }
+}
+
+#[cfg(test)]
+mod error_tests {
+    #[test]
+    fn an_io_error_from_redb_keeps_its_cause() {
+        let full = std::io::Error::from_raw_os_error(libc::ENOSPC);
+        let e = super::err(redb::StorageError::Io(full));
+        assert!(crate::durable::out_of_space(&e), "{e:?}");
+        let other = super::err(redb::StorageError::ValueTooLarge(1));
+        assert_eq!(other.raw_os_error(), None);
     }
 }
 

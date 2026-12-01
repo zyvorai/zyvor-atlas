@@ -290,8 +290,15 @@ other than the `file` backend. Data nodes sharing one filesystem each count its 
 
 A write that fails because data nodes have no room is retried like one that finds too few nodes,
 since space may be freed meanwhile. If the client gives up, the call fails with `ENOSPC` (an
-older client reports `EIO`). Too few replicas for another reason stays `EIO`. A full metadata
-disk is not reported this way.
+older client reports `EIO`). Too few replicas for another reason stays `EIO`.
+
+A metadata replica whose disk fills up stops, and answers a change with the same `no_space` code
+(HTTP 503), so the client tries the other metadata nodes: while a quorum of them has room, calls
+keep succeeding after at most an election. Without such a quorum the client gives up with `ENOSPC`,
+as long as a node with a stopped replica is still up to say so; if those processes have exited and
+cannot start on the full disk, calls can fail with `EIO` instead. Reads get `unavailable` (`EIO`
+once the client gives up): a read needs no room. A stopped replica takes part again only after a
+restart ([`NATIVE_NODE.md`](NATIVE_NODE.md), "Failed data syncs").
 
 ## Data path
 

@@ -293,6 +293,16 @@ Limits:
   was full, free space and let it accept a write under a newer term (a leader change does it),
   or it forgets the terms it recorded in the reserve and accepts writes from those deposed leaders.
 
+### Full metadata disks
+
+A metadata replica that finds no room for its log, term or catalog store (`ENOSPC` or `EDQUOT`)
+stops like any other failed one. Until the process restarts it answers requests that change
+something with code `no_space` and reads with `unavailable`, both HTTP 503, so clients ask the
+other nodes ([`NATIVE_FS.md`](NATIVE_FS.md), "Capacity and full disks"). Free space, then let the
+supervisor restart it or restart it by hand: the restart cannot be counted, and so is not asked
+for, while `data_dir` itself is full. Replicas stopped by another storage error answer as before
+(HTTP 500).
+
 ### Preallocation
 
 Off by default; implemented, and its effect on a cluster has not been measured.

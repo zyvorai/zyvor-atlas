@@ -1312,6 +1312,8 @@ fn error_response(e: NativeError) -> Response {
         // Retried like `unavailable`, since space may be freed; a client that gives up
         // reports it as no space.
         (NativeError::NoSpace { .. } | NativeError::Full(_), _) => (503, "no_space", None),
+        // This replica's own disk: other nodes may still answer.
+        (NativeError::Raft(r), _) if r.is_out_of_space() => (503, "no_space", None),
         (NativeError::Raft(RaftError::NotLeader { leader }), _) => {
             (421, "not_leader", leader.clone())
         }
@@ -1332,6 +1334,18 @@ fn error_response(e: NativeError) -> Response {
         status,
         &json!({ "error": e.to_string(), "code": code, "leader": leader }),
     )
+}
+
+/// [`error_response`] for a request of `method`. A read needs no room, so one refused by a
+/// replica that ran out of it is only `unavailable`: a client that gives up on a read must not
+/// report that the disk is full.
+fn refusal(method: &str, e: NativeError) -> Response {
+    match e {
+        NativeError::Raft(r) if method == "GET" && r.is_out_of_space() => {
+            error_response(NativeError::Unknown(r.to_string()))
+        }
+        e => error_response(e),
+    }
 }
 
 fn query_u64(req: &Request, key: &str) -> Result<u64, Response> {
@@ -1493,7 +1507,7 @@ fn api(sh: &NodeShared, req: Request) -> Response {
         };
     }
     if let ["v1", "fs" | "fs-snapshots", ..] = segs.as_slice() {
-        return fs_api::route(sh, &req, &segs).unwrap_or_else(error_response);
+        return fs_api::route(sh, &req, &segs).unwrap_or_else(|e| refusal(&req.method, e));
     }
     volume_route(sh, &req, &segs)
 }
@@ -1739,7 +1753,7 @@ fn volume_route(sh: &NodeShared, req: &Request, segs: &[&str]) -> Response {
         },
         _ => return Response::text(404, "no such route"),
     };
-    result.unwrap_or_else(error_response)
+    result.unwrap_or_else(|e| refusal(&req.method, e))
 }
 
 fn transfers_enabled(sh: &NodeShared) -> Result<(), NativeError> {
@@ -2414,5 +2428,33 @@ mod tests {
         ] {
             assert_eq!(error_response(e).status, 503);
         }
+    }
+
+    #[test]
+    fn a_replica_out_of_space_says_so_to_writes_only() {
+        use super::{refusal, NativeError, RaftError};
+        let full = || {
+            [
+                RaftError::OutOfSpace("full".into()),
+                RaftError::Io(std::io::Error::from_raw_os_error(libc::ENOSPC)),
+                RaftError::Wal(std::io::Error::from_raw_os_error(libc::EDQUOT).into()),
+            ]
+            .map(NativeError::Raft)
+        };
+        for (method, code) in [
+            ("POST", "no_space"),
+            ("PUT", "no_space"),
+            ("GET", "unavailable"),
+        ] {
+            for e in full() {
+                let answer = refusal(method, e);
+                assert_eq!(answer.status, 503);
+                let body: serde_json::Value = serde_json::from_slice(&answer.body).unwrap();
+                assert_eq!(body["code"], code, "{method}");
+            }
+        }
+        // Any other storage failure is answered as before.
+        let broken = NativeError::Raft(RaftError::Io(std::io::Error::other("broken")));
+        assert_eq!(refusal("POST", broken).status, 500);
     }
 }

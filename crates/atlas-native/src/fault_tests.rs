@@ -68,6 +68,16 @@ impl DeviceSync for FailOnce {
     }
 }
 
+/// Every sync finds no room left.
+#[derive(Debug)]
+struct NoRoom;
+
+impl DeviceSync for NoRoom {
+    fn sync_data(&self, _file: &File) -> io::Result<()> {
+        Err(io::Error::from_raw_os_error(libc::ENOSPC))
+    }
+}
+
 /// A sync call that has started and waits to be told what it returns.
 struct Held(Sender<bool>);
 
@@ -436,7 +446,71 @@ fn a_raft_server_stops_after_a_failed_log_sync() {
     sync.arm();
     assert!(server.propose(volume("v2"), timeout).is_err());
     wait_for("the server to stop", || server.fatal_error().is_some());
-    assert!(server.propose(volume("v3"), timeout).is_err());
+    let later = server.propose(volume("v3"), timeout).unwrap_err();
+    assert!(!later.is_out_of_space(), "{later:?}");
+}
+
+#[test]
+fn a_node_whose_log_found_no_room_keeps_saying_so() {
+    let td = tempfile::tempdir().unwrap();
+    let mut node = single_voter(td.path());
+    node.wal_mut().set_sync(Box::new(NoRoom));
+    for attempt in [
+        node.propose(volume("v1")).map(drop),
+        node.propose(volume("v2")).map(drop),
+        node.tick(),
+        node.take_messages().map(drop),
+    ] {
+        let e = attempt.expect_err("acted without room for its log");
+        assert!(e.is_out_of_space(), "{e:?}");
+    }
+}
+
+#[test]
+fn a_sync_that_found_no_room_is_seen_before_it_is_reported() {
+    let td = tempfile::tempdir().unwrap();
+    let mut node = externally_synced(td.path());
+    node.wal_mut().set_sync(Box::new(NoRoom));
+    node.propose(volume("v1")).unwrap();
+    let pending = node.begin_log_sync().unwrap().expect("an unsynced entry");
+    let failed = pending.run();
+    let e = node.tick().expect_err("ticked after a failed sync");
+    assert!(e.is_out_of_space(), "{e:?}");
+    let e = node.finish_log_sync(failed).unwrap_err();
+    assert!(e.is_out_of_space(), "{e:?}");
+}
+
+#[test]
+fn a_server_stopped_for_lack_of_room_says_so_to_every_caller() {
+    for parallel in [false, true] {
+        let td = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut cfg = RaftConfig::new("a", vec![], td.path());
+        cfg.parallel_log_sync = parallel;
+        let server = RaftServer::start(
+            cfg,
+            listener,
+            BTreeMap::<String, String>::new(),
+            Duration::from_millis(5),
+        )
+        .unwrap();
+        wait_for("a leader", || server.leader_ready(WAIT).is_ok());
+        server.with_node(|n| n.wal_mut().set_sync(Box::new(NoRoom)));
+        let first = server.propose(volume("v1"), WAIT).unwrap_err();
+        assert!(first.is_out_of_space(), "parallel {parallel}: {first:?}");
+        wait_for("the server to stop", || server.fatal_error().is_some());
+        for e in [
+            server.propose(volume("v2"), WAIT).unwrap_err(),
+            server.leader_ready(WAIT).unwrap_err(),
+            server.read_barrier(WAIT).unwrap_err(),
+            server.with_catalog(|_| ()).unwrap_err(),
+        ] {
+            assert!(e.is_out_of_space(), "parallel {parallel}: {e:?}");
+            let said = e.to_string();
+            let times = said.matches("no space left for metadata").count();
+            assert_eq!(times, 1, "{said}");
+        }
+    }
 }
 
 /// A single voter whose log the test syncs itself, with one unsynced proposal `v`.

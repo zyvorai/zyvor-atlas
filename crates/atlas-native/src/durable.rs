@@ -44,6 +44,13 @@ pub(crate) fn out_of_space(e: &std::io::Error) -> bool {
     matches!(e.raw_os_error(), Some(libc::ENOSPC | libc::EDQUOT))
 }
 
+/// [`out_of_space`], also true of an error made to refuse a caller on account of an earlier
+/// one: that keeps the kind of the first error and not its errno.
+pub(crate) fn lacked_space(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{QuotaExceeded, StorageFull};
+    out_of_space(e) || matches!(e.kind(), StorageFull | QuotaExceeded)
+}
+
 pub(crate) fn sync_dir(dir: &Path) -> std::io::Result<()> {
     File::open(dir)?.sync_all()
 }
