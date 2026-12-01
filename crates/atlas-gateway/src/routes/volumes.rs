@@ -344,6 +344,25 @@ async fn create_native_volume(
     ))
 }
 
+/// Refuses to delete a volume that has snapshots. The backend keeps a snapshot after its volume is
+/// gone, but the snapshot's inventory row goes with the volume's: deleting now would leave one Atlas
+/// can neither show, restore nor delete.
+pub(crate) async fn refuse_if_snapshots(pool: &sqlx::AnyPool, id: &str) -> AppResult<()> {
+    let snapshots = atlas_inventory::snapshots::list_snapshots(pool, Some(id)).await?;
+    if snapshots.is_empty() {
+        return Ok(());
+    }
+    let mut names: Vec<&str> = snapshots.iter().take(5).map(|s| s.name.as_str()).collect();
+    if snapshots.len() > names.len() {
+        names.push("...");
+    }
+    Err(AppError::Conflict(format!(
+        "volume {id} has {} snapshot(s) ({}); delete them first",
+        snapshots.len(),
+        names.join(", ")
+    )))
+}
+
 /// `DELETE /volumes/{id}[?confirm=true]` — delete the PVC + inventory row as a job.
 /// Safe-by-default (PDF §14 Rule 2): production-class volumes require confirm=true
 /// (legacy force=true also accepted — matches the console delete path).
@@ -362,21 +381,8 @@ pub(crate) async fn delete_volume(
             "confirm=true is required to delete this volume (production / protected class)".into(),
         ));
     }
+    refuse_if_snapshots(&s.pool, &id).await?;
     if let Some(driver) = native_driver_for_volume(&s, &id).await? {
-        // The cluster keeps a snapshot after its volume is gone, but the snapshot's inventory row
-        // goes with the volume's: deleting now would leave one Atlas can neither show nor delete.
-        let snapshots = atlas_inventory::snapshots::list_snapshots(&s.pool, Some(&id)).await?;
-        if !snapshots.is_empty() {
-            let mut names: Vec<&str> = snapshots.iter().take(5).map(|s| s.name.as_str()).collect();
-            if snapshots.len() > names.len() {
-                names.push("...");
-            }
-            return Err(AppError::Conflict(format!(
-                "volume {id} has {} snapshot(s) ({}); delete them first",
-                snapshots.len(),
-                names.join(", ")
-            )));
-        }
         let native = vol.backend_native_id.clone().unwrap_or_else(|| id.clone());
         driver
             .delete_volume(DeleteVolumeRequest { volume_id: native })

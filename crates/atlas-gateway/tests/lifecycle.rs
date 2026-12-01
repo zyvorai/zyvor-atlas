@@ -406,3 +406,55 @@ async fn schedule_create_list_delete() {
         404
     );
 }
+
+/// A claim-backed volume with snapshots is not deleted: its snapshot rows go with the volume row,
+/// while the snapshots themselves stay on the backend.
+#[tokio::test]
+async fn volume_delete_refuses_while_snapshots_exist() {
+    let (addr, pool) = spawn().await;
+    let base = format!("http://{addr}/api/atlas/v1");
+    let c = reqwest::Client::new();
+    sqlx::query(
+        "INSERT INTO storage_volumes (id, tenant_id, backend_id, name, kind, size_bytes, state, pvc_name, kubernetes_namespace)
+         VALUES ('vol_kept', 't', 'bkd_ceph_lab', 'kept', 'block', 1073741824, 'bound', 'pvc-kept', 'default')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    atlas_inventory::snapshots::insert_snapshot(
+        &pool,
+        "snap_kept",
+        "t",
+        "vol_kept",
+        "before-upgrade",
+        None,
+        "crash",
+        "ready",
+    )
+    .await
+    .unwrap();
+
+    let refused = c
+        .delete(format!("{base}/volumes/vol_kept?force=true"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), 409);
+    let body: Value = refused.json().await.unwrap();
+    assert!(body.to_string().contains("before-upgrade"), "{body}");
+    assert!(atlas_inventory::snapshots::get_snapshot(&pool, "snap_kept")
+        .await
+        .unwrap()
+        .is_some());
+
+    sqlx::query("DELETE FROM storage_snapshots WHERE id = 'snap_kept'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let accepted = c
+        .delete(format!("{base}/volumes/vol_kept?force=true"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(accepted.status(), 202);
+}
