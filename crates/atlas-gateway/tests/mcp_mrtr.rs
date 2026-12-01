@@ -339,6 +339,14 @@ fn assert_refused(r: Result<CallToolResponse, rmcp::service::ServiceError>, why:
     }
 }
 
+/// The `mcp.tool.call` statuses of one actor, sorted: each row is written on a task of its own, so
+/// the rows of successive calls can be stored in any order.
+async fn call_statuses(pool: &sqlx::AnyPool, actor: &str, want: usize) -> Vec<String> {
+    let mut statuses = statuses(pool, "mcp.tool.call", actor, want).await;
+    statuses.sort();
+    statuses
+}
+
 /// `mcp.tool.call` / `mcp.<tool>` audit statuses of one actor, oldest first. The call row is written off the
 /// request path, so wait (briefly) until `want` rows exist.
 async fn statuses(pool: &sqlx::AnyPool, action: &str, actor: &str, want: usize) -> Vec<String> {
@@ -504,10 +512,10 @@ async fn accepting_the_elicitation_executes_the_snapshot_once() {
     c.cancel().await.unwrap();
 
     // Audit: each round is a call row; the asking round is `proposed`, not `error`; the executing one `success`.
-    let calls = statuses(&gw.pool, "mcp.tool.call", "agent-accept", 5).await;
+    let calls = call_statuses(&gw.pool, "agent-accept", 5).await;
     assert_eq!(
         calls,
-        vec!["proposed", "success", "proposed", "success", "error"],
+        vec!["error", "proposed", "proposed", "success", "success"],
         "{calls:?}"
     );
     let tool_rows = statuses(&gw.pool, "mcp.create_snapshot", "agent-accept", 5).await;
@@ -538,10 +546,10 @@ async fn declining_or_cancelling_executes_nothing_and_consumes_nothing() {
     let cancelled = c.call_tool(snap("vol_dec")).await.unwrap();
     assert_eq!(body(&cancelled)["outcome"], "cancelled");
     assert_eq!(job_count(&gw.pool).await, before);
-    let calls = statuses(&gw.pool, "mcp.tool.call", "agent-decline", 4).await;
+    let calls = call_statuses(&gw.pool, "agent-decline", 4).await;
     assert_eq!(
         calls,
-        vec!["proposed", "declined", "proposed", "cancelled"],
+        vec!["cancelled", "declined", "proposed", "proposed"],
         "{calls:?}"
     );
     c.cancel().await.unwrap();
