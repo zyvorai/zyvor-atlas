@@ -31,7 +31,8 @@ warn() { printf '\033[1;33m!! %s\033[0m\n' "$*"; }
 cleanup() { for e in pg mysql mariadb mongo mssql; do $RUNTIME rm -f "${PREFIX}-${e}" >/dev/null 2>&1 || true; done; }
 trap cleanup EXIT
 
-# Retry a command up to N times, sleeping 2s between attempts.
+# Retry a command up to N times, sleeping 2s between attempts. The database checks ask over TCP: the
+# images first run a temporary server for their setup, reachable only through its local socket.
 wait_for() { local n="$1"; shift; for _ in $(seq 1 "$n"); do "$@" >/dev/null 2>&1 && return 0; sleep 2; done; return 1; }
 
 FAILED=()
@@ -40,7 +41,14 @@ want() { for e in "${ENGINES[@]}"; do [[ "$e" == "$1" ]] && return 0; done; retu
 
 run_test() { # <feature-args...> -- <test-name> ; env var already exported by caller
   local args=(); while [[ "$1" != "--" ]]; do args+=("$1"); shift; done; shift
-  cargo test -p atlas-databridge "${args[@]}" "$1" -- --exact --nocapture
+  # The filter is the bare test name (--exact would need the module path), and a filter that matches
+  # nothing passes, so require that a test really ran.
+  local out status=0
+  out=$(mktemp)
+  cargo test -p atlas-databridge "${args[@]}" "$1" -- --nocapture 2>&1 | tee "$out" || status=1
+  grep -q '^test result: ok\. 1 passed' "$out" || { warn "$1: failed, or no test ran"; status=1; }
+  rm -f "$out"
+  return $status
 }
 
 # ---------- Postgres ----------
@@ -48,7 +56,7 @@ if want pg; then
   log "postgres:16"
   $RUNTIME run -d --name "${PREFIX}-pg" -e POSTGRES_PASSWORD=atlas -p ${PG_PORT}:5432 \
     postgres:16 -c wal_level=logical >/dev/null
-  wait_for 30 $RUNTIME exec "${PREFIX}-pg" pg_isready -U postgres || { warn "pg not ready"; FAILED+=(pg); }
+  wait_for 30 $RUNTIME exec "${PREFIX}-pg" pg_isready -h 127.0.0.1 -U postgres || { warn "pg not ready"; FAILED+=(pg); }
   $RUNTIME exec "${PREFIX}-pg" psql -U postgres -v ON_ERROR_STOP=1 -c \
     "CREATE TABLE customers(id serial PRIMARY KEY, name text);
      CREATE TABLE orders(id serial PRIMARY KEY, customer_id int);
@@ -63,7 +71,7 @@ if want mysql; then
   log "mysql:8 (binlog ROW)"
   $RUNTIME run -d --name "${PREFIX}-mysql" -e MYSQL_ROOT_PASSWORD=atlas -e MYSQL_ROOT_HOST=% \
     -p ${MYSQL_PORT}:3306 mysql:8 --log-bin=mysql-bin --binlog-format=ROW --server-id=1 >/dev/null
-  wait_for 45 $RUNTIME exec "${PREFIX}-mysql" mysqladmin ping -uroot -patlas --silent || { warn "mysql not ready"; FAILED+=(mysql); }
+  wait_for 45 $RUNTIME exec "${PREFIX}-mysql" mysqladmin ping -h127.0.0.1 --protocol=tcp -uroot -patlas --silent || { warn "mysql not ready"; FAILED+=(mysql); }
   $RUNTIME exec "${PREFIX}-mysql" mysql -uroot -patlas -e \
     "CREATE DATABASE appdb;
      CREATE TABLE appdb.customers(id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(100));
@@ -79,7 +87,7 @@ if want mariadb; then
   log "mariadb:11 (binlog ROW)"
   $RUNTIME run -d --name "${PREFIX}-mariadb" -e MARIADB_ROOT_PASSWORD=atlas \
     -p ${MARIA_PORT}:3306 mariadb:11 --log-bin --binlog-format=ROW --server-id=1 >/dev/null
-  wait_for 45 $RUNTIME exec "${PREFIX}-mariadb" mariadb-admin ping -uroot -patlas --silent || { warn "mariadb not ready"; FAILED+=(mariadb); }
+  wait_for 45 $RUNTIME exec "${PREFIX}-mariadb" mariadb-admin ping -h127.0.0.1 --protocol=tcp -uroot -patlas --silent || { warn "mariadb not ready"; FAILED+=(mariadb); }
   $RUNTIME exec "${PREFIX}-mariadb" mariadb -uroot -patlas -e \
     "CREATE DATABASE appdb;
      CREATE TABLE appdb.customers(id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(100));
@@ -92,11 +100,16 @@ fi
 # ---------- MongoDB (replica set, no auth) ----------
 if want mongo; then
   log "mongo:7 (replSet rs0)"
-  $RUNTIME run -d --name "${PREFIX}-mongo" -p ${MONGO_PORT}:27017 mongo:7 --replSet rs0 >/dev/null
-  wait_for 30 $RUNTIME exec "${PREFIX}-mongo" mongosh --quiet --eval 'db.runCommand({ping:1})' || { warn "mongo not ready"; FAILED+=(mongo); }
-  $RUNTIME exec "${PREFIX}-mongo" mongosh --quiet --eval 'rs.initiate()' >/dev/null 2>&1 || true
-  wait_for 15 $RUNTIME exec "${PREFIX}-mongo" mongosh --quiet --eval 'rs.status().myState===1 || quit(1)' || warn "mongo replica set not primary yet"
-  $RUNTIME exec "${PREFIX}-mongo" mongosh --quiet appdb --eval \
+  # A replica set client connects to the address the member announces, so the server listens on the
+  # published port and announces 127.0.0.1 (by default it announces the container's own name).
+  $RUNTIME run -d --name "${PREFIX}-mongo" -p ${MONGO_PORT}:${MONGO_PORT} mongo:7 \
+    --replSet rs0 --port ${MONGO_PORT} >/dev/null
+  MONGOSH=(mongosh --quiet --port "${MONGO_PORT}")
+  wait_for 30 $RUNTIME exec "${PREFIX}-mongo" "${MONGOSH[@]}" --eval 'db.runCommand({ping:1})' || { warn "mongo not ready"; FAILED+=(mongo); }
+  $RUNTIME exec "${PREFIX}-mongo" "${MONGOSH[@]}" --eval \
+    "rs.initiate({_id:'rs0',members:[{_id:0,host:'127.0.0.1:${MONGO_PORT}'}]})" >/dev/null 2>&1 || true
+  wait_for 15 $RUNTIME exec "${PREFIX}-mongo" "${MONGOSH[@]}" --eval 'rs.status().myState===1 || quit(1)' || warn "mongo replica set not primary yet"
+  $RUNTIME exec "${PREFIX}-mongo" "${MONGOSH[@]}" appdb --eval \
     'db.customers.insertMany([{name:"a"},{name:"b"}]); db.orders.insertOne({customer_id:1});' >/dev/null
   export DATABRIDGE_TEST_MONGO="127.0.0.1,${MONGO_PORT},appdb,,"
   run_test --features mongodb -- discovers_real_mongodb || FAILED+=(mongo)

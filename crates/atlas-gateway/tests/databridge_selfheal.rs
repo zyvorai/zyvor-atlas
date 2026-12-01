@@ -152,13 +152,6 @@ async fn errored_cdc_stream_restarts() {
         wait_state(&c, &plan_url, want).await;
     }
 
-    // Force the stream into `error` (as the reconciler would on a broken connector).
-    sqlx::query("UPDATE cdc_streams SET state='error' WHERE plan_id=$1")
-        .bind(&pid)
-        .execute(&pool)
-        .await
-        .unwrap();
-
     let stream_state = |c: &reqwest::Client, pid: &str| {
         let base = base.clone();
         let pid = pid.to_string();
@@ -178,9 +171,28 @@ async fn errored_cdc_stream_restarts() {
                 .iter()
                 .find(|s| s["plan_id"] == json!(pid))
                 .cloned()
-                .unwrap()
+                // Null until the start job has inserted the stream.
+                .unwrap_or(Value::Null)
         }
     };
+    // The plan reads `cdc_streaming` before the start job has marked the stream, so wait for the
+    // stream itself: a write arriving after the one below would look like a restart.
+    let mut started = false;
+    for _ in 0..100 {
+        if stream_state(&c, &pid).await["state"] == "streaming" {
+            started = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(started, "the stream should be streaming after cdc/start");
+
+    // Force the stream into `error` (as the reconciler would on a broken connector).
+    sqlx::query("UPDATE cdc_streams SET state='error' WHERE plan_id=$1")
+        .bind(&pid)
+        .execute(&pool)
+        .await
+        .unwrap();
     assert_eq!(stream_state(&c, &pid).await["state"], "error");
 
     // Restart → the stream is re-established and the restart counter bumped.
