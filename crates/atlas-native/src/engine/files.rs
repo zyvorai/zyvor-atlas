@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use serde::{Deserialize, Serialize};
 
-use super::{now_ns, Meta, NativeEngine, NativeError, Scope, Target};
+use super::{delta::is_rejected, now_ns, Meta, NativeEngine, NativeError, Scope, Target};
 use crate::{
     metadata::{Catalog, MetaCommand, MetaError, SnapshotId},
     namespace::{
@@ -618,6 +618,13 @@ impl NativeEngine {
         let alloc = self.lease(term)?;
         let mut extent = self.place_extent(cut, term, &alloc)?;
         extent.logical_offset = cell;
+        let written = extent.clone();
+        let refused = |e: &NativeError| {
+            alloc.settle(e);
+            if is_rejected(e) {
+                Self::take_back(&alloc, std::slice::from_ref(&written), &[]);
+            }
+        };
         let op = FsOp::TruncateExtent(TruncateExtent {
             fs: fs.into(),
             ino,
@@ -629,10 +636,9 @@ impl NativeEngine {
         self.truncate_point(TruncatePoint::BeforePropose);
         let proposed = self
             .commit_with(term, |_| Some(MetaCommand::Fs { op }))
-            .inspect_err(|e| alloc.settle(e))?;
+            .inspect_err(refused)?;
         self.truncate_point(TruncatePoint::Proposed);
-        self.await_commit(proposed)
-            .inspect_err(|e| alloc.settle(e))?;
+        self.await_commit(proposed).inspect_err(refused)?;
         self.telemetry.record_write(cut.len());
         Ok(())
     }

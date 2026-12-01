@@ -22,7 +22,9 @@ use std::{
     sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
 };
 
-use super::{inflight, is_stale_share, NativeEngine, NativeError, Proposed, Target};
+use super::{
+    delta::is_rejected, inflight, is_stale_share, NativeEngine, NativeError, Proposed, Target,
+};
 use crate::metadata::{Catalog, DeltaCell, DeltaTarget, ExtentId, ExtentRef};
 
 /// A step of a concurrent write, for tests that act between steps.
@@ -266,6 +268,8 @@ impl NativeEngine {
         check: impl Fn(&Catalog) -> Result<bool, NativeError>,
         alloc: &inflight::Lease<'_>,
     ) -> Result<bool, NativeError> {
+        let (written, existing) = (placed.clone(), shared.clone());
+        let take_back = || Self::take_back(alloc, &written, &existing);
         let command = Self::cells_command(target, placed, shared);
         let mut passed = Ok(false);
         let proposed: Result<Proposed, NativeError> = {
@@ -278,13 +282,20 @@ impl NativeEngine {
                 matches!(passed, Ok(true)).then_some(command)
             })
         };
-        let proposed = proposed.inspect_err(|e| alloc.settle(e))?;
-        if !passed? {
+        let refused = |e: &NativeError| {
+            alloc.settle(e);
+            if is_rejected(e) {
+                take_back();
+            }
+        };
+        let proposed = proposed.inspect_err(refused)?;
+        // Nothing was proposed, so nothing refers to what was written.
+        if !passed.inspect_err(|_| take_back())? {
+            take_back();
             return Ok(false);
         }
         self.commit_point(CommitPoint::Proposed);
-        self.await_commit(proposed)
-            .inspect_err(|e| alloc.settle(e))?;
+        self.await_commit(proposed).inspect_err(refused)?;
         Ok(true)
     }
 }

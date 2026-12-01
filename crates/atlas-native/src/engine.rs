@@ -856,11 +856,11 @@ impl NativeEngine {
     ) -> Result<(), NativeError> {
         let alloc = self.lease(fence)?;
         let (placed, shared) = self.place_cells(cells, fence, &alloc, true)?;
-        match self.commit_cells(target, placed, shared, fence, &alloc) {
+        match self.commit_written(target, placed, shared, fence, &alloc) {
             Err(e) if is_stale_share(&e) => {
                 let alloc = self.lease(fence)?;
                 let (placed, _) = self.place_cells(cells, fence, &alloc, false)?;
-                self.commit_cells(target, placed, Vec::new(), fence, &alloc)
+                self.commit_written(target, placed, Vec::new(), fence, &alloc)
             }
             r => r,
         }
@@ -921,11 +921,11 @@ impl NativeEngine {
             .lock()
             .map_err(|_| NativeError::Poisoned("write"))?;
         self.with_catalog(&in_bounds)??;
-        match self.commit_cells(target, placed, shared, fence, &alloc) {
+        match self.commit_written(target, placed, shared, fence, &alloc) {
             Err(e) if is_stale_share(&e) => {
                 let alloc = self.lease(fence)?;
                 let (placed, _) = self.place_cells(&cells, fence, &alloc, false)?;
-                self.commit_cells(target, placed, Vec::new(), fence, &alloc)?;
+                self.commit_written(target, placed, Vec::new(), fence, &alloc)?;
             }
             r => r?,
         }
@@ -1110,6 +1110,38 @@ impl NativeEngine {
         Ok(())
     }
 
+    /// [`Self::commit_cells`] for extents this engine wrote itself: if the command is refused,
+    /// their space is taken back.
+    fn commit_written(
+        &self,
+        target: &Target,
+        placed: Vec<ExtentRef>,
+        shared: Vec<ExtentId>,
+        fence: u64,
+        alloc: &inflight::Lease<'_>,
+    ) -> Result<(), NativeError> {
+        let (written, existing) = (placed.clone(), shared.clone());
+        self.commit_cells(target, placed, shared, fence, alloc)
+            .inspect_err(|e| {
+                if delta::is_rejected(e) {
+                    Self::take_back(alloc, &written, &existing);
+                }
+            })
+    }
+
+    /// Takes back the space of the extents written for a command that was never proposed, or that
+    /// the state machine refused (over a quota, say): nothing will ever refer to them. The
+    /// extents named in `shared` existed before and are left alone.
+    fn take_back(alloc: &inflight::Lease<'_>, placed: &[ExtentRef], shared: &[ExtentId]) {
+        // A deduplicated write can list one extent more than once.
+        let mut seen = std::collections::HashSet::new();
+        for extent in placed {
+            if !shared.contains(&extent.id) && seen.insert(&extent.id) {
+                alloc.recycle(&extent.replicas, extent.stored_len());
+            }
+        }
+    }
+
     /// The command that installs placed extents into `target`.
     fn cells_command(
         target: &Target,
@@ -1151,8 +1183,14 @@ impl NativeEngine {
     ) -> Result<(), NativeError> {
         let alloc = self.lease(fence)?;
         let extent = self.place_extent(chunk, fence, &alloc)?;
+        let written = extent.clone();
         self.commit_extent(target, logical, chunk.len(), extent, fence)
-            .inspect_err(|e| alloc.settle(e))
+            .inspect_err(|e| {
+                alloc.settle(e);
+                if delta::is_rejected(e) {
+                    Self::take_back(&alloc, std::slice::from_ref(&written), &[]);
+                }
+            })
     }
 
     /// Writes `chunk` to `replicas` fresh copies (in parallel) and returns the extent to commit.

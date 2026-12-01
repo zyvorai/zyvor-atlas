@@ -13,6 +13,10 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 - A volume that has snapshots is no longer deleted, over REST or gRPC, and neither is an agent workspace clone (discard, reset and expiry): the answer is 409 naming the snapshots. Deleting them used to remove their records from Atlas while the snapshots stayed on the backend, which Atlas could then neither show, restore nor delete. Delete the snapshots first. A workspace that has snapshots stays after it expires until they are deleted.
 
+### Fixed (atlas-native refused writes)
+
+- A write the metadata refused, for example over a filesystem quota, left the copies it had written on the data nodes unused, so retrying it filled the devices. The leader now writes later data over them. As with failed writes, this is remembered only until a restart.
+
 ### Fixed (console and atlas-native volumes)
 
 - Deleting an atlas-native volume that had snapshots removed them from Atlas while the cluster kept them, so they used space that could no longer be seen or freed from Atlas. The delete is now refused (409) until the snapshots are deleted; a retention-locked snapshot therefore keeps its volume until the lock expires. Snapshots already orphaned this way are not recovered.
