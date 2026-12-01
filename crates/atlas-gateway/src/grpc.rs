@@ -409,6 +409,12 @@ impl AtlasStorage for GrpcService {
                 "confirm=true is required to delete this volume (production / protected class)",
             ));
         }
+        crate::routes::volumes::refuse_if_snapshots(&self.state.pool, &id)
+            .await
+            .map_err(|e| match e {
+                atlas_common::AppError::Conflict(m) => Status::failed_precondition(m),
+                e => internal(e),
+            })?;
         let namespace = vol
             .kubernetes_namespace
             .ok_or_else(|| Status::failed_precondition("volume has no kubernetes namespace"))?;

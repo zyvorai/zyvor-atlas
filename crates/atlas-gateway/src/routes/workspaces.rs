@@ -22,7 +22,7 @@ use atlas_driver_core::{DriverError, StorageDriver};
 use atlas_driver_native::{native_snapshot_ref, native_volume_ref, NativeRef};
 use atlas_inventory::workspaces::{self as store, Workspace};
 
-use super::volumes::{self, audit, driver_error, native_driver_for_volume};
+use super::volumes::{self, audit, driver_error, native_driver_for_volume, refuse_if_snapshots};
 use crate::auth::{require_role, require_tenant, tenant_scope, Actor, ROLE_OPERATOR};
 use crate::startup::NATIVE_BACKEND_ID;
 use crate::state::AppState;
@@ -113,6 +113,8 @@ async fn delete_clone(s: &AppState, volume_id: &str) -> AppResult<()> {
     let Some(vol) = atlas_inventory::get_volume(&s.pool, volume_id).await? else {
         return Ok(());
     };
+    // Someone took a snapshot of the clone to keep something: it must not be lost with the clone.
+    refuse_if_snapshots(&s.pool, volume_id).await?;
     let native = vol
         .backend_native_id
         .clone()
