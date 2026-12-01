@@ -9,6 +9,13 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Fixed (console)
+
+- The console no longer offers what the gateway refuses: Protection Status, Activity and Audit are hidden from viewers; volume and RBD image delete are shown to admins only; Expand and Schedule are shown only for volumes they work on (a native filesystem has no size to expand and no claim to schedule). Native filesystems show "No limit" instead of a size.
+- Native block and filesystem volumes can be created from the Volumes page when the native backend is enabled.
+- Protection Status names the backend that stores each volume; native, NFS and ZFS volumes were labelled "Ceph RBD" or "CephFS".
+- Activity and Audit show the error and a Retry button instead of loading for ever. A signed-in console polls jobs instead of opening a stream that always got 401, and the welcome message is shown once per browser session.
+
 ### Fixed (console and atlas-native volumes)
 
 - Deleting an atlas-native volume that had snapshots removed them from Atlas while the cluster kept them, so they used space that could no longer be seen or freed from Atlas. The delete is now refused (409) until the snapshots are deleted; a retention-locked snapshot therefore keeps its volume until the lock expires. Snapshots already orphaned this way are not recovered.

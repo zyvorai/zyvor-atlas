@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 import { useState } from "react";
 import { Activity as ActivityIcon, Camera, ClipboardList, Clock } from "lucide-react";
+import { apiError } from "../api/client";
 import { useEvents } from "../api/hooks";
 import type { ActivityEvent } from "../api/types";
 import { EmptyState } from "../graphics";
@@ -15,7 +16,7 @@ const KIND_ICON = { job: Clock, audit: ClipboardList, alert: Camera } as const;
 
 export default function Activity() {
   const [kind, setKind] = useState<"" | ActivityEvent["kind"]>("");
-  const { data } = useEvents(150);
+  const { data, isError, error, refetch } = useEvents(150);
   const rows = (data || []).filter((e) => !kind || e.kind === kind);
   const filters: Array<{ k: "" | ActivityEvent["kind"]; label: string }> = [
     { k: "", label: "All" },
@@ -34,7 +35,9 @@ export default function Activity() {
           ? rows.length
             ? `${rows.length} event${rows.length === 1 ? "" : "s"} from jobs, audit and alerts.`
             : "No events match this filter."
-          : "Loading jobs, audit and alerts…"
+          : isError
+            ? "Couldn't load activity."
+            : "Loading jobs, audit and alerts…"
       }
     >
       <div className="at-chips">
@@ -56,7 +59,14 @@ export default function Activity() {
           <span className="grow" />
           <span className="act-count">{data ? `${rows.length} shown` : "…"}</span>
         </div>
-        {!data ? (
+        {!data && isError ? (
+          <div className="at-loading" role="alert">
+            {apiError(error)}{" "}
+            <button type="button" className="at-btn compact" onClick={() => refetch()}>
+              Retry
+            </button>
+          </div>
+        ) : !data ? (
           <div className="at-loading">Loading timeline…</div>
         ) : rows.length === 0 ? (
           <EmptyState

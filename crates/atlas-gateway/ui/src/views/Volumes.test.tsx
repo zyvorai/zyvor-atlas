@@ -4,14 +4,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, screen, within } from "@testing-library/react";
 import { flushQueries, renderView, stubFetch } from "../test/renderView";
 import { http } from "../api/client";
+import { useUi } from "../store/ui";
+import { ROLE_ADMIN, ROLE_OPERATOR } from "../lib/auth";
 import Volumes from "./Volumes";
 
 const MiB = 1024 * 1024;
 const GiB = 1024 * MiB;
 
 const volumes = [
-  { id: "v1", name: "bravo", kind: "block", size_bytes: 2 * GiB, used_bytes: null, state: "bound", health: "ok" },
-  { id: "v2", name: "alpha", kind: "block", size_bytes: 3 * GiB, used_bytes: 1.5 * GiB, state: "bound", health: "ok" },
+  { id: "v1", name: "bravo", kind: "block", size_bytes: 2 * GiB, used_bytes: null, state: "bound", health: "ok", pvc_name: "bravo", kubernetes_namespace: "default" },
+  { id: "v2", name: "alpha", kind: "block", size_bytes: 3 * GiB, used_bytes: 1.5 * GiB, state: "bound", health: "ok", pvc_name: "alpha", kubernetes_namespace: "default" },
 ];
 
 function stubVolumes() {
@@ -30,6 +32,7 @@ describe("Volumes", () => {
   beforeEach(() => {
     stubFetch();
     vi.spyOn(http, "get").mockResolvedValue({ data: [] } as never);
+    useUi.setState({ roleLevel: ROLE_ADMIN });
   });
   afterEach(() => {
     vi.restoreAllMocks();
@@ -137,6 +140,61 @@ describe("Volumes", () => {
     expect(
       within(drawer).getByRole("img", { name: /Volume usage: 2 GiB total · usage not reported/ }),
     ).toBeInTheDocument();
+  });
+
+  it("shows an operator no delete button", async () => {
+    stubVolumes();
+    useUi.setState({ roleLevel: ROLE_OPERATOR });
+    renderView(<Volumes />);
+    const alpha = (await screen.findByRole("button", { name: "alpha" })).closest("tr")!;
+    expect(within(alpha).queryByRole("button", { name: "Delete" })).not.toBeInTheDocument();
+    expect(within(alpha).getByRole("button", { name: "Expand" })).toBeInTheDocument();
+    fireEvent.click(within(alpha).getByRole("checkbox"));
+    expect(screen.queryByRole("button", { name: "Delete selected" })).not.toBeInTheDocument();
+  });
+
+  it("shows a native filesystem as unlimited, without actions that would fail", async () => {
+    vi.spyOn(http, "get").mockImplementation(((url: string) =>
+      Promise.resolve({
+        data:
+          url === "/volumes"
+            ? [{ id: "vol_native_fs_1", name: "share", kind: "filesystem", size_bytes: 0, used_bytes: 0, state: "available", health: "ok" }]
+            : [],
+      })) as never);
+    renderView(<Volumes />);
+    const row = (await screen.findByRole("button", { name: "share" })).closest("tr")!;
+    expect(within(row).getByText("No limit")).toBeInTheDocument();
+    expect(within(row).getByRole("button", { name: "Snapshot" })).toBeInTheDocument();
+    expect(within(row).queryByRole("button", { name: "Expand" })).not.toBeInTheDocument();
+    expect(within(row).queryByRole("button", { name: "Schedule" })).not.toBeInTheDocument();
+  });
+
+  it("creates a native filesystem on the native backend without asking for a size", async () => {
+    vi.spyOn(http, "get").mockImplementation(((url: string) =>
+      Promise.resolve({ data: url === "/backends" ? [{ id: "bkd_native", backend_type: "native" }] : [] })) as never);
+    const request = vi.spyOn(http, "request").mockResolvedValue({ data: {} } as never);
+    renderView(<Volumes />);
+    await flushQueries();
+    fireEvent.click(await screen.findByRole("button", { name: "Create volume" }));
+    const dialog = screen.getByRole("dialog", { name: "Create volume" });
+    fireEvent.change(within(dialog).getByLabelText("Name"), { target: { value: "share" } });
+    fireEvent.click(within(dialog).getByRole("radio", { name: "Atlas Native" }));
+    fireEvent.click(within(dialog).getByRole("radio", { name: "Filesystem" }));
+    expect(within(dialog).queryByLabelText("Size (GiB)")).not.toBeInTheDocument();
+    expect(within(dialog).queryByLabelText("Namespace")).not.toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create" }));
+    await flushQueries();
+    expect(request).toHaveBeenCalledWith({
+      method: "post",
+      url: "/volumes",
+      data: {
+        tenant_id: "default",
+        name: "share",
+        kind: "filesystem",
+        size_bytes: GiB,
+        kubernetes: { backend_id: "bkd_native", create_pvc: false },
+      },
+    });
   });
 
   it("asks before deleting and leaves the row alone until then", async () => {
