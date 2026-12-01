@@ -1,6 +1,7 @@
 // Copyright (c) 2026 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 import { useState } from "react";
+import { apiError } from "../api/client";
 import { useAudit } from "../api/hooks";
 import { Badge } from "../ui/kit";
 import { ListPage } from "../ui/templates/ListPage";
@@ -15,7 +16,7 @@ export default function Audit() {
   const qs = new URLSearchParams({ limit: "80" });
   if (actor) qs.set("actor", actor);
   if (action) qs.set("action", action);
-  const { data } = useAudit(`?${qs.toString()}`);
+  const { data, isError, error, refetch } = useAudit(`?${qs.toString()}`);
   const n = data?.length || 0;
   return (
     <ListPage
@@ -27,7 +28,9 @@ export default function Audit() {
           ? n
             ? `${n} entr${n === 1 ? "y" : "ies"} of state-changing and sensitive actions.`
             : "No audit entries match these filters."
-          : "Loading audit entries…"
+          : isError
+            ? "Couldn't load the audit trail."
+            : "Loading audit entries…"
       }
     >
       <div className="at-chips">
@@ -50,6 +53,9 @@ export default function Audit() {
         soundings
         panelTitle="Audit trail"
         rows={data}
+        error={isError && !data}
+        errorDetail={isError ? apiError(error) : undefined}
+        onRetry={() => refetch()}
         rowKey={(a) => String(a.id)}
         empty="No audit entries."
         cols={[

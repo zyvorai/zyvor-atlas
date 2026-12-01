@@ -27,7 +27,8 @@ const AT_RISK_RPO_MULTIPLE: i64 = 4;
 pub struct VolumeProtectionStatus {
     pub volume_id: String,
     pub volume_name: String,
-    /// "Ceph RBD" / "CephFS" / "Ceph RGW", derived from the volume's kind.
+    /// What stores the volume, from its backend and kind: "Ceph RBD", "CephFS", "Ceph RGW",
+    /// "Atlas Native block", "NFS", "ZFS" and so on.
     pub storage_backend: String,
     pub replication_factor: Option<i64>,
     pub last_snapshot_at: Option<String>,
@@ -90,12 +91,45 @@ fn parse_ts(ts: &str) -> Option<chrono::DateTime<Utc>> {
         .map(|dt| dt.with_timezone(&Utc))
 }
 
-fn storage_backend_label(kind: atlas_api_types::VolumeKind) -> &'static str {
-    match kind {
-        atlas_api_types::VolumeKind::Block => "Ceph RBD",
-        atlas_api_types::VolumeKind::Filesystem => "CephFS",
-        atlas_api_types::VolumeKind::Object => "Ceph RGW",
-    }
+/// `backend_type` is the stored `storage_backends.backend_type`; a volume without a known backend
+/// is taken to be on Ceph, the default backend.
+fn storage_backend_label(backend_type: Option<&str>, kind: atlas_api_types::VolumeKind) -> String {
+    use atlas_api_types::VolumeKind::{Block, Filesystem, Object};
+    let label = match backend_type {
+        None | Some("ceph") => match kind {
+            Block => "Ceph RBD",
+            Filesystem => "CephFS",
+            Object => "Ceph RGW",
+        },
+        Some("native") => match kind {
+            Block => "Atlas Native block",
+            Filesystem => "Atlas Native filesystem",
+            Object => "Atlas Native",
+        },
+        Some("nfs") => "NFS",
+        Some("zfs") => "ZFS",
+        Some("longhorn") => "Longhorn",
+        Some("san") => "SAN",
+        Some("cloud_block") => "Cloud block",
+        Some("weka") => "WEKA",
+        Some("macos") => "macOS disk",
+        Some(other) => other,
+    };
+    label.to_string()
+}
+
+async fn backend_types_by_volume(pool: &AnyPool) -> Result<HashMap<String, String>> {
+    let rows = sqlx::query(
+        "SELECT v.id AS volume_id, b.backend_type AS backend_type
+         FROM storage_volumes v
+         JOIN storage_backends b ON b.id = v.backend_id",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|r| (r.get("volume_id"), r.get("backend_type")))
+        .collect())
 }
 
 /// Everything needed to compute a fleet's worth of protection statuses, fetched once (not
@@ -108,6 +142,7 @@ struct Context {
     mirrors_by_volume: HashMap<String, serde_json::Value>,
     schedules_by_volume: HashMap<String, Vec<SnapshotSchedule>>,
     policy_targets: HashMap<String, (Option<i64>, Option<i64>)>,
+    backend_types: HashMap<String, String>,
 }
 
 async fn build_context(pool: &AnyPool) -> Result<Context> {
@@ -137,7 +172,9 @@ async fn build_context(pool: &AnyPool) -> Result<Context> {
             .push(s);
     }
     let policy_targets = policy_targets_by_volume(pool).await?;
+    let backend_types = backend_types_by_volume(pool).await?;
     Ok(Context {
+        backend_types,
         pools,
         latest_snapshot,
         latest_backup,
@@ -274,7 +311,10 @@ fn compute(v: &atlas_api_types::StorageVolume, ctx: &Context) -> VolumeProtectio
     VolumeProtectionStatus {
         volume_id: v.id.clone(),
         volume_name: v.name.clone(),
-        storage_backend: storage_backend_label(v.kind).to_string(),
+        storage_backend: storage_backend_label(
+            ctx.backend_types.get(&v.id).map(String::as_str),
+            v.kind,
+        ),
         replication_factor,
         last_snapshot_at: last_snapshot.and_then(|s| s.created_at.clone()),
         last_backup_at: last_backup.and_then(|b| b.created_at.clone()),
@@ -595,5 +635,39 @@ mod tests {
             status.verdict_reasons
         );
         assert_eq!(status.rpo_target_source, "none");
+    }
+
+    #[tokio::test]
+    async fn the_label_names_the_backend_that_stores_the_volume() {
+        let pool = temp_db().await;
+        seed_volume(&pool, "on-ceph", None).await;
+        for (backend, kind) in [("native", "block"), ("nfs", "filesystem")] {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                // Only the two literals above are interpolated.
+                "INSERT INTO storage_backends (id, backend_type, mode, name, status)
+                 VALUES ('bkd_{backend}', '{backend}', 'managed_rook', '{backend}', 'active')"
+            )))
+            .execute(&pool)
+            .await
+            .unwrap();
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "INSERT INTO storage_volumes (id, tenant_id, backend_id, name, kind, size_bytes, state)
+                 VALUES ('on-{backend}', 'global', 'bkd_{backend}', 'on-{backend}', '{kind}', 1, 'available')"
+            )))
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        for (volume, label) in [
+            ("on-ceph", "Ceph RBD"),
+            ("on-native", "Atlas Native block"),
+            ("on-nfs", "NFS"),
+        ] {
+            let status = volume_protection_status(&pool, volume)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(status.storage_backend, label, "{volume}");
+        }
     }
 }

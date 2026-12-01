@@ -28,6 +28,8 @@ describe("routes", () => {
     expect(viewerIds.has("volumes")).toBe(false);
     expect(viewerIds.has("tenants")).toBe(false);
     expect(viewerIds.has("ops-advisor")).toBe(false);
+    // The gateway answers a viewer with 403 on these.
+    for (const id of ["protection", "activity", "audit"]) expect(viewerIds.has(id)).toBe(false);
   });
 
   it("navSections lists every visible page once, role-filtered", () => {

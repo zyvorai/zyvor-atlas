@@ -11,6 +11,8 @@ import { confirmThen, del } from "../ui/confirm";
 import { Table } from "../ui/Table";
 import { fmtBytes, gib } from "../lib/format";
 import { EmptyState } from "../graphics";
+import { useUi } from "../store/ui";
+import { ROLE_ADMIN } from "../lib/auth";
 import { UsageCell } from "./Volumes";
 import "./Rbd.css";
 
@@ -22,6 +24,8 @@ export default function Rbd() {
   const rbdPools = (pools || []).filter((p) => p.kind?.toLowerCase() === "rbd");
   const inv = useInvalidate();
   const refetch = () => inv("rbd");
+  // The gateway lets only an admin delete an image.
+  const admin = useUi((s) => s.roleLevel >= ROLE_ADMIN);
   const [create, setCreate] = useState(false);
   const [modal, setModal] = useState<{ img: string; kind: string } | null>(null);
   const [snapImg, setSnapImg] = useState<string | null>(null);
@@ -114,7 +118,9 @@ export default function Rbd() {
               <Button size="sm" onClick={() => setModal({ img, kind: "clone" })}>Clone</Button>
               <Button size="sm" onClick={() => setModal({ img, kind: "resize" })}>Resize</Button>
               <Button size="sm" onClick={() => confirmThen({ title: `Flatten ${img}?`, message: "Detaches the clone from its parent (copies all data).", confirmLabel: "Flatten" }, () => submitJob("post", `/rbd-images/${pool}/${img}/flatten`, {}, `flatten ${img}`, refetch))}>Flatten</Button>
-              <Button size="sm" variant="danger" onClick={() => del(`image ${img}`, () => submitJob("delete", `/rbd-images/${pool}/${img}`, null, `delete ${img}`, refetch))}>Delete</Button>
+              {admin && (
+                <Button size="sm" variant="danger" onClick={() => del(`image ${img}`, () => submitJob("delete", `/rbd-images/${pool}/${img}`, null, `delete ${img}`, refetch))}>Delete</Button>
+              )}
             </>
           )}
         />

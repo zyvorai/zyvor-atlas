@@ -571,6 +571,7 @@ function AgentToast() {
 }
 
 let welcomed = false;
+const WELCOMED_KEY = "atlas.welcomed";
 
 const SHORTCUTS: [string, string][] = [
   ["H", "Go to Overview"],
@@ -636,8 +637,10 @@ export function Shell() {
     if (label) document.title = `Atlas · ${label}`;
   }, [loc.pathname]);
   useEffect(() => {
-    if (!welcomed) {
+    if (!welcomed && !sessionStorage.getItem(WELCOMED_KEY)) {
       welcomed = true;
+      // Kept for the browser session, so reloading the page does not greet again.
+      sessionStorage.setItem(WELCOMED_KEY, "1");
       import("../api/client").then((c) => c.toast("Welcome to Atlas Storage Center", "ok"));
     }
   }, []);

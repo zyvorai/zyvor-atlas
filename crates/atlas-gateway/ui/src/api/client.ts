@@ -96,6 +96,12 @@ export function watchJob(jobId: string, label: string, onDone?: () => void) {
     setTimeout(() => useUi.getState().clearDoneJobs(), 4000);
   };
 
+  // EventSource cannot send the Authorization header, so a console that holds a token polls.
+  if (useUi.getState().token) {
+    void pollJob(jobId, label, finish);
+    return;
+  }
+
   try {
     const es = new EventSource(`${API_BASE}/jobs/${jobId}/watch`);
     es.addEventListener("job", (ev) => {

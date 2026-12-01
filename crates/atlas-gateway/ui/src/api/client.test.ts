@@ -1,7 +1,8 @@
 // Copyright (c) 2026 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
-import { describe, expect, it } from "vitest";
-import { apiError, isUnauthorized, jobIdOf } from "./client";
+import { describe, expect, it, vi } from "vitest";
+import { useUi } from "../store/ui";
+import { apiError, http, isUnauthorized, jobIdOf, watchJob } from "./client";
 
 describe("apiError", () => {
   it("prefers gateway error envelope", () => {
@@ -28,5 +29,26 @@ describe("jobIdOf", () => {
     expect(jobIdOf({ job_id: "job_1" })).toBe("job_1");
     expect(jobIdOf({ resource: { job_id: "job_2" } })).toBe("job_2");
     expect(jobIdOf({})).toBeUndefined();
+  });
+});
+
+describe("watchJob", () => {
+  it("polls instead of opening an EventSource when the console holds a token", async () => {
+    vi.useFakeTimers();
+    const opened = vi.fn();
+    vi.stubGlobal("EventSource", opened);
+    const get = vi.spyOn(http, "get").mockResolvedValue({ data: { state: "succeeded", progress_percent: 100 } } as never);
+    useUi.setState({ token: "a.b.c" });
+    const done = vi.fn();
+    watchJob("job_1", "snapshot", done);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(opened).not.toHaveBeenCalled();
+    expect(get).toHaveBeenCalledWith("/jobs/job_1");
+    expect(done).toHaveBeenCalled();
+    await vi.runAllTimersAsync();
+    useUi.setState({ token: "" });
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 });

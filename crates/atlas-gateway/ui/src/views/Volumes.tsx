@@ -8,8 +8,10 @@ import { useBackends, useBuckets, useInvalidate, useVolumes } from "../api/hooks
 import type { StorageVolume } from "../api/types";
 import { depth, depthWidth } from "../lib/depth";
 import { fmtBytes, gib, stateKind } from "../lib/format";
+import { noSizeLimit, volumeActions } from "../lib/volumeActions";
+import { useUi } from "../store/ui";
 import { del } from "../ui/confirm";
-import { Badge, Button, FormModal, SlideOver } from "../ui/kit";
+import { Badge, Button, FormModal, SlideOver, type FormField } from "../ui/kit";
 import { ListPage } from "../ui/templates/ListPage";
 import { useDismiss } from "../ui/useDismiss";
 import { navCrumbs } from "../nav/routes";
@@ -19,6 +21,14 @@ import "./Volumes.css";
 const POLICIES = ["database", "production", "development", "shared", "ai"];
 const STATES = ["bound", "available", "creating", "deleting", "failed"] as const;
 const KINDS = ["block", "filesystem", "object"] as const;
+const TARGETS = [
+  { value: "kubernetes", label: "Kubernetes (Ceph)" },
+  { value: "native", label: "Atlas Native" },
+];
+const NATIVE_KINDS = [
+  { value: "block", label: "Block" },
+  { value: "filesystem", label: "Filesystem" },
+];
 /** Capacity turns amber and red at the same points as lib/depth.ts. */
 const FILL = { warnAt: 75, failAt: 90 };
 
@@ -52,6 +62,8 @@ export default function Volumes() {
   const secondaryCount = [kind, backend, tenant].filter(Boolean).length;
   const { data: vols } = useVolumes(state || undefined, tenant || undefined, backend || undefined, kind || undefined);
   const { data: backends } = useBackends();
+  const roleLevel = useUi((s) => s.roleLevel);
+  const native = (backends || []).some((b) => b.backend_type === "native" && !b.cordoned);
   const inv = useInvalidate();
   const refetch = () => inv("volumes", "summary");
   const exportCsv = async () => {
@@ -87,14 +99,11 @@ export default function Volumes() {
       return n;
     });
   const toggleAll = (keys: string[]) => setPicked((s) => (keys.every((k) => s.has(k)) ? new Set() : new Set(keys)));
+  const deletable = (vols || []).filter((v) => picked.has(v.id) && volumeActions(v, roleLevel).remove);
   const bulkDelete = () =>
-    del(`${picked.size} volume(s)`, () => {
-      const ids = [...picked];
+    del(`${deletable.length} volume(s)`, () => {
       setPicked(new Set());
-      ids.forEach((id) => {
-        const v = vols?.find((x) => x.id === id);
-        submitJob("delete", `/volumes/${id}?force=true`, null, `delete ${v?.name || id}`, refetch);
-      });
+      deletable.forEach((v) => submitJob("delete", `/volumes/${v.id}?force=true`, null, `delete ${v.name}`, refetch));
     });
 
   const [params, setParams] = useSearchParams();
@@ -300,9 +309,11 @@ export default function Volumes() {
           {picked.size > 0 ? (
             <>
               <span className="at-sub vl-bar-note">{picked.size} selected</span>
-              <button type="button" className="at-btn compact" onClick={bulkDelete}>
-                Delete selected
-              </button>
+              {deletable.length > 0 && (
+                <button type="button" className="at-btn compact" onClick={bulkDelete}>
+                  Delete selected
+                </button>
+              )}
               <button type="button" className="at-btn compact" onClick={() => setPicked(new Set())}>
                 Clear
               </button>
@@ -348,6 +359,7 @@ export default function Volumes() {
               </thead>
               <tbody>
                 {sorted.map((v) => {
+                  const can = volumeActions(v, roleLevel);
                   return (
                     <tr
                       key={v.id}
@@ -369,9 +381,9 @@ export default function Volumes() {
                         </button>
                       </td>
                       <td>{v.kind}</td>
-                      <td className="mono">{fmtBytes(v.size_bytes)}</td>
+                      <td className="mono">{noSizeLimit(v) ? "No limit" : fmtBytes(v.size_bytes)}</td>
                       <td>
-                        <UsageCell used={v.used_bytes} size={v.size_bytes} />
+                        <UsageCell used={v.used_bytes} size={noSizeLimit(v) ? null : v.size_bytes} />
                       </td>
                       <td>
                         <Badge kind={stateKind(v.state)} dot>
@@ -386,26 +398,34 @@ export default function Volumes() {
                       </td>
                       <td onClick={(e) => e.stopPropagation()}>
                         <div className="at-row-actions">
-                          <button type="button" className="at-act" onClick={() => setModal({ v, kind: "snapshot" })}>
-                            Snapshot
-                          </button>
-                          <button type="button" className="at-act" onClick={() => setModal({ v, kind: "expand" })}>
-                            Expand
-                          </button>
-                          <button type="button" className="at-act" onClick={() => setModal({ v, kind: "schedule" })}>
-                            Schedule
-                          </button>
-                          <button
-                            type="button"
-                            className="at-act danger"
-                            onClick={() =>
-                              del(`volume ${v.name}`, () =>
-                                submitJob("delete", `/volumes/${v.id}?force=true`, null, `delete ${v.name}`, refetch),
-                              )
-                            }
-                          >
-                            Delete
-                          </button>
+                          {can.snapshot && (
+                            <button type="button" className="at-act" onClick={() => setModal({ v, kind: "snapshot" })}>
+                              Snapshot
+                            </button>
+                          )}
+                          {can.expand && (
+                            <button type="button" className="at-act" onClick={() => setModal({ v, kind: "expand" })}>
+                              Expand
+                            </button>
+                          )}
+                          {can.schedule && (
+                            <button type="button" className="at-act" onClick={() => setModal({ v, kind: "schedule" })}>
+                              Schedule
+                            </button>
+                          )}
+                          {can.remove && (
+                            <button
+                              type="button"
+                              className="at-act danger"
+                              onClick={() =>
+                                del(`volume ${v.name}`, () =>
+                                  submitJob("delete", `/volumes/${v.id}?force=true`, null, `delete ${v.name}`, refetch),
+                                )
+                              }
+                            >
+                              Delete
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -422,28 +442,40 @@ export default function Volumes() {
         onClose={() => setCreateOpen(false)}
         title="Create volume"
         submitLabel="Create"
-        fields={[
-          { name: "name", label: "Name", placeholder: "my-volume" },
-          { name: "tenant_id", label: "Tenant", value: "default" },
-          { name: "size_gib", label: "Size (GiB)", type: "number", value: "1", min: 1 },
-          { name: "policy", label: "Policy (intent)", options: POLICIES.map((p) => ({ value: p, label: p })) },
-          { name: "namespace", label: "Namespace", value: "default" },
-        ]}
-        onSubmit={(v) =>
-          submitJob(
-            "post",
-            "/volumes",
-            {
-              tenant_id: v.tenant_id,
-              name: v.name,
-              size_bytes: gib(+v.size_gib),
-              policy: v.policy,
-              kubernetes: { namespace: v.namespace },
-            },
-            `create ${v.name}`,
-            refetch,
-          )
-        }
+        fields={(vals): FormField[] => {
+          const onNative = native && vals.target === "native";
+          const size: FormField = { name: "size_gib", label: "Size (GiB)", type: "number", value: "1", min: 1 };
+          return [
+            { name: "name", label: "Name", placeholder: "my-volume" },
+            { name: "tenant_id", label: "Tenant", value: "default" },
+            ...(native ? [{ name: "target", label: "Create on", options: TARGETS }] : []),
+            ...(onNative
+              ? [
+                  { name: "kind", label: "Volume kind", options: NATIVE_KINDS },
+                  // A native filesystem has no size limit, so there is nothing to ask for.
+                  ...(vals.kind === "filesystem" ? [] : [size]),
+                ]
+              : [
+                  size,
+                  { name: "policy", label: "Policy (intent)", options: POLICIES.map((p) => ({ value: p, label: p })) },
+                  { name: "namespace", label: "Namespace", value: "default" },
+                ]),
+          ];
+        }}
+        onSubmit={(v) => {
+          const volume = { tenant_id: v.tenant_id, name: v.name };
+          const body =
+            native && v.target === "native"
+              ? {
+                  ...volume,
+                  kind: v.kind,
+                  // The gateway requires a size; a filesystem ignores it.
+                  size_bytes: gib(v.kind === "filesystem" ? 1 : +v.size_gib),
+                  kubernetes: { backend_id: "bkd_native", create_pvc: false },
+                }
+              : { ...volume, size_bytes: gib(+v.size_gib), policy: v.policy, kubernetes: { namespace: v.namespace } };
+          return submitJob("post", "/volumes", body, `create ${v.name}`, refetch);
+        }}
       />
 
       {modal?.kind === "snapshot" && (
@@ -545,6 +577,7 @@ export default function Volumes() {
 
 function VolumeDrawer({ vol, onClose, refetch }: { vol: StorageVolume | null; onClose: () => void; refetch: () => void }) {
   const inv = useInvalidate();
+  const roleLevel = useUi((s) => s.roleLevel);
   const [bindings, setBindings] = useState<any[] | null>(null);
   const [labels, setLabels] = useState<Record<string, string> | null>(null);
   const [lk, setLk] = useState("");
@@ -563,12 +596,18 @@ function VolumeDrawer({ vol, onClose, refetch }: { vol: StorageVolume | null; on
     <SlideOver open={!!vol} onClose={close} title={<span className="mono">{vol.name}</span>} width={480}>
       <div className="space-y-4 text-sm">
         <div>
-          <CapacityRing label="Volume usage" usedBytes={vol.used_bytes} totalBytes={vol.size_bytes} size={168} {...FILL} />
+          <CapacityRing
+            label="Volume usage"
+            usedBytes={vol.used_bytes}
+            totalBytes={noSizeLimit(vol) ? null : vol.size_bytes}
+            size={168}
+            {...FILL}
+          />
         </div>
         <div className="grid grid-cols-2 gap-2">
           <Kv k="ID" v={vol.id} mono />
           <Kv k="Kind" v={vol.kind} />
-          <Kv k="Size" v={fmtBytes(vol.size_bytes)} />
+          <Kv k="Size" v={noSizeLimit(vol) ? "No limit" : fmtBytes(vol.size_bytes)} />
           <Kv k="Used" v={vol.used_bytes != null ? fmtBytes(vol.used_bytes) : "—"} />
           <Kv k="State" v={vol.state} />
           <Kv k="Class" v={vol.storage_class_name || "—"} mono />
@@ -624,19 +663,21 @@ function VolumeDrawer({ vol, onClose, refetch }: { vol: StorageVolume | null; on
             <span className="text-muted-foreground">none</span>
           )}
         </div>
-        <div className="flex gap-2 pt-2">
-          <Button
-            variant="danger"
-            onClick={() =>
-              del(`volume ${vol.name}`, () => {
-                submitJob("delete", `/volumes/${vol.id}?force=true`, null, `delete ${vol.name}`, refetch);
-                close();
-              })
-            }
-          >
-            Delete volume
-          </Button>
-        </div>
+        {volumeActions(vol, roleLevel).remove && (
+          <div className="flex gap-2 pt-2">
+            <Button
+              variant="danger"
+              onClick={() =>
+                del(`volume ${vol.name}`, () => {
+                  submitJob("delete", `/volumes/${vol.id}?force=true`, null, `delete ${vol.name}`, refetch);
+                  close();
+                })
+              }
+            >
+              Delete volume
+            </Button>
+          </div>
+        )}
       </div>
     </SlideOver>
   );
