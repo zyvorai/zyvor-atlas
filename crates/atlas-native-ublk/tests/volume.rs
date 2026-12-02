@@ -639,3 +639,176 @@ fn volumes_in_every_metadata_group_work() {
         }
     }
 }
+
+/// A node that answers the open handshake and the data routes from a script: what a write gets
+/// is `write_answer` (`None` serves it normally), reads get zeros unless `full_reads` is set.
+/// Counts the PUTs it saw.
+struct ScriptedNode {
+    url: String,
+    full_reads: Arc<AtomicBool>,
+    puts: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+fn scripted_node(write_answer: Option<&'static str>) -> ScriptedNode {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let listener = bind();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let puts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = puts.clone();
+    let full_reads = Arc::new(AtomicBool::new(false));
+    let reads = full_reads.clone();
+    thread::spawn(move || {
+        for s in listener.incoming() {
+            let Ok(s) = s else { continue };
+            let counter = counter.clone();
+            let reads = reads.clone();
+            thread::spawn(move || {
+                let mut out = s.try_clone().unwrap();
+                let mut input = BufReader::new(s);
+                loop {
+                    let mut line = String::new();
+                    if input.read_line(&mut line).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    let mut parts = line.split_whitespace();
+                    let (method, path) = (
+                        parts.next().unwrap_or("").to_string(),
+                        parts.next().unwrap_or("").to_string(),
+                    );
+                    let mut content_length = 0usize;
+                    loop {
+                        let mut h = String::new();
+                        input.read_line(&mut h).unwrap();
+                        if h.trim().is_empty() {
+                            break;
+                        }
+                        if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") {
+                            content_length = v.trim().parse().unwrap();
+                        }
+                    }
+                    let mut body = vec![0u8; content_length];
+                    input.read_exact(&mut body).unwrap();
+                    let full =
+                        r#"{"code":"no_space","message":"cluster is full","cluster_full":true}"#;
+                    let plain = r#"{"code":"no_space","message":"one replica is full"}"#;
+                    let canned = |a: &'static str| {
+                        let (status, body) = if a == "full" {
+                            (503, full)
+                        } else {
+                            (503, plain)
+                        };
+                        (status, body.as_bytes().to_vec())
+                    };
+                    let (status, payload) = if path.contains("/data") {
+                        if method == "PUT" {
+                            counter.fetch_add(1, Ordering::SeqCst);
+                            write_answer.map_or((200, Vec::new()), canned)
+                        } else {
+                            let len: usize = path
+                                .split("len=")
+                                .nth(1)
+                                .and_then(|l| l.split('&').next())
+                                .and_then(|l| l.parse().ok())
+                                .unwrap_or(0);
+                            if reads.load(Ordering::SeqCst) && len > 0 {
+                                canned("full")
+                            } else {
+                                (200, vec![0u8; len])
+                            }
+                        }
+                    } else if path == "/v1/volumes" {
+                        let size = 4 * BLOCK;
+                        (
+                            200,
+                            json!({"volumes": [{"id": "v", "size_bytes": size}]})
+                                .to_string()
+                                .into_bytes(),
+                        )
+                    } else {
+                        (
+                            200,
+                            json!({"layout": {"extent_bytes": 1 << 20}})
+                                .to_string()
+                                .into_bytes(),
+                        )
+                    };
+                    let head = format!(
+                        "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n",
+                        payload.len()
+                    );
+                    if out.write_all(head.as_bytes()).is_err() || out.write_all(&payload).is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    ScriptedNode {
+        url,
+        full_reads,
+        puts,
+    }
+}
+
+fn scripted_volume(node: &ScriptedNode, cfg: VolumeConfig) -> Volume {
+    let mut c = ClientConfig::new(vec![node.url.clone()]);
+    c.retry_for = WAIT;
+    c.request_timeout = Duration::from_secs(5);
+    Volume::open(Client::new(c).unwrap(), "v", cfg).unwrap()
+}
+
+#[test]
+fn a_write_on_a_full_cluster_fails_with_enospc_after_the_grace() {
+    let node = scripted_node(Some("full"));
+    let grace = Duration::from_millis(400);
+    let v = scripted_volume(
+        &node,
+        VolumeConfig {
+            full_grace: grace,
+            io_timeout: Some(Duration::from_secs(30)),
+            ..config()
+        },
+    );
+    let started = Instant::now();
+    assert_eq!(v.write(0, &pattern(1, BLOCK)), Err(libc::ENOSPC));
+    let took = started.elapsed();
+    assert!(took >= grace && took < Duration::from_secs(10), "{took:?}");
+    // It kept asking during the grace instead of failing on the first answer.
+    assert!(node.puts.load(Ordering::SeqCst) > 1);
+}
+
+#[test]
+fn a_plain_503_write_is_still_retried_until_the_timeout() {
+    // `no_space` without `cluster_full` is one replica's disk: an election may find room.
+    let node = scripted_node(Some("plain"));
+    let v = scripted_volume(
+        &node,
+        VolumeConfig {
+            full_grace: Duration::from_millis(100),
+            io_timeout: Some(Duration::from_secs(1)),
+            ..config()
+        },
+    );
+    let started = Instant::now();
+    assert_eq!(v.write(0, &pattern(1, BLOCK)), Err(libc::EIO));
+    assert!(started.elapsed() >= Duration::from_millis(900));
+}
+
+#[test]
+fn a_read_on_a_full_cluster_never_reports_enospc() {
+    let node = scripted_node(Some("full"));
+    let v = scripted_volume(
+        &node,
+        VolumeConfig {
+            full_grace: Duration::from_millis(100),
+            io_timeout: Some(Duration::from_secs(1)),
+            ..config()
+        },
+    );
+    assert_eq!(v.read(0, BLOCK as u64).unwrap(), vec![0u8; BLOCK]);
+    node.full_reads.store(true, Ordering::SeqCst);
+    // Reads ignore the grace: they retry to the timeout and fail as a plain I/O error.
+    let started = Instant::now();
+    assert_eq!(v.read(0, BLOCK as u64), Err(libc::EIO));
+    assert!(started.elapsed() >= Duration::from_millis(900));
+}
