@@ -410,3 +410,15 @@ button.at-theme-item:hover {
   height: 44px;
   border-radius: 12px;
 }
+
+/* A failed submit keeps its reason inside the form; the toast alone fades away. */
+.at-form-error {
+  margin-bottom: var(--a-s3);
+  padding: var(--a-s2) var(--a-s3);
+  border: 1px solid var(--a-fail);
+  border-radius: 8px;
+  color: var(--a-fail);
+  font-size: 13px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}

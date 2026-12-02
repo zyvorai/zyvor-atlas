@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 import { describe, expect, it, vi } from "vitest";
 import { useUi } from "../store/ui";
-import { apiError, explainError, http, isUnauthorized, jobIdOf, onToast, watchJob, type Toast } from "./client";
+import { apiError, explainError, http, isUnauthorized, jobIdOf, kubeUnavailable, noteWriteError, onToast, watchJob, type Toast } from "./client";
 
 describe("apiError", () => {
   it("prefers gateway error envelope", () => {
@@ -25,6 +25,31 @@ describe("explainError", () => {
     expect(explainError("quota exceeded")).toBe("quota exceeded");
     const guided = "no Kubernetes cluster is attached (set KUBECONFIG)";
     expect(explainError(guided)).toBe(guided);
+  });
+});
+
+describe("actionable native errors", () => {
+  const err = (message: string, status?: number) => ({ response: { status, data: { error: { message } } } });
+  it("explains a full cluster", () => {
+    expect(apiError(err("cluster_full: no space left", 507))).toMatch(/out of space: delete unused volumes/);
+    expect(explainError("replica stopped: no_space")).toMatch(/add capacity/);
+  });
+  it("explains EIO and says the outcome is unknown", () => {
+    expect(explainError("write failed: EIO")).toMatch(/may not have completed/);
+  });
+  it("explains a 503 with a retry hint", () => {
+    expect(apiError(err("native node unreachable", 503))).toMatch(/Wait a moment and retry/);
+  });
+  it("explains Kubernetes unavailable and a network error", () => {
+    expect(apiError(err("Kubernetes unavailable", 503))).toMatch(/no Kubernetes cluster attached/);
+    expect(apiError({ code: "ERR_NETWORK", message: "Network Error" })).toMatch(/Can't reach the gateway/);
+  });
+  it("remembers that Kubernetes is missing", () => {
+    expect(kubeUnavailable()).toBe(false);
+    noteWriteError(err("quota exceeded"));
+    expect(kubeUnavailable()).toBe(false);
+    noteWriteError(err("Kubernetes unavailable", 503));
+    expect(kubeUnavailable()).toBe(true);
   });
 });
 

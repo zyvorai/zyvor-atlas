@@ -69,17 +69,62 @@ http.interceptors.response.use(
 
 // Normalize the gateway's `{error:{message}}` envelope into a readable Error.
 export function apiError(e: unknown): string {
-  const anyE = e as { response?: { data?: { error?: { message?: string } } }; message?: string };
-  return explainError(anyE?.response?.data?.error?.message || anyE?.message || "request failed");
+  const anyE = e as {
+    response?: { status?: number; data?: { error?: { message?: string; code?: string } } };
+    message?: string;
+    code?: string;
+  };
+  const env = anyE?.response?.data?.error;
+  const raw = env?.message || anyE?.message || "request failed";
+  // No response at all: the gateway itself was unreachable (axios says "Network Error").
+  if (anyE && !anyE.response && (anyE.code === "ERR_NETWORK" || /^network error$/i.test(raw))) {
+    return "Can't reach the gateway. Check your connection or that the gateway is running, then try again.";
+  }
+  return explainError(raw, anyE?.response?.status);
 }
 
 /** Append what to do next to gateway messages that are accurate but give no way forward. */
-export function explainError(msg: string): string {
+export function explainError(msg: string, status?: number): string {
+  const end = (s: string) => s.replace(/[.\s]+$/, "");
   if (/no kubernetes cluster (is )?attached/i.test(msg) && !/KUBECONFIG/.test(msg)) {
-    return `${msg.replace(/[.\s]+$/, "")}. Give the gateway a kubeconfig (KUBECONFIG, or run it in-cluster) to manage Kubernetes and Rook resources; atlas-native volumes need none.`;
+    return `${end(msg)}. Give the gateway a kubeconfig (KUBECONFIG, or run it in-cluster) to manage Kubernetes and Rook resources; atlas-native volumes need none.`;
+  }
+  if (/^kubernetes unavailable$/i.test(end(msg))) {
+    return "This gateway has no Kubernetes cluster attached, so it can't change volumes that are Kubernetes claims. Give it a kubeconfig (KUBECONFIG, or run it in-cluster); atlas-native volumes need none.";
+  }
+  if (/no[_ ]space|cluster[_ ]full|ENOSPC|out of space/i.test(msg)) {
+    return `${end(msg)}. The native cluster is out of space: delete unused volumes or snapshots, or add capacity, then retry. Nothing was changed.`;
+  }
+  if (/\bEIO\b|input\/output error/i.test(msg)) {
+    return `${end(msg)}. A storage device or replica failed the write. Check the Native cluster panel for stopped replicas or failing disks before retrying; the operation may not have completed.`;
+  }
+  if (status === 503 || /service unavailable|no leader|not ready|replica stopped/i.test(msg)) {
+    return `${end(msg)}. The service is temporarily unavailable (a node is restarting or has lost its leader). Wait a moment and retry; if it persists, see the Native cluster panel.`;
   }
   return msg;
 }
+
+// Set once a write is refused because the gateway has no Kubernetes cluster (fake stack, or no
+// kubeconfig): the console then shows Kubernetes-claim actions disabled with the reason instead of
+// letting every click fail the same way. It is a hint for this tab only; a reload re-learns it.
+let kubeDown = false;
+const kubeSubs = new Set<() => void>();
+export const kubeUnavailable = () => kubeDown;
+export function onKubeUnavailable(fn: () => void): () => void {
+  kubeSubs.add(fn);
+  return () => {
+    kubeSubs.delete(fn);
+  };
+}
+export function noteWriteError(e: unknown) {
+  const raw = (e as { response?: { data?: { error?: { message?: string } } } })?.response?.data?.error?.message || "";
+  if (!kubeDown && (/^kubernetes unavailable/i.test(raw) || /no kubernetes cluster (is )?attached/i.test(raw))) {
+    kubeDown = true;
+    kubeSubs.forEach((f) => f());
+  }
+}
+export const KUBE_DOWN_REASON =
+  "This gateway has no Kubernetes cluster attached, so it can't change Kubernetes-claim volumes. Give it a kubeconfig, or use an atlas-native volume.";
 
 export function isUnauthorized(e: unknown): boolean {
   return (e as { response?: { status?: number } })?.response?.status === 401;
@@ -191,6 +236,7 @@ export async function submitJob(
     // A 401 already gets its own explanation + login redirect from the response interceptor above;
     // piling on a second, request-specific toast ("create: invalid token: InvalidToken") just as the
     // screen is about to change is confusing rather than helpful.
+    noteWriteError(e);
     if (!isUnauthorized(e)) toast(`${label}: ${apiError(e)}`, "err");
     throw e;
   }
@@ -204,6 +250,7 @@ export async function submit(method: "post" | "put" | "delete", path: string, bo
     after?.();
     return data;
   } catch (e) {
+    noteWriteError(e);
     if (!isUnauthorized(e)) toast(`${label}: ${apiError(e)}`, "err");
     throw e;
   }

@@ -27,3 +27,6 @@ export const ADMIN_ONLY_DELETE = "Only an admin can delete volumes. Ask an admin
  *  reason rather than leaving it out, so an operator learns why it is missing. */
 export const deleteNeedsAdmin = (v: StorageVolume, roleLevel: number) =>
   roleLevel < ROLE_ADMIN && (isNative(v) || !!(v.pvc_name && v.kubernetes_namespace));
+
+/** Volumes whose writes go through Kubernetes (a claim that is not atlas-native). */
+export const needsKubernetes = (v: StorageVolume) => !isNative(v) && !!(v.pvc_name && v.kubernetes_namespace);

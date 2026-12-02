@@ -15,6 +15,12 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 - `--identity-file` of `atlas-native-mount`, `atlas-native-s3`, `atlas-native-csi` and `atlas-native-ublk` can be given twice (certificate file, then key file) so a cert-manager Secret is used as is; one combined PEM still works. `atlas-native-replicate` gains `--source-identity-file` and `--target-identity-file`.
 - Tests: `crates/atlas-native-fuse/tests/mtls.rs` (in-process node requiring client certificates) and `scripts/helm-native-mtls-check.sh` (helm render assertions). Not yet run live on a cluster. See `docs/NATIVE_NODE.md`, "Client certificates for the gateways".
 
+### Fixed (console UX)
+
+- Failed writes now explain themselves: out-of-space (`no_space`/`cluster_full`), `EIO`, 503/no-leader and an unreachable gateway each get a next step, and a refused write stays visible inside the form (not only in a fading toast).
+- Once a write is refused because the gateway has no Kubernetes cluster (the fake stack), Kubernetes-claim volume actions (snapshot, expand, schedule, delete) show disabled with the reason instead of failing on every click.
+- Clicking the nav link of the page you are already on (Volumes, Snapshots) refetches the list.
+
 ### Added (docs)
 
 - Two reference pages: `docs/ATLASCTL.md` (all 141 `atlasctl` commands with arguments, REST endpoints, global flags and exit codes) and `docs/CONFIGURATION.md` (all 201 `ATLAS_*` environment variables read by the gateway, agents and `atlasctl`, with defaults, secrets and fake/real driver modes). Linked from the README and `docs/README.md`.

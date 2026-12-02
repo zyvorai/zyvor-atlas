@@ -3,12 +3,12 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { ChevronDown, ChevronUp, Download, Plus, RefreshCw, SlidersHorizontal } from "lucide-react";
-import { apiError, http, isUnauthorized, submit, submitJob, toast } from "../api/client";
-import { useBackends, useBuckets, useInvalidate, useVolumesPage } from "../api/hooks";
+import { KUBE_DOWN_REASON, apiError, http, isUnauthorized, submit, submitJob, toast } from "../api/client";
+import { useBackends, useBuckets, useInvalidate, useKubeUnavailable, useRefetchOnNavigate, useVolumesPage } from "../api/hooks";
 import type { StorageVolume } from "../api/types";
 import { depth, depthWidth } from "../lib/depth";
 import { fmtBytes, gib, stateKind } from "../lib/format";
-import { ADMIN_ONLY_DELETE, deleteNeedsAdmin, noSizeLimit, volumeActions } from "../lib/volumeActions";
+import { ADMIN_ONLY_DELETE, deleteNeedsAdmin, needsKubernetes, noSizeLimit, volumeActions } from "../lib/volumeActions";
 import { useUi } from "../store/ui";
 import { del } from "../ui/confirm";
 import { Badge, Button, Copyable, FormModal, SlideOver, type FormField } from "../ui/kit";
@@ -79,11 +79,13 @@ export default function Volumes() {
     backend: backend || undefined,
     kind: kind || undefined,
   });
+  useRefetchOnNavigate(reloadVolumes);
   const vols = paged?.items;
   const total = paged?.total;
   useClampOffset(page.offset, page.limit, total, setPageOffset);
   const { data: backends } = useBackends();
   const roleLevel = useUi((s) => s.roleLevel);
+  const kubeDown = useKubeUnavailable();
   const native = (backends || []).some((b) => b.backend_type === "native" && !b.cordoned);
   const inv = useInvalidate();
   const refetch = () => inv("volumes", "summary");
@@ -394,6 +396,8 @@ export default function Volumes() {
               <tbody>
                 {sorted.map((v) => {
                   const can = volumeActions(v, roleLevel);
+                  const noKube = kubeDown && needsKubernetes(v);
+                  const noKubeProps = noKube ? { disabled: true, title: KUBE_DOWN_REASON } : {};
                   return (
                     <tr
                       key={v.id}
@@ -433,17 +437,17 @@ export default function Volumes() {
                       <td onClick={(e) => e.stopPropagation()}>
                         <div className="at-row-actions">
                           {can.snapshot && (
-                            <button type="button" className="at-act" onClick={() => setModal({ v, kind: "snapshot" })}>
+                            <button type="button" className="at-act" onClick={() => setModal({ v, kind: "snapshot" })} {...noKubeProps}>
                               Snapshot
                             </button>
                           )}
                           {can.expand && (
-                            <button type="button" className="at-act" onClick={() => setModal({ v, kind: "expand" })}>
+                            <button type="button" className="at-act" onClick={() => setModal({ v, kind: "expand" })} {...noKubeProps}>
                               Expand
                             </button>
                           )}
                           {can.schedule && (
-                            <button type="button" className="at-act" onClick={() => setModal({ v, kind: "schedule" })}>
+                            <button type="button" className="at-act" onClick={() => setModal({ v, kind: "schedule" })} {...noKubeProps}>
                               Schedule
                             </button>
                           )}
@@ -451,6 +455,7 @@ export default function Volumes() {
                             <button
                               type="button"
                               className="at-act danger"
+                              {...noKubeProps}
                               onClick={() =>
                                 del(`volume ${v.name}`, () =>
                                   submitJob("delete", `/volumes/${v.id}?force=true`, null, `delete ${v.name}`, refetch),

@@ -1,8 +1,10 @@
 // Copyright (c) 2026 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 // react-query hooks for the Atlas API. Queries auto-refetch; write helpers live in views.
+import { useEffect, useRef, useSyncExternalStore } from "react";
+import { useLocation } from "react-router-dom";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
-import { http } from "./client";
+import { http, kubeUnavailable, onKubeUnavailable } from "./client";
 import { useUi } from "../store/ui";
 import type {
   ActivityEvent, AlertRecord, AuditRow, BackupRecord, CephNodeDevice, ClusterHealthState, JobRecord, MetricForecast, MetricHistoryPoint, MetricSample, MetricsSummary, Osd,
@@ -22,6 +24,26 @@ function useApiQuery<T>(key: unknown[], path: string, refetch = 8000, enabled = 
     refetchInterval: () => (useUi.getState().paused ? false : refetch),
     enabled,
   });
+}
+
+/**
+ * Refetch when the user navigates to the page they are already on (clicking its nav link again).
+ * react-router gives every navigation a new `location.key`, even to the same path; the first render
+ * is skipped because the query already fetches on mount.
+ */
+export function useRefetchOnNavigate(refetch: () => unknown) {
+  const { key } = useLocation();
+  const seen = useRef(key);
+  const fn = useRef(refetch);
+  useEffect(() => {
+    fn.current = refetch;
+  });
+  useEffect(() => {
+    if (seen.current !== key) {
+      seen.current = key;
+      fn.current();
+    }
+  }, [key]);
 }
 
 /** One page of a server-paged list. `total` is absent when the gateway sent no `X-Total-Count` (older gateway). */
@@ -228,3 +250,6 @@ export const useCephObjectStore = () =>
   useApiQuery<ObjectStoreReport>(["ceph-osd-objectstore"], "/ceph/osd-objectstore", 60000);
 export const useIoAi = () => useApiQuery<IoAiReport>(["io-ai"], "/io/ai", 15000);
 export const useIoHeatmap = () => useApiQuery<IoHeatmapReport>(["io-heatmap"], "/io/heatmap?minutes=15", 15000);
+
+/** True once this tab has seen the gateway refuse a write for lack of a Kubernetes cluster. */
+export const useKubeUnavailable = () => useSyncExternalStore(onKubeUnavailable, kubeUnavailable, () => false);
