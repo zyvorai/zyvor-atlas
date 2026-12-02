@@ -11,6 +11,8 @@ duplicated.
 - **[GETTING_STARTED.md](GETTING_STARTED.md)** — build, run locally (fake driver), `atlasctl`, tests.
 - **[ARCHITECTURE.md](ARCHITECTURE.md)** — control-plane design, driver model, data model, request flow, config.
 - **[API.md](API.md)** — REST v1 reference with real request/response examples.
+- **[ATLASCTL.md](ATLASCTL.md)** — every `atlasctl` command with its arguments, the REST call it makes, global flags and exit codes.
+- **[CONFIGURATION.md](CONFIGURATION.md)** — every `ATLAS_*` environment variable by area: default, required or optional, secrets, fake vs real driver modes.
 - **[ATLAS_UI_CONTRACT.md](ATLAS_UI_CONTRACT.md)** — the design system the React console follows (tokens, themes, shell, page templates, graphics rules).
 
 ## Storage & drivers

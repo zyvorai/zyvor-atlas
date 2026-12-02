@@ -9,6 +9,10 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Added (docs)
+
+- Two reference pages: `docs/ATLASCTL.md` (all 141 `atlasctl` commands with arguments, REST endpoints, global flags and exit codes) and `docs/CONFIGURATION.md` (all 201 `ATLAS_*` environment variables read by the gateway, agents and `atlasctl`, with defaults, secrets and fake/real driver modes). Linked from the README and `docs/README.md`.
+
 ### Added (atlas-native node health)
 
 - A stopped metadata replica is now visible when `/healthz` stays 200 (restart allowance used up, or the restart could not be counted on a full `data_dir`): `atlas_native_replica_stopped{node,group,reason}` (`no_space` or `storage_error`), the cause and restart state in the `/readyz` body, and `reason` in `/v1/status` `failures`. `/healthz` semantics are unchanged on purpose: it fails only while a bounded restart is wanted, so a full disk cannot make a supervisor crash-loop. See `docs/NATIVE_NODE.md`, "How a stopped replica shows in the probes".
