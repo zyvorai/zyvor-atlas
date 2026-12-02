@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 import type { StorageVolume } from "../api/types";
 import { ROLE_ADMIN, ROLE_OPERATOR } from "./auth";
-import { noSizeLimit, volumeActions } from "./volumeActions";
+import { deleteNeedsAdmin, noSizeLimit, volumeActions } from "./volumeActions";
 
 const volume = (over: Partial<StorageVolume>): StorageVolume => ({
   id: "vol_1",
@@ -41,5 +41,16 @@ describe("volumeActions", () => {
   it("keeps delete for admins", () => {
     expect(volumeActions(claim, ROLE_OPERATOR).remove).toBe(false);
     expect(volumeActions(claim, ROLE_OPERATOR).snapshot).toBe(true);
+  });
+});
+
+describe("deleteNeedsAdmin", () => {
+  it("flags a deletable volume for a non-admin only", () => {
+    expect(deleteNeedsAdmin(claim, ROLE_OPERATOR)).toBe(true);
+    expect(deleteNeedsAdmin(nativeBlock, ROLE_OPERATOR)).toBe(true);
+    expect(deleteNeedsAdmin(claim, ROLE_ADMIN)).toBe(false);
+  });
+  it("does not offer what the gateway could not delete anyway", () => {
+    expect(deleteNeedsAdmin(export_, ROLE_OPERATOR)).toBe(false);
   });
 });

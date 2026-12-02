@@ -116,3 +116,24 @@
   font-size: 12px;
   overflow-wrap: anywhere;
 }
+
+/* Filter box above a long table, and the "show more" footer under a clipped one. */
+.at-tbl-tools {
+  display: flex;
+  align-items: center;
+  gap: var(--a-s3);
+  padding: var(--a-s2) var(--a-s4);
+}
+.at-tbl-tools .field {
+  flex: 1 1 auto;
+  max-width: 22rem;
+}
+.at-tbl-more {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--a-s3);
+  padding: var(--a-s3) var(--a-s4);
+  color: var(--a-ink-2);
+  font-size: 13px;
+}

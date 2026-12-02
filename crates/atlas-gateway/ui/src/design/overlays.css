@@ -181,6 +181,27 @@ button.at-theme-item:hover {
   font-size: 13.5px;
   animation: a-rise 0.3s var(--a-ease);
 }
+.at-toast-action {
+  flex: 0 0 auto;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.at-toast-close {
+  flex: 0 0 auto;
+  display: inline-flex;
+  margin-left: auto;
+  padding: 4px;
+  border: none;
+  border-radius: var(--a-pill);
+  background: transparent;
+  color: inherit;
+  opacity: 0.6;
+  cursor: pointer;
+}
+.at-toast-close:hover,
+.at-toast-close:focus-visible {
+  opacity: 1;
+}
 .at-toast-item > svg {
   flex: 0 0 auto;
   color: var(--a-blue);

@@ -8,7 +8,7 @@ import { useBackends, useBuckets, useInvalidate, useVolumes } from "../api/hooks
 import type { StorageVolume } from "../api/types";
 import { depth, depthWidth } from "../lib/depth";
 import { fmtBytes, gib, stateKind } from "../lib/format";
-import { noSizeLimit, volumeActions } from "../lib/volumeActions";
+import { ADMIN_ONLY_DELETE, deleteNeedsAdmin, noSizeLimit, volumeActions } from "../lib/volumeActions";
 import { useUi } from "../store/ui";
 import { del } from "../ui/confirm";
 import { Badge, Button, FormModal, SlideOver, type FormField } from "../ui/kit";
@@ -426,6 +426,11 @@ export default function Volumes() {
                               Delete
                             </button>
                           )}
+                          {deleteNeedsAdmin(v, roleLevel) && (
+                            <button type="button" className="at-act danger" disabled title={ADMIN_ONLY_DELETE}>
+                              Delete
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -663,6 +668,14 @@ function VolumeDrawer({ vol, onClose, refetch }: { vol: StorageVolume | null; on
             <span className="text-muted-foreground">none</span>
           )}
         </div>
+        {deleteNeedsAdmin(vol, roleLevel) && (
+          <div className="flex gap-2 pt-2">
+            <Button variant="danger" disabled title={ADMIN_ONLY_DELETE}>
+              Delete volume
+            </Button>
+            <span className="text-muted-foreground text-xs self-center">{ADMIN_ONLY_DELETE}</span>
+          </div>
+        )}
         {volumeActions(vol, roleLevel).remove && (
           <div className="flex gap-2 pt-2">
             <Button

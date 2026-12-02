@@ -10,12 +10,12 @@ export const API_BASE = "/api/atlas/v1";
 export const http = axios.create({ baseURL: API_BASE });
 
 // Toast bus (declared early so the 401 interceptor can clear toasts without TDZ issues).
-type Toast = { id: number; kind: "info" | "ok" | "err"; msg: string };
+export type Toast = { id: number; kind: "info" | "ok" | "err"; msg: string; action?: { label: string; to: string } };
 let toastId = 1;
 const toastSubs = new Set<(t: Toast) => void>();
 const clearToastSubs = new Set<() => void>();
-export function toast(msg: string, kind: Toast["kind"] = "info") {
-  const t = { id: toastId++, kind, msg };
+export function toast(msg: string, kind: Toast["kind"] = "info", action?: Toast["action"]) {
+  const t: Toast = { id: toastId++, kind, msg, action };
   toastSubs.forEach((f) => f(t));
 }
 export function clearToasts() {
@@ -70,7 +70,15 @@ http.interceptors.response.use(
 // Normalize the gateway's `{error:{message}}` envelope into a readable Error.
 export function apiError(e: unknown): string {
   const anyE = e as { response?: { data?: { error?: { message?: string } } }; message?: string };
-  return anyE?.response?.data?.error?.message || anyE?.message || "request failed";
+  return explainError(anyE?.response?.data?.error?.message || anyE?.message || "request failed");
+}
+
+/** Append what to do next to gateway messages that are accurate but give no way forward. */
+export function explainError(msg: string): string {
+  if (/no kubernetes cluster (is )?attached/i.test(msg) && !/KUBECONFIG/.test(msg)) {
+    return `${msg.replace(/[.\s]+$/, "")}. Give the gateway a kubeconfig (KUBECONFIG, or run it in-cluster) to manage Kubernetes and Rook resources; atlas-native volumes need none.`;
+  }
+  return msg;
 }
 
 export function isUnauthorized(e: unknown): boolean {
@@ -84,7 +92,7 @@ export function isUnauthorized(e: unknown): boolean {
 export function watchJob(jobId: string, label: string, onDone?: () => void) {
   const ui = useUi.getState();
   ui.trackJob(jobId, label);
-  toast(`${label} queued…`, "info");
+  toast(`${label} queued…`, "info", { label: "View in Jobs", to: "/jobs" });
 
   let settled = false;
   const finish = (state: string, error?: string | null) => {
