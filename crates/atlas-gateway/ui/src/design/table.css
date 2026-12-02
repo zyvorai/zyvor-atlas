@@ -162,3 +162,56 @@
   width: auto;
   min-width: 4.5rem;
 }
+
+/* Scroll affordance: a fade over the edge that has more to show, and a hint while the right edge is hidden. */
+.at-scroll {
+  position: relative;
+}
+.at-scroll::before,
+.at-scroll::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 28px;
+  z-index: 1;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.15s linear;
+}
+.at-scroll::before {
+  left: 0;
+  background: linear-gradient(to right, var(--a-line-strong), transparent);
+}
+.at-scroll::after {
+  right: 0;
+  background: linear-gradient(to left, var(--a-line-strong), transparent);
+}
+.at-scroll.can-left::before,
+.at-scroll.can-right::after {
+  opacity: 0.35;
+}
+.at-scroll-hint {
+  position: absolute;
+  right: var(--a-s2);
+  bottom: var(--a-s2);
+  z-index: 2;
+  padding: 2px var(--a-s2);
+  border: 1px solid var(--a-line);
+  border-radius: 999px;
+  background: var(--a-surface-2);
+  color: var(--a-ink-2);
+  font-size: 11px;
+  pointer-events: none;
+}
+@media (min-width: 900px) {
+  .at-scroll-hint {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .at-scroll::before,
+  .at-scroll::after {
+    transition: none;
+  }
+}

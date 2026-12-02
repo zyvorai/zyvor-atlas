@@ -4,8 +4,9 @@
 import "./index.css";
 import React from "react";
 import ReactDOM from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter } from "react-router-dom";
+import { makeQueryClient } from "./api/queryClient";
 import App from "./App";
 import { Login } from "./views/Login";
 import { useUi } from "./store/ui";
@@ -42,9 +43,7 @@ function Root() {
   return entered ? <App /> : <Login />;
 }
 
-const qc = new QueryClient({
-  defaultOptions: { queries: { staleTime: 3000, refetchOnWindowFocus: false, retry: 1 } },
-});
+const qc = makeQueryClient();
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

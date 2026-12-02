@@ -200,27 +200,37 @@ export function EmptyState({ msg, copy, cta }: { msg: string; copy?: string; cta
   );
 }
 
-/** Monospace text that copies to the clipboard on click. */
-export function Copyable({ text, className }: { text: string; className?: string }) {
+/** Monospace text that copies to the clipboard on click, and says so to a screen reader. */
+export function Copyable({ text, label, className }: { text: string; label?: string; className?: string }) {
   const [ok, setOk] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  const name = label ?? text;
   return (
-    <button
-      type="button"
-      className={cx("mono at-copyable text-left", className)}
-      title="Click to copy"
-      onClick={(e) => {
-        e.stopPropagation();
-        navigator.clipboard
-          ?.writeText(text)
-          .then(() => {
-            setOk(true);
-            setTimeout(() => setOk(false), 1000);
-          })
-          .catch(() => {});
-      }}
-    >
-      {ok ? "copied ✓" : text}
-    </button>
+    <>
+      <button
+        type="button"
+        className={cx("mono at-copyable text-left", className)}
+        title="Click to copy"
+        aria-label={`Copy ${name}`}
+        onClick={(e) => {
+          e.stopPropagation();
+          navigator.clipboard
+            ?.writeText(text)
+            .then(() => {
+              setOk(true);
+              clearTimeout(timer.current);
+              timer.current = setTimeout(() => setOk(false), 1500);
+            })
+            .catch(() => {});
+        }}
+      >
+        {ok ? "copied ✓" : text}
+      </button>
+      <span className="sr-only" role="status">
+        {ok ? `Copied ${name}` : ""}
+      </span>
+    </>
   );
 }
 

@@ -57,4 +57,18 @@ describe("Snapshots paging", () => {
     expect(screen.queryByRole("navigation", { name: "Snapshots pages" })).not.toBeInTheDocument();
     expect(screen.queryByText(/Filters this page only/)).not.toBeInTheDocument();
   });
+
+  it("drops the selection when the page changes, and offers a copyable id", async () => {
+    vi.spyOn(http, "get").mockImplementation(((u: string) =>
+      Promise.resolve({ data: u.includes("offset=50") ? rows(50, 50) : rows(50), headers: { "x-total-count": "120" } })) as never);
+    renderView(<Snapshots />);
+    fireEvent.change(await screen.findByRole("combobox", { name: "Rows per page" }), { target: { value: "50" } });
+    expect(await screen.findByRole("button", { name: "Copy snapshot ID snap_0" })).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Select snap_0" }));
+    expect(screen.getByText("1 selected")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Next page" }));
+    await screen.findByText("51-100 of 120");
+    expect(screen.queryByText("1 selected")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Delete selected" })).not.toBeInTheDocument();
+  });
 });

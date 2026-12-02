@@ -5,7 +5,7 @@ import { Plus } from "lucide-react";
 import { apiError, http, submitJob, toast } from "../api/client";
 import { useBackups, useBuckets, useInvalidate, useVolumes } from "../api/hooks";
 import type { BackupRecord } from "../api/types";
-import { Badge, Button, FormModal } from "../ui/kit";
+import { Badge, Button, Copyable, FormModal } from "../ui/kit";
 import { ListPage } from "../ui/templates/ListPage";
 import { navCrumbs } from "../nav/routes";
 import { del } from "../ui/confirm";
@@ -94,7 +94,7 @@ export default function Backups() {
           onToggle={toggle}
           onToggleAll={toggleAll}
           cols={[
-            { h: "ID", f: (b) => b.id, mono: true },
+            { h: "ID", f: (b) => <Copyable text={b.id} label={`backup ID ${b.id}`} />, mono: true },
             { h: "Volume", f: (b) => b.volume_id, mono: true, sortKey: (b) => b.volume_id },
             { h: "Format", f: (b) => b.format, sortKey: (b) => b.format },
             { h: "State", f: (b) => <Badge kind={stateKind(b.state)} dot>{b.state}</Badge>, sortKey: (b) => b.state },
