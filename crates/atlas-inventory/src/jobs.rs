@@ -256,6 +256,31 @@ pub async fn due_ids(pool: &AnyPool, limit: i64) -> Result<Vec<String>> {
     Ok(rows.into_iter().map(|r| r.get::<String, _>("id")).collect())
 }
 
+/// [`due_ids`] limited to jobs created at or before `cutoff`. Startup recovery uses it: a job
+/// created after the engine started was (or is about to be) handed to the worker by its own
+/// `enqueue`, so a recovery pass that runs late (a slow database) must not grab it.
+pub async fn due_ids_created_before(
+    pool: &AnyPool,
+    limit: i64,
+    cutoff: chrono::DateTime<chrono::Utc>,
+) -> Result<Vec<String>> {
+    let rows = sqlx::query(
+        "SELECT id FROM storage_jobs
+         WHERE state IN ('queued', 'pending')
+           AND created_at <= $2
+           AND (next_attempt_at IS NULL
+                OR next_attempt_at <= $1)
+         ORDER BY created_at ASC
+         LIMIT $3",
+    )
+    .bind(now_rfc3339(chrono::Utc::now()))
+    .bind(now_rfc3339(cutoff))
+    .bind(limit.max(1))
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().map(|r| r.get::<String, _>("id")).collect())
+}
+
 /// Atomically claim a due job for `worker_id`: transitions `queued`/`pending` → `running` and
 /// stamps `locked_by`/`locked_at`. Returns `true` if this caller won the claim (so two workers /
 /// a channel wake + poller race cannot double-execute).

@@ -101,6 +101,23 @@ mod durability_tests {
         assert_eq!(live.state, "running");
     }
 
+    /// Recovery runs on its own task and can be late (Postgres); a job created after the engine
+    /// started belongs to its own `enqueue`/poller and must not be picked up by recovery.
+    #[tokio::test]
+    async fn recover_ignores_jobs_created_after_the_engine_started() {
+        let pool = migrated_pool().await;
+        seed(&pool, "j_old", "pending").await;
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        let started = chrono::Utc::now();
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        seed(&pool, "j_new", "pending").await;
+
+        let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+        crate::recover_since(&pool, &tx, started).await.unwrap();
+        assert_eq!(rx.try_recv().unwrap(), "j_old");
+        assert!(rx.try_recv().is_err(), "a later job must be left alone");
+    }
+
     #[tokio::test]
     async fn recover_skips_jobs_waiting_on_next_attempt() {
         let pool = migrated_pool().await;
