@@ -37,12 +37,14 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 ### Changed (atlas-native full disks)
 
 - A write that fails because data nodes have no room now ends in `ENOSPC` ("no space left") instead of `EIO`, after the same retries. `statfs` (`df`) reports the room left on the data nodes instead of a fixed 1 TiB of free space, when every data node can tell (`docs/NATIVE_FS.md`, "Capacity and full disks"). Data nodes log and count writes they refuse for lack of space.
+- A mount stops waiting for space once the cluster has said it has none: the node marks a cluster-wide refusal with `"cluster_full": true` in its 503 body, and the client fails the call with `ENOSPC` after a grace of `--full-grace-secs` (3 by default) instead of retrying for the whole `--retry-secs`. With two of four data disks full, failed writes now return in about 4 seconds instead of 60. A replica that is only out of room on its own disk does not set the flag, so metadata failover is unchanged. An older client ignores the flag and keeps retrying for `--retry-secs`.
 
 ### Fixed (atlas-native full disks)
 
 - With some data nodes full or failing, each retry of a write appended new copies to the others that were never reused, which could fill them. The leader now writes later extents over the copies of writes that failed. Copies from before a restart stay unused.
 - A data node whose disk was full refused every write after a restart or a leader change, because it could not record the new term, so deleting files did not make the cluster writable. It now keeps an 8 KiB reserve beside each fence file for this. Before downgrading a data node whose disk was full, see `docs/NATIVE_NODE.md`, "Full data disks".
 - `atlas-native-mount` could hang in `fsync` and `close` for ever when its log could not be written (stderr redirected to a file on a full disk): the logger panicked in the thread reporting a failed write-back. The native binaries now drop log lines they cannot write, a write-back run that panics is reported as lost, and the data node no longer panics while recording a failed sync that it cannot log.
+- A metadata replica whose disk filled up stopped and answered HTTP 500, which the mount treats as final, so every call failed with `EIO` without trying the other metadata nodes. The replica now answers a retryable 503: `no_space` for changes and `unavailable` for reads, so the client moves to a node with room and reports `ENOSPC` only when no quorum has space. The catalog store keeps the underlying I/O error, and in-flight ranges hit by this error are quarantined as unknown-outcome. A replica stopped this way must be restarted after space is freed. With every metadata disk full, a call now fails after the client's retry window instead of at once. See `docs/NATIVE_NODE.md`, "Full metadata disks".
 
 ### Added (atlas-native degraded writes)
 
