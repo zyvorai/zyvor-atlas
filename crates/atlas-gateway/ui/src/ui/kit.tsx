@@ -5,6 +5,7 @@ import React, { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Loader2, X } from "lucide-react";
 import { cx } from "../lib/format";
+import { apiError } from "../api/client";
 
 /** Close an overlay on Escape. */
 function useEscape(active: boolean, onClose: () => void) {
@@ -467,6 +468,8 @@ export function FormModal({
 }) {
   const [vals, setVals] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
+  // The toast fades; a failed submit also keeps its reason visible next to the form it came from.
+  const [failure, setFailure] = useState<string | null>(null);
   const idBase = useId();
   useEffect(() => {
     onValuesChange?.(vals);
@@ -480,6 +483,7 @@ export function FormModal({
     if (open) {
       const init: Record<string, string> = {};
       const initFields = typeof fieldsProp === "function" ? fieldsProp({}) : fieldsProp;
+      setFailure(null);
       initFields.forEach((f) => (init[f.name] = f.value ?? (f.options ? f.options[0]?.value ?? "" : "")));
       // Re-seed the form's values each time it opens — reset-on-open, not a sync loop.
       // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -538,10 +542,12 @@ export function FormModal({
             disabled={missingRequired}
             onClick={async () => {
               setBusy(true);
+              setFailure(null);
               try {
                 await onSubmit(vals);
                 onClose();
-              } catch {
+              } catch (e) {
+                setFailure(apiError(e));
                 // onSubmit is submit()/submitJob(), which already toasts the error and rethrows so
                 // callers can keep the modal open on failure. Swallow it here — otherwise, with no
                 // catch, it becomes an unhandled promise rejection on every failed create/write.
@@ -555,6 +561,11 @@ export function FormModal({
         </>
       }
     >
+      {failure && (
+        <div className="at-form-error" role="alert">
+          {failure}
+        </div>
+      )}
       {fields.map((f) => (
         <div key={f.name}>
           {/* A tile group names itself (radiogroup); every other control is labelled. */}

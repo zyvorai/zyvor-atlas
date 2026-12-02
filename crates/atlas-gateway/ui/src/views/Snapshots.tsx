@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { useInvalidate, useSnapshotsPage } from "../api/hooks";
+import { useInvalidate, useRefetchOnNavigate, useSnapshotsPage } from "../api/hooks";
 import type { StorageSnapshot } from "../api/types";
 import { Badge, Button, Copyable, FormModal } from "../ui/kit";
 import { ListPage } from "../ui/templates/ListPage";
@@ -19,6 +19,7 @@ export default function Snapshots() {
   const nav = useNavigate();
   const { page, setOffset: setPageOffset, setSize: setPageSize } = usePager();
   const { data: paged, isError, error, refetch: reload } = useSnapshotsPage(page);
+  useRefetchOnNavigate(reload);
   const data = paged?.items;
   useClampOffset(page.offset, page.limit, paged?.total, setPageOffset);
   const inv = useInvalidate();

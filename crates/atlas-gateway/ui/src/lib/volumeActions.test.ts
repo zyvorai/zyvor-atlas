@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 import type { StorageVolume } from "../api/types";
 import { ROLE_ADMIN, ROLE_OPERATOR } from "./auth";
-import { deleteNeedsAdmin, noSizeLimit, volumeActions } from "./volumeActions";
+import { deleteNeedsAdmin, needsKubernetes, noSizeLimit, volumeActions } from "./volumeActions";
 
 const volume = (over: Partial<StorageVolume>): StorageVolume => ({
   id: "vol_1",
@@ -52,5 +52,13 @@ describe("deleteNeedsAdmin", () => {
   });
   it("does not offer what the gateway could not delete anyway", () => {
     expect(deleteNeedsAdmin(export_, ROLE_OPERATOR)).toBe(false);
+  });
+});
+
+describe("needsKubernetes", () => {
+  it("is true only for a claim that is not atlas-native", () => {
+    expect(needsKubernetes(claim)).toBe(true);
+    expect(needsKubernetes(nativeBlock)).toBe(false);
+    expect(needsKubernetes(export_)).toBe(false);
   });
 });
