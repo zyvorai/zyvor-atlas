@@ -16,6 +16,12 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 - Notifications can be dismissed, failures stay 12 s instead of 4.5 s so the text can be read, and "queued" notifications link to the Jobs page.
 - The Kubernetes page no longer says "Failed to load" next to "check KUBECONFIG": it shows the gateway's error with a Retry button and what to configure. The gateway's "no Kubernetes cluster attached" write error now says to give the gateway a kubeconfig, and that atlas-native volumes need none.
 
+### Added (list paging)
+
+- `GET /volumes`, `/snapshots` and `/jobs` take optional `limit` (1 to 1000) and `offset`, and answer with an `X-Total-Count` header. Without them the lists are returned whole as before (`/jobs` still the newest 100); `/jobs` also takes `state`. A bad `limit` or a negative `offset` is a 400. On `/jobs` the total is the number of rows fetched (`limit` + `offset` at most), not the table size.
+- `atlasctl volumes|snapshots|jobs` take `--limit` (1 to 1000) and `--offset` (`jobs` also `--state`), pass them as query parameters and print `showing N of TOTAL` (from `X-Total-Count`) on stderr, so stdout stays JSON. `atlas-client` gains `list_volumes_page`, `list_snapshots_page` and `list_jobs_page` (`ListPage`, `Paged { items, total }`); `list_volumes` is unchanged.
+- MCP `list_volumes`, `list_snapshots`, `list_jobs` and `list_buckets` take optional `limit`/`offset` (`list_jobs` also `state`) and, when either is given, return `{total, limit, offset, items}`; without them the plain array as before. Bad values are `invalid_params`. See `docs/MCP.md`.
+
 ### Fixed (console)
 
 - The console no longer offers what the gateway refuses: Protection Status, Activity and Audit are hidden from viewers; volume and RBD image delete are shown to admins only; Expand and Schedule are shown only for volumes they work on (a native filesystem has no size to expand and no claim to schedule). Native filesystems show "No limit" instead of a size.

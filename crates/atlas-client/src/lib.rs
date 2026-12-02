@@ -32,6 +32,35 @@ fn with_query(path: &str, query: &str) -> String {
 
 const API: &str = "/api/atlas/v1";
 
+/// Optional paging for `GET /volumes`, `/snapshots` and `/jobs`. The gateway accepts `limit` 1-1000
+/// and `offset` >= 0 and answers 400 otherwise; unset fields are not sent.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ListPage {
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+impl ListPage {
+    fn pairs(&self) -> Vec<(&'static str, String)> {
+        let mut q = Vec::new();
+        if let Some(l) = self.limit {
+            q.push(("limit", l.to_string()));
+        }
+        if let Some(o) = self.offset {
+            q.push(("offset", o.to_string()));
+        }
+        q
+    }
+}
+
+/// One page of a list plus the `X-Total-Count` the gateway reported (the size before `limit` and
+/// `offset`; `None` when the header is absent, e.g. an older gateway).
+#[derive(Debug, Clone)]
+pub struct Paged<T> {
+    pub items: T,
+    pub total: Option<u64>,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
     #[error("request failed: {0}")]
@@ -152,6 +181,23 @@ impl AtlasClient {
         Ok(resp.json().await?)
     }
 
+    async fn send_paged(req: reqwest::RequestBuilder) -> Result<Paged<Value>, ClientError> {
+        let resp = req.send().await?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(ClientError::Status {
+                status: status.as_u16(),
+                body: resp.text().await.unwrap_or_default(),
+            });
+        }
+        let total = resp
+            .headers()
+            .get("x-total-count")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse().ok());
+        Ok(Paged { items: resp.json().await?, total })
+    }
+
     /// `POST /owners/{wire_id}/workflow`. Records intent on Atlas. Does not call the product.
     pub async fn record_owner_workflow(
         &self,
@@ -212,6 +258,37 @@ impl AtlasClient {
             r = r.query(&[("tenant", t)]);
         }
         Self::send(r).await
+    }
+
+    /// `GET /volumes` with optional tenant filter and paging; also returns `X-Total-Count`.
+    pub async fn list_volumes_page(
+        &self,
+        tenant: Option<&str>,
+        page: &ListPage,
+    ) -> Result<Paged<Value>, ClientError> {
+        let mut q = page.pairs();
+        if let Some(t) = tenant {
+            q.push(("tenant", t.to_string()));
+        }
+        Self::send_paged(self.request(reqwest::Method::GET, "/volumes").query(&q)).await
+    }
+
+    /// `GET /snapshots` with paging; also returns `X-Total-Count`.
+    pub async fn list_snapshots_page(&self, page: &ListPage) -> Result<Paged<Value>, ClientError> {
+        Self::send_paged(self.request(reqwest::Method::GET, "/snapshots").query(&page.pairs())).await
+    }
+
+    /// `GET /jobs` with an optional `state` filter and paging; also returns `X-Total-Count`.
+    pub async fn list_jobs_page(
+        &self,
+        state: Option<&str>,
+        page: &ListPage,
+    ) -> Result<Paged<Value>, ClientError> {
+        let mut q = page.pairs();
+        if let Some(s) = state {
+            q.push(("state", s.to_string()));
+        }
+        Self::send_paged(self.request(reqwest::Method::GET, "/jobs").query(&q)).await
     }
 
     /// `GET /jobs/{id}`.

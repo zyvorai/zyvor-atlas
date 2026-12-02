@@ -25,10 +25,13 @@ use crate::state::AppState;
 
 // ---- snapshots (read) ----
 
-pub(crate) async fn list_snapshots(State(s): State<AppState>) -> AppResult<Json<Value>> {
-    Ok(Json(json!(
-        atlas_inventory::snapshots::list_snapshots(&s.pool, None).await?
-    )))
+/// `GET /snapshots[?limit=&offset=]` — `X-Total-Count` carries the unsliced size.
+pub(crate) async fn list_snapshots(
+    State(s): State<AppState>,
+    Query(page): Query<super::util::Page>,
+) -> AppResult<Response> {
+    let snaps = atlas_inventory::snapshots::list_snapshots(&s.pool, None).await?;
+    super::util::paged_json(snaps, &page)
 }
 
 /// `POST /volumes` — create a PVC as an async job (Ceph by default, Longhorn when selected).
