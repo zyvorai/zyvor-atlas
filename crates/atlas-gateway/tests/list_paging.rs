@@ -9,7 +9,7 @@ use atlas_common::config::CephDriverMode;
 use atlas_common::Config;
 use atlas_gateway::routes;
 use atlas_gateway::startup::{build_state, BuildOptions};
-use serde_json::{json, Value};
+use serde_json::Value;
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 

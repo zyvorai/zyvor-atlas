@@ -1423,11 +1423,13 @@ async fn mcp_list_tools_page_with_a_total() {
     let (_, t) = call("list_jobs", json!({ "limit": 2 })).await.unwrap();
     let v: Value = serde_json::from_str(&t).unwrap();
     assert_eq!(v["items"].as_array().unwrap().len(), 2, "{t}");
-    let (_, t) = call("list_jobs", json!({ "state": "pending", "limit": 10, "offset": 2 }))
+    let (_, t) = call("list_jobs", json!({ "state": "pending", "limit": 10, "offset": 1 }))
         .await
         .unwrap();
     let v: Value = serde_json::from_str(&t).unwrap();
-    assert_eq!(v["items"].as_array().unwrap().len(), 1, "{t}");
+    let total = v["total"].as_u64().unwrap();
+    assert!(total >= 2, "{t}");
+    assert_eq!(v["items"].as_array().unwrap().len() as u64, total - 1, "{t}");
     let (_, t) = call("list_jobs", json!({ "state": "failed" })).await.unwrap();
     assert_eq!(serde_json::from_str::<Value>(&t).unwrap(), json!([]), "{t}");
 

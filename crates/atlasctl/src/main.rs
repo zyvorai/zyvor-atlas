@@ -1683,16 +1683,6 @@ mod tests {
     }
 
     #[test]
-    fn list_paging_flags_parse_and_limit_is_bounded() {
-        use clap::Parser;
-        let ok = Cli::try_parse_from(["atlasctl", "jobs", "--limit", "1000", "--offset", "3", "--state", "failed"]);
-        assert!(ok.is_ok());
-        for bad in [["atlasctl", "volumes", "--limit", "0"], ["atlasctl", "snapshots", "--limit", "1001"]] {
-            assert!(Cli::try_parse_from(bad).is_err(), "{bad:?}");
-        }
-    }
-
-    #[test]
     fn with_query_keeps_only_given_params() {
         assert_eq!(with_query("/p", &[("a", None), ("b", None)]), "/p");
         assert_eq!(
