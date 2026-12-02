@@ -871,6 +871,7 @@ neither is a measure of the NVMe target, which still needs the benchmark lab.
 Known limits:
 
 - One filesystem never spans groups: its inodes all live in one group, behind one leader.
+- The catalog is held in memory (about 6 KiB per inode on the group leader): `GET /api/atlas/v1/native/health` (`limits.inodes`, `limits.catalog_estimate_bytes`) shows the inode count and that estimate.
 - Filesystem snapshot trees are held in memory in full, and each is one record in the store.
 - A write that covers part of an extent reads, merges and rewrites the whole extent: up to the
   filesystem's `extent_bytes` (1 MiB by default). With the cluster on its default 4 MiB grid,

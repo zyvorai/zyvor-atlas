@@ -327,6 +327,11 @@ process stays up and the stop is shown instead, three ways:
 To recover a replica that no longer asks for restarts: free the space (or fix the disk), then
 restart the process by hand (delete the pod); a manual restart uses none of the allowance.
 
+The gateway reads all three from every node and shows them together: `GET /api/atlas/v1/native/health`,
+`atlasctl native-health` and the Native cluster panel on the console Cluster page
+([API.md](API.md)). It reports the stopped group, its `reason` and whether a restart is wanted per
+node, plus leader and term per group, down data nodes and the rebuild backlog.
+
 ### Preallocation
 
 Off by default; implemented, and its effect on a cluster has not been measured.

@@ -113,6 +113,12 @@ pub trait StorageDriver: Send + Sync {
     async fn data_reduction(&self) -> Result<serde_json::Value, DriverError> {
         Err(DriverError::NotImplemented("data_reduction"))
     }
+    /// Health and limits of the native cluster, as the raw per-node probe the driver collected:
+    /// `{"nodes": [{endpoint, reachable, error, ready, ready_detail, status, metrics}],
+    /// "filesystems": [...]}`. Read-only; the gateway derives the report from it.
+    async fn native_health(&self) -> Result<serde_json::Value, DriverError> {
+        Err(DriverError::NotImplemented("native_health"))
+    }
     /// What dedup (and compression) would save on `pool`, without enabling either. Read-only but
     /// not free: it reads data, so `opts` bounds bytes and time.
     async fn estimate_dedup(

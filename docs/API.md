@@ -138,6 +138,36 @@ a no-op for a stuck snapshot.
 ### `GET /api/atlas/v1/clusters/{id}/capabilities`
 Returns the backend's capability flags for that cluster.
 
+### `GET /api/atlas/v1/native/health`
+Health and limits of the atlas-native cluster (any role, read-only). The gateway probes every
+configured node on its own (`/readyz`, `/v1/status`, `/metrics`; no failover, so a dead node
+shows as dead) and returns one report. `404` with "the atlas-native backend is not enabled" when
+the gateway runs without it; `502` if the probe itself fails.
+
+```json
+{ "status": "ok|degraded|critical|unknown", "summary": "...",
+  "layout": { "extent_bytes": 4194304, "replicas": 3 },
+  "nodes": [{ "node_id": "m3", "endpoint": "http://m3:7480", "state": "ready|not_ready|stopped|unreachable|unknown",
+              "roles": ["metadata"], "ready_detail": "...", "error": null, "restart_wanted": false,
+              "stopped_replicas": [{ "group": 0, "reason": "no_space|storage_error", "error": "...", "restart_wanted": false }] }],
+  "groups": [{ "group": 0, "leader": "m1", "term": 4, "leaderless": false, "leader_disagreement": false,
+               "nodes_reporting": 3, "voters_reporting": 3, "applied_index_spread": 0 }],
+  "data_nodes": [{ "id": "d1", "up": true, "draining": false, "failed_devices": [], "used_bytes": 1048576 }],
+  "capacity": { "reported": false, "total_bytes": null, "used_device_bytes": 1048576, "reusable_free_bytes": 8192, "note": "..." },
+  "rebuild": { "degraded_extents": 0, "at_risk_extents": 0, "unrebuildable_extents": 0, "lost_nodes": [], "failed_devices": [] },
+  "limits": { "inodes": 1000, "catalog_bytes_per_inode": 6144, "catalog_estimate_bytes": 6144000,
+              "volumes": 2, "snapshots": 0, "extents": 40, "filesystems_error": null },
+  "problems": [{ "severity": "critical|warning|info", "code": "replica_stopped", "message": "..." }] }
+```
+
+`status` is `critical` for a group without a leader, no majority of metadata nodes answering,
+a stopped replica, or unrebuildable extents; `degraded` for an unreachable minority, a node that
+is not ready, a down data node or failed device, or degraded extents. The node API reports no disk
+capacity or device count, so `capacity.total_bytes` is always `null` and the bytes shown are the
+device length the metadata engine tracks, not free disk space. `limits.inodes` is the sum over the
+filesystems the gateway can list (`null` with `filesystems_error` when listing fails). CLI:
+`atlasctl native-health`; MCP: `native_health` (operator).
+
 ### `GET /api/atlas/v1/nodes`
 Storage nodes (derived from distinct OSD hosts in the MVP): `[{ "host": "node01" }]`.
 
@@ -814,6 +844,7 @@ Thin REST client (`ATLAS_BASE_URL`, `ATLAS_TOKEN`). Full list: `atlasctl --help`
 ```bash
 # Meta / inventory
 atlasctl health | ready | version | backends | backends-summary | discover [backend]
+atlasctl native-health   # atlas-native node, group, data-node health and limits
 atlasctl clusters | pools | osds | volumes | storage-classes | metrics | alerts
 atlasctl ceph-status | ceph-osd-tree | ceph-osd-df | ceph-df | history | forecast | self-metrics
 atlasctl ceph-pools | create-ceph-pool NAME | delete-ceph-pool NAME [--force]

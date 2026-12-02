@@ -423,6 +423,9 @@ enum Command {
     },
     /// GET /api/atlas/v1/native/reduction  (atlas-native compression and sharing savings)
     NativeReduction,
+    /// GET /api/atlas/v1/native/health  (atlas-native node, group and data-node health, stopped
+    /// replicas, rebuild backlog and limits)
+    NativeHealth,
     /// GET /api/atlas/v1/workspaces/{id}/changes  (paths a filesystem workspace changed since its
     /// base snapshot; metadata only)
     WorkspaceChanges {
@@ -1288,6 +1291,7 @@ async fn main() -> Result<()> {
             Some(serde_json::json!({ "retain_secs": retain_secs })),
         ),
         Command::NativeReduction => ("GET", "/api/atlas/v1/native/reduction".to_string(), None),
+        Command::NativeHealth => ("GET", "/api/atlas/v1/native/health".to_string(), None),
         Command::WorkspaceChanges { id, cursor, limit } => {
             let mut params = Vec::new();
             if let Some(c) = cursor {

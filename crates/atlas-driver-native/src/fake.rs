@@ -357,6 +357,58 @@ impl NativeApi for FakeApi {
         }))
     }
 
+    /// Fixture: one healthy node whose status and metrics are what a fresh, empty cluster reports.
+    async fn health_probe(&self) -> Result<serde_json::Value, DriverError> {
+        let status = self.status().await?;
+        let (volumes, filesystems) = {
+            let s = lock(&self.state)?;
+            (
+                s.volumes.len(),
+                s.filesystems.values().cloned().collect::<Vec<_>>(),
+            )
+        };
+        let nodes: Vec<serde_json::Value> = status
+            .data_nodes
+            .iter()
+            .flatten()
+            .map(|n| {
+                serde_json::json!({ "id": n.id, "up": n.up, "failures": 0,
+                                         "failed_devices": [], "draining": false })
+            })
+            .collect();
+        let metrics = format!(
+            "# TYPE atlas_native_volumes gauge\natlas_native_volumes {volumes}\n\
+             # TYPE atlas_native_allocator_free_bytes gauge\natlas_native_allocator_free_bytes 0\n\
+             # TYPE atlas_native_degraded_extents gauge\natlas_native_degraded_extents 0\n"
+        );
+        Ok(serde_json::json!({
+            "nodes": [{
+                "endpoint": "fixture://fake-0",
+                "reachable": true,
+                "error": null,
+                "ready": true,
+                "ready_detail": "ready",
+                "status": {
+                    "node_id": status.node_id,
+                    "metadata": status.metadata.as_ref().map(|m| serde_json::json!({
+                        "group": 0, "role": m.role, "term": m.term, "leader": m.leader,
+                        "commit_index": m.commit_index, "applied_index": m.commit_index,
+                        "voter": true })),
+                    "metadata_groups": null,
+                    "layout": status.layout.map(|l| serde_json::json!({
+                        "extent_bytes": l.extent_bytes, "replicas": l.replicas })),
+                    "data_nodes": nodes,
+                    "failures": [],
+                    "restarts_counted": {},
+                },
+                "metrics": metrics,
+            }],
+            "filesystems": filesystems.iter().map(|f| serde_json::json!({
+                "id": f.id, "name": f.name, "inodes": f.inodes, "bytes": f.bytes })).collect::<Vec<_>>(),
+            "filesystems_error": null,
+        }))
+    }
+
     async fn lock_snapshot(&self, id: &str, retain_secs: u64) -> Result<u64, DriverError> {
         let mut s = lock(&self.state)?;
         if !s.snapshots.contains_key(id) {

@@ -21,6 +21,7 @@ mod image_import;
 pub(crate) mod inventory;
 mod macos;
 mod meta;
+pub mod native_health;
 mod object_store;
 pub(crate) mod observability;
 mod oidc;
@@ -301,6 +302,7 @@ pub fn router(state: AppState) -> Router {
             post(ransomware::protect_volume),
         )
         .route("/native/reduction", get(reduction::native_reduction))
+        .route("/native/health", get(native_health::native_health))
         .route(
             "/pools/{id}/dedup-estimate",
             get(dedup::pool_dedup_estimate).post(dedup::start_pool_dedup_estimate),

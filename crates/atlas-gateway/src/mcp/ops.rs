@@ -236,6 +236,29 @@ impl AtlasMcp {
     }
 
     #[tool(
+        description = "Health and limits of the atlas-native cluster: per-node state (ready, \
+                        stopped replica with reason no_space or storage_error and restart state, \
+                        unreachable), per-group leader and term, data nodes, degraded and \
+                        under-replicated extents, and limits (inode count and the in-memory \
+                        catalog estimate). Read-only; fails when the atlas-native backend is not \
+                        enabled. Requires an operator-or-higher token."
+    )]
+    async fn native_health(
+        &self,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ToolJson<Value>, McpError> {
+        let actor = self.operator(&context)?;
+        let ToolJson(v) = rest(
+            crate::routes::native_health::native_health(
+                State(self.state.clone()),
+                axum::Extension(actor),
+            )
+            .await,
+        )?;
+        Ok(ToolJson(bounded(v)?))
+    }
+
+    #[tool(
         description = "One volume's inventory record (backend, pool, size, state, labels). Read-only. \
                         Limited to the caller's tenant unless admin: another tenant's volume reads as \
                         not found or forbidden, exactly like the REST route. Requires an \

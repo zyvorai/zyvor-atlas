@@ -170,6 +170,9 @@ pub trait NativeApi: Send + Sync {
         limit: u32,
     ) -> Result<FsChangesPage, DriverError>;
     async fn reduction(&self) -> Result<serde_json::Value, DriverError>;
+    /// Probes every endpoint (`/readyz`, `/v1/status`, `/metrics`) and lists the filesystems; see
+    /// [`StorageDriver::native_health`].
+    async fn health_probe(&self) -> Result<serde_json::Value, DriverError>;
     async fn lock_snapshot(&self, id: &str, retain_secs: u64) -> Result<u64, DriverError>;
     async fn lock_fs_snapshot(&self, id: &str, retain_secs: u64) -> Result<u64, DriverError>;
     async fn unlock_snapshot(&self, id: &str) -> Result<(), DriverError>;
@@ -614,6 +617,10 @@ impl<A: NativeApi> StorageDriver for NativeDriver<A> {
 
     async fn data_reduction(&self) -> Result<serde_json::Value, DriverError> {
         self.api.reduction().await
+    }
+
+    async fn native_health(&self) -> Result<serde_json::Value, DriverError> {
+        self.api.health_probe().await
     }
 
     async fn lock_snapshot(

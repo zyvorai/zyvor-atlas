@@ -624,3 +624,17 @@ async fn native_reduction_report_has_counters_and_ratios() {
     assert_eq!(r["compression_ratio"], 1.0);
     assert_eq!(r["sharing_ratio"], 1.0);
 }
+
+#[tokio::test]
+async fn native_health_report_over_the_fixture_backend() {
+    let base = format!("http://{}/api/atlas/v1", spawn().await);
+    let c = reqwest::Client::new();
+    let (st, r) = send(c.get(format!("{base}/native/health"))).await;
+    assert_eq!(st, 200, "{r}");
+    assert_eq!(r["status"], "ok", "{r}");
+    assert_eq!(r["nodes"][0]["state"], "ready");
+    assert_eq!(r["groups"][0]["leader"], "fake-0");
+    assert_eq!(r["data_nodes"].as_array().unwrap().len(), 3);
+    assert_eq!(r["limits"]["inodes"], 0);
+    assert_eq!(r["capacity"]["total_bytes"], Value::Null);
+}

@@ -442,6 +442,42 @@ impl NativeApi for HttpApi {
         serde_json::from_slice(&b).map_err(|e| DriverError::Parse(format!("/v1/reduction: {e}")))
     }
 
+    /// One probe per endpoint, concurrently and without failover: a dead or stopped node must
+    /// show up as such, not be papered over by its neighbour.
+    async fn health_probe(&self) -> Result<Value, DriverError> {
+        let tasks: Vec<_> = self
+            .endpoints
+            .iter()
+            .map(|e| {
+                tokio::spawn(probe_endpoint(
+                    self.client.clone(),
+                    e.clone(),
+                    self.token.clone(),
+                ))
+            })
+            .collect();
+        let mut nodes = Vec::new();
+        for (t, endpoint) in tasks.into_iter().zip(&self.endpoints) {
+            nodes.push(t.await.unwrap_or_else(|e| {
+                json!({ "endpoint": display_endpoint(endpoint), "reachable": false,
+                        "error": format!("probe failed: {e}") })
+            }));
+        }
+        let (filesystems, filesystems_error) = match self.filesystems().await {
+            Ok(f) => (
+                Some(
+                    f.iter()
+                        .map(|f| json!({ "id": f.id, "name": f.name, "inodes": f.inodes, "bytes": f.bytes }))
+                        .collect::<Vec<_>>(),
+                ),
+                None,
+            ),
+            Err(e) => (None, Some(e.to_string())),
+        };
+        Ok(json!({ "nodes": nodes, "filesystems": filesystems,
+                   "filesystems_error": filesystems_error }))
+    }
+
     async fn lock_snapshot(&self, id: &str, retain_secs: u64) -> Result<u64, DriverError> {
         let path = format!("/v1/snapshots/{}/lock", path_id(id)?);
         self.lock_call(&path, retain_secs).await
@@ -465,4 +501,74 @@ impl NativeApi for HttpApi {
             .await
             .map(drop)
     }
+}
+
+/// The endpoint as shown to operators: scheme, host and port only (no credentials or query).
+fn display_endpoint(e: &str) -> String {
+    match reqwest::Url::parse(e) {
+        Ok(u) => {
+            let host = u.host_str().unwrap_or("?");
+            match u.port() {
+                Some(p) => format!("{}://{host}:{p}", u.scheme()),
+                None => format!("{}://{host}", u.scheme()),
+            }
+        }
+        Err(_) => "invalid endpoint".into(),
+    }
+}
+
+/// `/readyz`, `/v1/status` and `/metrics` of one node. A node that answers none of them is
+/// `reachable: false` with the transport error; one that answers `/readyz` 503 is reachable but
+/// not ready, and its body says why.
+async fn probe_endpoint(client: reqwest::Client, endpoint: String, token: Option<String>) -> Value {
+    let get = |path: &'static str| {
+        let mut req = client.get(format!("{endpoint}{path}"));
+        if let Some(t) = &token {
+            req = req.bearer_auth(t);
+        }
+        async move {
+            let r = req.send().await.map_err(|e| e.without_url().to_string())?;
+            let code = r.status().as_u16();
+            let body = r.text().await.map_err(|e| e.without_url().to_string())?;
+            Ok::<(u16, String), String>((code, body))
+        }
+    };
+    let (ready, status, metrics) = tokio::join!(get("/readyz"), get("/v1/status"), get("/metrics"));
+    let shown = display_endpoint(&endpoint);
+    if let (Err(e), Err(_), Err(_)) = (&ready, &status, &metrics) {
+        return json!({ "endpoint": shown, "reachable": false, "error": e });
+    }
+    let (ready_ok, ready_detail) = match &ready {
+        Ok((code, body)) => (Some(*code == 200), Some(body.trim().to_string())),
+        Err(e) => (None, Some(e.clone())),
+    };
+    let mut errors = Vec::new();
+    let status = match status {
+        Ok((200, body)) => serde_json::from_str::<Value>(&body)
+            .map_err(|e| errors.push(format!("/v1/status: {e}")))
+            .ok(),
+        Ok((code, body)) => {
+            errors.push(format!("/v1/status: {code} {}", body.trim()));
+            None
+        }
+        Err(e) => {
+            errors.push(format!("/v1/status: {e}"));
+            None
+        }
+    };
+    let metrics = match metrics {
+        Ok((200, body)) => Some(body),
+        Ok((code, _)) => {
+            errors.push(format!("/metrics: {code}"));
+            None
+        }
+        Err(e) => {
+            errors.push(format!("/metrics: {e}"));
+            None
+        }
+    };
+    json!({ "endpoint": shown, "reachable": true,
+            "error": (!errors.is_empty()).then(|| errors.join("; ")),
+            "ready": ready_ok, "ready_detail": ready_detail,
+            "status": status, "metrics": metrics })
 }
