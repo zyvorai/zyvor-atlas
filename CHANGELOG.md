@@ -9,6 +9,13 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Changed (console)
+
+- Tables with more than 12 rows get a "Filter rows" box (with an "x of N match" count), and a table longer than 100 rows renders 100 at a time with a "Show more" button instead of the whole list.
+- Volume and RBD image Delete is shown disabled, with a tooltip saying an admin is needed, to operators and viewers instead of being left out (it stays hidden where the gateway could not delete the volume anyway).
+- Notifications can be dismissed, failures stay 12 s instead of 4.5 s so the text can be read, and "queued" notifications link to the Jobs page.
+- The Kubernetes page no longer says "Failed to load" next to "check KUBECONFIG": it shows the gateway's error with a Retry button and what to configure. The gateway's "no Kubernetes cluster attached" write error now says to give the gateway a kubeconfig, and that atlas-native volumes need none.
+
 ### Fixed (console)
 
 - The console no longer offers what the gateway refuses: Protection Status, Activity and Audit are hidden from viewers; volume and RBD image delete are shown to admins only; Expand and Schedule are shown only for volumes they work on (a native filesystem has no size to expand and no claim to schedule). Native filesystems show "No limit" instead of a size.

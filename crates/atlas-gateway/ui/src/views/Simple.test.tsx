@@ -54,6 +54,16 @@ describe("Simple views", () => {
     expect(container).not.toBeEmptyDOMElement();
   });
 
+  it("Kubernetes explains a failed StorageClass read and offers a retry", async () => {
+    vi.spyOn(http, "get").mockRejectedValue({
+      response: { data: { error: { message: "no kubernetes cluster attached" } } },
+    } as never);
+    renderView(<Kubernetes />);
+    await screen.findByRole("button", { name: "Retry" });
+    expect(screen.getByText(/could not read StorageClasses/)).toBeInTheDocument();
+    expect(screen.getByText(/no kubernetes cluster attached\. Give the gateway a kubeconfig/)).toBeInTheDocument();
+  });
+
   it("Cluster reports the worst health and every reporting cluster's capacity", async () => {
     const clusters = [
       { id: "n", backend_id: "bkd_native", name: "native", health: "ok", raw_capacity_bytes: null, used_capacity_bytes: null },

@@ -4,6 +4,18 @@ import React, { useEffect, useMemo, useState } from "react";
 import { AlertTriangle, ChevronDown, ChevronUp } from "lucide-react";
 import { Button, EmptyState, Spinner } from "./kit";
 
+/** A table longer than this gets a filter box; one longer than PAGE renders PAGE rows at a time. */
+export const FILTER_AT = 12;
+export const PAGE = 100;
+
+const haystack = (r: unknown): string => {
+  try {
+    return JSON.stringify(r)?.toLowerCase() ?? "";
+  } catch {
+    return String(r).toLowerCase();
+  }
+};
+
 export type Col<T> = {
   h: string;
   f: (r: T) => React.ReactNode;
@@ -29,6 +41,7 @@ export function Table<T>({
   soundings,
   panelTitle,
   panelExtra,
+  searchText,
 }: {
   cols: Col<T>[];
   rows: T[] | undefined;
@@ -49,7 +62,11 @@ export function Table<T>({
   soundings?: boolean;
   panelTitle?: React.ReactNode;
   panelExtra?: React.ReactNode;
+  /** What the filter box matches a row against; defaults to every field of the row. */
+  searchText?: (r: T) => string;
 }) {
+  const [query, setQuery] = useState("");
+  const [limit, setLimit] = useState(PAGE);
   const [sort, setSort] = useState<{ i: number; dir: 1 | -1 } | null>(null);
   const sorted = useMemo(() => {
     if (!rows || !sort) return rows;
@@ -61,6 +78,12 @@ export function Table<T>({
       return (ka < kb ? -1 : ka > kb ? 1 : 0) * sort.dir;
     });
   }, [rows, sort, cols]);
+
+  const q = query.trim().toLowerCase();
+  const filtered = useMemo(
+    () => (!sorted || !q ? sorted : sorted.filter((r) => (searchText ? searchText(r).toLowerCase() : haystack(r)).includes(q))),
+    [sorted, q, searchText],
+  );
 
   const [stuck, setStuck] = useState(false);
   useEffect(() => {
@@ -107,13 +130,39 @@ export function Table<T>({
       setSort((s) => (s?.i === i ? { i, dir: s.dir === 1 ? -1 : 1 } : { i, dir: 1 }));
     };
     const rk = (r: T, i: number) => (rowKey ? rowKey(r, i) : String(i));
-    const allKeys = (sorted || []).map((r, i) => rk(r, i));
+    const matched = filtered || [];
+    const shown = matched.slice(0, limit);
+    const allKeys = shown.map((r, i) => rk(r, i));
     const allSelected = selectable && allKeys.length > 0 && allKeys.every((k) => selected?.has(k));
 
+    const tools =
+      rows.length > FILTER_AT ? (
+        <div className="at-tbl-tools">
+          <input
+            type="search"
+            className="field"
+            placeholder="Filter rows"
+            aria-label="Filter rows"
+            value={query}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setLimit(PAGE);
+            }}
+          />
+          {q ? (
+            <span className="at-sub" role="status">
+              {matched.length} of {rows.length} match
+            </span>
+          ) : null}
+        </div>
+      ) : null;
+
     return (
-      // A wide table scrolls sideways on narrow screens, so the scroller must take keyboard focus.
-      // `relative` keeps the visually hidden "Actions" heading inside the scroller; without it the
-      // absolutely positioned span widens whatever holds the table.
+      <>
+        {tools}
+        {/* A wide table scrolls sideways on narrow screens, so the scroller must take keyboard focus.
+            `relative` keeps the visually hidden "Actions" heading inside the scroller; without it the
+            absolutely positioned span widens whatever holds the table. */}
       <div
         className="relative overflow-x-auto"
         role="region"
@@ -160,7 +209,7 @@ export function Table<T>({
             </tr>
           </thead>
           <tbody>
-            {(sorted || []).map((r, i) => {
+            {shown.map((r, i) => {
               const key = rk(r, i);
               return (
                 <tr
@@ -203,6 +252,18 @@ export function Table<T>({
           </tbody>
         </table>
       </div>
+        {q && !matched.length ? <div className="at-tbl-more">No rows match “{query.trim()}”.</div> : null}
+        {matched.length > shown.length ? (
+          <div className="at-tbl-more">
+            <span>
+              Showing {shown.length} of {matched.length}
+            </span>
+            <Button size="sm" onClick={() => setLimit((l) => l + PAGE)}>
+              Show {Math.min(PAGE, matched.length - shown.length)} more
+            </Button>
+          </div>
+        ) : null}
+      </>
     );
   })();
 
@@ -217,7 +278,7 @@ export function Table<T>({
           {panelExtra}
           {rows && rows.length > 0 && panelExtra == null && (
             <span className="at-sub" style={{ margin: 0 }}>
-              {rows.length} shown
+              {rows.length > FILTER_AT && q && filtered ? `${filtered.length} of ${rows.length} shown` : `${rows.length} shown`}
             </span>
           )}
         </div>

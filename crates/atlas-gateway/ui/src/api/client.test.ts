@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 import { describe, expect, it, vi } from "vitest";
 import { useUi } from "../store/ui";
-import { apiError, http, isUnauthorized, jobIdOf, watchJob } from "./client";
+import { apiError, explainError, http, isUnauthorized, jobIdOf, onToast, watchJob, type Toast } from "./client";
 
 describe("apiError", () => {
   it("prefers gateway error envelope", () => {
@@ -13,6 +13,32 @@ describe("apiError", () => {
   it("falls back to Error.message then generic", () => {
     expect(apiError(new Error("network down"))).toBe("network down");
     expect(apiError({})).toBe("request failed");
+  });
+});
+
+describe("explainError", () => {
+  it("says what to do when no Kubernetes cluster is attached", () => {
+    const msg = apiError({ response: { data: { error: { message: "no kubernetes cluster attached; cannot manage Rook resources" } } } });
+    expect(msg).toMatch(/^no kubernetes cluster attached; cannot manage Rook resources\. Give the gateway a kubeconfig/);
+  });
+  it("leaves other messages and already-guided ones alone", () => {
+    expect(explainError("quota exceeded")).toBe("quota exceeded");
+    const guided = "no Kubernetes cluster is attached (set KUBECONFIG)";
+    expect(explainError(guided)).toBe(guided);
+  });
+});
+
+describe("watchJob toast", () => {
+  it("links the queued toast to the Jobs page", () => {
+    vi.useFakeTimers();
+    const seen: Toast[] = [];
+    const off = onToast((t) => seen.push(t));
+    vi.spyOn(http, "get").mockResolvedValue({ data: { state: "running" } } as never);
+    watchJob("job_9", "expand", undefined);
+    off();
+    expect(seen[0]).toMatchObject({ msg: "expand queued…", action: { label: "View in Jobs", to: "/jobs" } });
+    vi.useRealTimers();
+    vi.restoreAllMocks();
   });
 });
 

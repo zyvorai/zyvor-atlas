@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 // Compact read/light-write pages: Policies, Backends, Kubernetes, Cluster, Metrics.
 import { useNavigate } from "react-router-dom";
-import { submit } from "../api/client";
+import { apiError, submit } from "../api/client";
 import {
   useBackends,
   useBackendsSummary,
@@ -154,7 +154,7 @@ export function Backends() {
 }
 
 export function Kubernetes() {
-  const { data: scs, isError } = useStorageClasses();
+  const { data: scs, isError, error, refetch } = useStorageClasses();
   const n = scs?.length || 0;
   return (
     <ListPage
@@ -164,13 +164,17 @@ export function Kubernetes() {
       state={
         n
           ? `${n} StorageClass${n === 1 ? "" : "es"} discovered from the cluster.`
-          : "No StorageClasses visible — check KUBECONFIG / RBAC."
+          : isError
+            ? "Atlas could not read StorageClasses from Kubernetes. Without a cluster, atlas-native and other non-Kubernetes backends still work."
+            : "No StorageClasses visible. The gateway needs a kubeconfig (KUBECONFIG, or run it in-cluster) with permission to list StorageClasses."
       }
     >
       <Table
         soundings
         panelTitle="StorageClasses"
         error={isError}
+        errorDetail={isError ? apiError(error) : undefined}
+        onRetry={() => void refetch()}
         rows={scs}
         rowKey={(s) => s.name}
         empty="No StorageClasses."

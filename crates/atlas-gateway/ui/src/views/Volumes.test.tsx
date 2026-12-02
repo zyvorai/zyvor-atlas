@@ -142,12 +142,14 @@ describe("Volumes", () => {
     ).toBeInTheDocument();
   });
 
-  it("shows an operator no delete button", async () => {
+  it("shows an operator a disabled delete that says an admin is needed", async () => {
     stubVolumes();
     useUi.setState({ roleLevel: ROLE_OPERATOR });
     renderView(<Volumes />);
     const alpha = (await screen.findByRole("button", { name: "alpha" })).closest("tr")!;
-    expect(within(alpha).queryByRole("button", { name: "Delete" })).not.toBeInTheDocument();
+    const del = within(alpha).getByRole("button", { name: "Delete" });
+    expect(del).toBeDisabled();
+    expect(del).toHaveAttribute("title", expect.stringContaining("Only an admin"));
     expect(within(alpha).getByRole("button", { name: "Expand" })).toBeInTheDocument();
     fireEvent.click(within(alpha).getByRole("checkbox"));
     expect(screen.queryByRole("button", { name: "Delete selected" })).not.toBeInTheDocument();

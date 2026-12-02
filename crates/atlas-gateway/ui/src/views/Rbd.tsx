@@ -121,6 +121,9 @@ export default function Rbd() {
               {admin && (
                 <Button size="sm" variant="danger" onClick={() => del(`image ${img}`, () => submitJob("delete", `/rbd-images/${pool}/${img}`, null, `delete ${img}`, refetch))}>Delete</Button>
               )}
+              {!admin && (
+                <Button size="sm" variant="danger" disabled title="Only an admin can delete images. Ask an admin, or sign in with an admin token.">Delete</Button>
+              )}
             </>
           )}
         />
