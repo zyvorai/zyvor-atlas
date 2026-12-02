@@ -62,6 +62,10 @@ struct Args {
     /// Keep retrying through elections and unreachable nodes for this long before failing a call.
     #[arg(long, default_value_t = 30)]
     retry_secs: u64,
+    /// Once the cluster says it has no room, keep asking for this long (not all of
+    /// `--retry-secs`) in case space is being freed, then fail with `ENOSPC`.
+    #[arg(long, default_value_t = 3)]
+    full_grace_secs: u64,
     /// Mount read-only.
     #[arg(long)]
     read_only: bool,
@@ -159,6 +163,7 @@ fn ops(args: &Args) -> Result<Ops, String> {
     cfg.ca_pem = read(&args.ca_file, "CA file")?;
     cfg.identity_pem = read(&args.identity_file, "identity file")?;
     cfg.retry_for = Duration::from_secs(args.retry_secs);
+    cfg.full_grace = Duration::from_secs(args.full_grace_secs);
     let identity = if args.direct_reads || args.direct_writes {
         match (&cfg.ca_pem, &cfg.identity_pem) {
             (Some(ca), Some(id)) => Some(Arc::new(

@@ -412,7 +412,7 @@ impl Volume {
     fn get(&self, node: usize, path: &str) -> Result<Vec<u8>, Failure> {
         match self.client.attempt(node, &Method::GET, path, &Body::Empty) {
             Attempt::Done(b) => Ok(b),
-            Attempt::Refused { status, error } => Err(refused(status, &error)),
+            Attempt::Refused { status, error, .. } => Err(refused(status, &error)),
             Attempt::NoAnswer { error, .. } => Err(Failure::Retry(error.to_string())),
         }
     }
@@ -464,7 +464,7 @@ impl Volume {
                     self.client.prefer(node);
                     return Ok(());
                 }
-                Attempt::Refused { status, error } => refused(status, &error),
+                Attempt::Refused { status, error, .. } => refused(status, &error),
                 Attempt::NoAnswer {
                     may_still_run,
                     error,

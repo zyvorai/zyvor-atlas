@@ -154,7 +154,7 @@ Options: `--identity-file` (client certificate + key PEM), `--ttl-ms` (attribute
 default 1000), `--writeback-bytes` (default 4 MiB), `--writeback-parallel` (full runs sent at once in
 the background, default 4; 0 sends them in the write call), `--readahead-bytes` (default 4 MiB, 0 disables),
 `--max-io-bytes` (largest request, default 8 MiB; keep at or below the nodes' `max_request_bytes`),
-`--retry-secs` (default 30), `--read-only`, `--allow-other`, `--fuse-threads` (kernel request
+`--retry-secs` (default 30), `--full-grace-secs` (default 3), `--read-only`, `--allow-other`, `--fuse-threads` (kernel request
 workers, each with its own `/dev/fuse` fd, default 4), `--session-ttl-ms` (lease of the mount's
 session, default 15000), `--cache-leases` (see Consistency), `--keep-cache` (see "Keeping the
 page cache"), `--acl` (see "POSIX ACLs"), `--direct-reads` and `--prefer-host` (below). It runs in the
@@ -289,8 +289,11 @@ large headroom instead, if a data node that takes writes cannot tell: an older b
 other than the `file` backend. Data nodes sharing one filesystem each count its free space.
 
 A write that fails because data nodes have no room is retried like one that finds too few nodes,
-since space may be freed meanwhile. If the client gives up, the call fails with `ENOSPC` (an
-older client reports `EIO`). Too few replicas for another reason stays `EIO`.
+since space may be freed meanwhile, but only for a short grace (`--full-grace-secs`, 3 by default)
+once the cluster has said it has no room (`"cluster_full": true` in the 503 body), not for the whole
+`--retry-secs`. The call then fails with `ENOSPC` (an older client reports `EIO` and keeps retrying
+for `--retry-secs`). Too few replicas for another reason stays `EIO` and is retried for the full
+window.
 
 A metadata replica whose disk fills up stops, and answers a change with the same `no_space` code
 (HTTP 503), so the client tries the other metadata nodes: while a quorum of them has room, calls
