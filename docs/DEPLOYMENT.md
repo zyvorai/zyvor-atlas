@@ -198,8 +198,8 @@ release the volume before the new one mounts it.
 - `deploy/k8s/atlas-gateway-ceph.yaml` → PVC `atlas-gateway-ceph-data` on **`zyvor-rbd-prod`**
   (dogfoods the platform's own Ceph).
 
-For multi-replica HA, switch `ATLAS_DATABASE_URL` to Postgres once the sqlx port lands (see
-[HA.md](HA.md)). Until then a `postgres://` URL is rejected at startup.
+For multi-replica HA, set `ATLAS_DATABASE_URL` to a `postgres://` URL (the query layer is on `sqlx::Any`; SQLite
+stays the default; see [HA.md](HA.md)).
 
 ## Day-2 durability & health
 
