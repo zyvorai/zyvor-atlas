@@ -4,7 +4,7 @@
 
 `atlasctl` is a thin REST client for the Atlas gateway (`crates/atlasctl`). Each subcommand maps to one REST call (a few to a short sequence), pretty-prints the JSON response and exits. This reference was written from the clap definitions and dispatch code in `crates/atlasctl/src/main.rs` and `checkpoint.rs`; the same operations are described endpoint-by-endpoint in [API.md](API.md). `atlasctl --help` and `atlasctl <command> --help` are authoritative for your build.
 
-**141 commands** are listed here: 125 top-level commands, 15 `io` subcommands and `checkpoint seal`, which is every clap variant (the two wrapper commands `io` and `checkpoint` are not listed separately).
+**142 commands** are listed here: 126 top-level commands, 15 `io` subcommands and `checkpoint seal`, which is every clap variant (the two wrapper commands `io` and `checkpoint` are not listed separately).
 
 ## Global flags
 
@@ -167,6 +167,7 @@ Mostly read-only. `*-file` and `scrub-plan` read a JSON file (max 4 MiB) and POS
 | `atlasctl scrub-plan` | `<file>` | POST `/api/atlas/v1/maintenance/scrub-plan` (dry run) |
 | `atlasctl dedup-estimate` | `<pool_id> [--max-bytes N] [--max-secs N] [--background]` | Default GET `/api/atlas/v1/pools/{pool_id}/dedup-estimate` with the limits as query parameters (admin; reads data). With `--background` POST the same path with a JSON body, queueing a `dedup.estimate` job; poll it with `atlasctl jobs <id>`. See [DEDUP_ESTIMATE.md](DEDUP_ESTIMATE.md) |
 | `atlasctl native-reduction` | - | GET `/api/atlas/v1/native/reduction` (see [NATIVE_DATA_REDUCTION.md](NATIVE_DATA_REDUCTION.md)) |
+| `atlasctl native-health` | - | GET `/api/atlas/v1/native/health` (node, group and data-node health, stopped replicas with their reason, rebuild extents and limits; 404 when the native backend is not enabled; see [NATIVE_NODE.md](NATIVE_NODE.md)) |
 | `atlasctl workspace-changes` | `<id> [--cursor C] [--limit 1-10000]` | GET `/api/atlas/v1/workspaces/{id}/changes` (metadata only; page with the previous `next_cursor`) |
 | `atlasctl io-ai` | - | GET `/api/atlas/v1/io/ai` (via the gateway's atlas-io agent link) |
 | `atlasctl io-gpu` | - | GET `/api/atlas/v1/io/gpu` (via the gateway's atlas-io agent link) |
