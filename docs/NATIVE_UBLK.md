@@ -70,8 +70,11 @@ the client asks the next one. The client never sends `stale=1`.
 **Retries.** 421 (not leader), 503, 500, 429, 408, 502, 504, `busy` and connection failures are
 retried on the next endpoint, with a pause (up to 1 s) after each full round. Other answers fail the
 request at once: a deleted volume or bad credentials give `EIO`, quota `ENOSPC`, a read-only
-refusal `EROFS`. A cluster that is out of space answers 503, so it shows as `EIO` after the
-timeout. A request that fails may have been partly applied.
+refusal `EROFS`. A cluster that is out of space answers 503 `no_space` with `"cluster_full": true`:
+a write keeps retrying for `full_grace` (3 s, as the FUSE client's `full_grace`, since space may be
+freed) and then fails with `ENOSPC`, which the kernel reports as `BLK_STS_NOSPC`. A read is never
+`ENOSPC`, and a `no_space` 503 without `cluster_full` (one replica's disk) is retried like any 503,
+so it shows as `EIO` after the timeout. A request that fails may have been partly applied.
 
 **Splitting.** Requests above `--max-request-bytes` are split. A write that covers whole extents is
 also cut at the extent boundaries around them, which sends those on the path that reads nothing

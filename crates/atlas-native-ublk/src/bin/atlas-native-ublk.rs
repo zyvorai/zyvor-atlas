@@ -102,6 +102,7 @@ fn volume_config(args: &Args) -> VolumeConfig {
         io_timeout: (args.io_timeout_secs > 0).then(|| Duration::from_secs(args.io_timeout_secs)),
         settle: Duration::from_secs(args.settle_secs),
         read_only: args.read_only,
+        ..VolumeConfig::default()
     }
 }
 

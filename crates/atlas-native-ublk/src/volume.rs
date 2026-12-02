@@ -44,6 +44,9 @@ pub struct VolumeConfig {
     pub io_timeout: Option<Duration>,
     /// How long a write is held after a request of it went unanswered.
     pub settle: Duration,
+    /// How long a write keeps retrying after the cluster said it has no room (`cluster_full`)
+    /// before it fails with `ENOSPC`: space may be freed meanwhile. Reads never use it.
+    pub full_grace: Duration,
     pub read_only: bool,
 }
 
@@ -54,6 +57,7 @@ impl Default for VolumeConfig {
             max_request_bytes: 8 << 20,
             io_timeout: Some(Duration::from_secs(60)),
             settle: Duration::from_secs(15),
+            full_grace: Duration::from_secs(3),
             read_only: false,
         }
     }
@@ -455,6 +459,8 @@ impl Volume {
         let mut node = self.client.preferred();
         // When a request of this write was last given up on while it might still be running.
         let mut unanswered = None;
+        // When the cluster first, and most recently, said it had no room.
+        let mut full: Option<(Instant, Instant)> = None;
         let result = self.until(self.client.endpoint_count(), deadline, &what, || {
             let failure = match self
                 .client
@@ -464,7 +470,26 @@ impl Volume {
                     self.client.prefer(node);
                     return Ok(());
                 }
-                Attempt::Refused { status, error, .. } => refused(status, &error),
+                Attempt::Refused {
+                    status,
+                    error,
+                    cluster_full,
+                } => {
+                    let failure = refused(status, &error);
+                    if cluster_full && status == StatusCode::SERVICE_UNAVAILABLE {
+                        let now = Instant::now();
+                        let (first, _) = *full.get_or_insert((now, now));
+                        full = Some((first, now));
+                        if now.duration_since(first) >= self.cfg.full_grace {
+                            return Err(Failure::Fail(libc::ENOSPC, error.to_string()));
+                        }
+                    }
+                    // Not full for a whole grace: an earlier full answer no longer counts.
+                    if full.is_some_and(|(_, last)| last.elapsed() > self.cfg.full_grace) {
+                        full = None;
+                    }
+                    failure
+                }
                 Attempt::NoAnswer {
                     may_still_run,
                     error,

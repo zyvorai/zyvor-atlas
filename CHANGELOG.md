@@ -9,6 +9,10 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Fixed (atlas-native ublk)
+
+- A write to a ublk block volume on a cluster that is out of space now fails with `ENOSPC` (`BLK_STS_NOSPC`) after a 3 s grace, instead of `EIO` after the 60 s I/O timeout. Only a 503 the node marks `cluster_full` counts; reads and other 503s behave as before.
+
 ### Changed (console)
 
 - Tables with more than 12 rows get a "Filter rows" box (with an "x of N match" count), and a table longer than 100 rows renders 100 at a time with a "Show more" button instead of the whole list.
