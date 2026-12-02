@@ -51,4 +51,21 @@ describe("watchJob", () => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
+
+  it("polls after a sign-in that is not remembered (token held in sessionStorage)", async () => {
+    vi.useFakeTimers();
+    const opened = vi.fn();
+    vi.stubGlobal("EventSource", opened);
+    vi.spyOn(http, "get").mockResolvedValue({ data: { state: "succeeded", progress_percent: 100 } } as never);
+    useUi.getState().setToken("a.b.c", false);
+    watchJob("job_2", "bucket", vi.fn());
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(opened).not.toHaveBeenCalled();
+    await vi.runAllTimersAsync();
+    useUi.setState({ token: "" });
+    sessionStorage.clear();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
 });
