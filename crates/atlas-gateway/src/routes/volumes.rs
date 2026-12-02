@@ -30,8 +30,16 @@ pub(crate) async fn list_snapshots(
     State(s): State<AppState>,
     Query(page): Query<super::util::Page>,
 ) -> AppResult<Response> {
-    let snaps = atlas_inventory::snapshots::list_snapshots(&s.pool, None).await?;
-    super::util::paged_json(snaps, &page)
+    page.validate()?;
+    let (snaps, total) = atlas_inventory::snapshots::list_snapshots_page(
+        &s.pool,
+        None,
+        None,
+        page.limit,
+        page.offset_or_zero(),
+    )
+    .await?;
+    Ok(super::util::counted_json(snaps, total))
 }
 
 /// `POST /volumes` — create a PVC as an async job (Ceph by default, Longhorn when selected).

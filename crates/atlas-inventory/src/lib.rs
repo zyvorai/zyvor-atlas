@@ -1010,8 +1010,23 @@ pub async fn list_osds(pool: &AnyPool) -> Result<Vec<Osd>> {
         .collect())
 }
 
+/// Largest `offset` a list endpoint accepts (rows are skipped in the database, but an unbounded
+/// offset is still a way to make every request scan the whole table).
+pub const MAX_PAGE_OFFSET: i64 = 1_000_000;
+
+/// SQL `LIMIT`/`OFFSET` values for an optional limit and an offset: no limit is "all rows"
+/// (`i64::MAX`, valid on both SQLite and Postgres) and the offset is clamped to `0..=MAX_PAGE_OFFSET`.
+pub(crate) fn page_bounds(limit: Option<i64>, offset: i64) -> (i64, i64) {
+    (
+        limit.map_or(i64::MAX, |l| l.max(1)),
+        offset.clamp(0, MAX_PAGE_OFFSET),
+    )
+}
+
 pub async fn list_volumes(pool: &AnyPool) -> Result<Vec<StorageVolume>> {
-    let rows = sqlx::query(volume_select("ORDER BY name"))
+    // `name` is not unique across the catalog, so `id` breaks ties: a stable order is what makes
+    // `LIMIT`/`OFFSET` pages neither repeat nor skip a row.
+    let rows = sqlx::query(volume_select("ORDER BY name, id"))
         .fetch_all(pool)
         .await?;
     Ok(rows.into_iter().map(row_to_volume).collect())
@@ -1103,10 +1118,52 @@ pub async fn list_volumes_filtered(
     backend_id: Option<&str>,
     kind: Option<&str>,
 ) -> Result<Vec<StorageVolume>> {
-    let rows = sqlx::query(volume_select(
-        "WHERE ($1 IS NULL OR state = $2) AND ($3 IS NULL OR tenant_id = $4)
-           AND ($5 IS NULL OR backend_id = $6) AND ($7 IS NULL OR kind = $8) ORDER BY name",
-    ))
+    let rows = sqlx::query(volume_select(&format!("{VOLUME_FILTER} ORDER BY name, id")))
+        .bind(state)
+        .bind(state)
+        .bind(tenant_id)
+        .bind(tenant_id)
+        .bind(backend_id)
+        .bind(backend_id)
+        .bind(kind)
+        .bind(kind)
+        .fetch_all(pool)
+        .await?;
+    Ok(rows.into_iter().map(row_to_volume).collect())
+}
+
+// Constant filter shared by the list and the count; every value is a `$N` bind.
+const VOLUME_FILTER: &str = "WHERE ($1 IS NULL OR state = $2) AND ($3 IS NULL OR tenant_id = $4)
+           AND ($5 IS NULL OR backend_id = $6) AND ($7 IS NULL OR kind = $8)";
+
+/// One page of [`list_volumes_filtered`] (`LIMIT`/`OFFSET` in SQL, ordered by `name, id`) and the
+/// number of volumes matching the same filters before paging.
+pub async fn list_volumes_page(
+    pool: &AnyPool,
+    state: Option<&str>,
+    tenant_id: Option<&str>,
+    backend_id: Option<&str>,
+    kind: Option<&str>,
+    limit: Option<i64>,
+    offset: i64,
+) -> Result<(Vec<StorageVolume>, i64)> {
+    let (limit, offset) = page_bounds(limit, offset);
+    // The only interpolated text is the constant VOLUME_FILTER; all values are binds.
+    let count_sql = sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM storage_volumes {VOLUME_FILTER}"));
+    let total: i64 = sqlx::query_scalar(count_sql)
+        .bind(state)
+        .bind(state)
+        .bind(tenant_id)
+        .bind(tenant_id)
+        .bind(backend_id)
+        .bind(backend_id)
+        .bind(kind)
+        .bind(kind)
+        .fetch_one(pool)
+        .await?;
+    let rows = sqlx::query(volume_select(&format!(
+        "{VOLUME_FILTER} ORDER BY name, id LIMIT $9 OFFSET $10"
+    )))
     .bind(state)
     .bind(state)
     .bind(tenant_id)
@@ -1115,9 +1172,11 @@ pub async fn list_volumes_filtered(
     .bind(backend_id)
     .bind(kind)
     .bind(kind)
+    .bind(limit)
+    .bind(offset)
     .fetch_all(pool)
     .await?;
-    Ok(rows.into_iter().map(row_to_volume).collect())
+    Ok((rows.into_iter().map(row_to_volume).collect(), total))
 }
 
 pub async fn get_volume(pool: &AnyPool, id: &str) -> Result<Option<StorageVolume>> {

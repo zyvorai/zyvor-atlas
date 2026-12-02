@@ -93,18 +93,58 @@ pub async fn list_snapshots(
 ) -> Result<Vec<StorageSnapshot>> {
     let rows = match volume_id {
         Some(v) => {
-            sqlx::query(select("WHERE volume_id = $1 ORDER BY created_at DESC"))
+            sqlx::query(select("WHERE volume_id = $1 ORDER BY created_at DESC, id"))
                 .bind(v)
                 .fetch_all(pool)
                 .await?
         }
         None => {
-            sqlx::query(select("ORDER BY created_at DESC"))
+            sqlx::query(select("ORDER BY created_at DESC, id"))
                 .fetch_all(pool)
                 .await?
         }
     };
     Ok(rows.into_iter().map(row_to_snapshot).collect())
+}
+
+// Constant filter shared by the page and the count; every value is a `$N` bind.
+const SNAPSHOT_FILTER: &str =
+    "WHERE ($1 IS NULL OR volume_id = $2) AND ($3 IS NULL OR tenant_id = $4)";
+
+/// One page of snapshots, newest first (`created_at DESC, id`: the id breaks ties inside one
+/// timestamp so pages never repeat or skip a row), optionally narrowed to a volume and/or tenant,
+/// and the number of snapshots matching the same filters before paging.
+pub async fn list_snapshots_page(
+    pool: &AnyPool,
+    volume_id: Option<&str>,
+    tenant_id: Option<&str>,
+    limit: Option<i64>,
+    offset: i64,
+) -> Result<(Vec<StorageSnapshot>, i64)> {
+    let (limit, offset) = crate::page_bounds(limit, offset);
+    // The only interpolated text is the constant SNAPSHOT_FILTER; all values are binds.
+    let count_sql = sqlx::AssertSqlSafe(format!(
+        "SELECT COUNT(*) FROM storage_snapshots {SNAPSHOT_FILTER}"
+    ));
+    let total: i64 = sqlx::query_scalar(count_sql)
+        .bind(volume_id)
+        .bind(volume_id)
+        .bind(tenant_id)
+        .bind(tenant_id)
+        .fetch_one(pool)
+        .await?;
+    let rows = sqlx::query(select(&format!(
+        "{SNAPSHOT_FILTER} ORDER BY created_at DESC, id LIMIT $5 OFFSET $6"
+    )))
+    .bind(volume_id)
+    .bind(volume_id)
+    .bind(tenant_id)
+    .bind(tenant_id)
+    .bind(limit)
+    .bind(offset)
+    .fetch_all(pool)
+    .await?;
+    Ok((rows.into_iter().map(row_to_snapshot).collect(), total))
 }
 
 /// The oldest snapshot of `volume_id` with exactly this `name` (creation time, then id, so every
@@ -128,7 +168,7 @@ pub async fn find_by_name(
 /// Snapshots in a given state — used to reconcile ones the create job's bounded bind-poll gave up
 /// on (so they'd otherwise show "creating" forever even once the underlying VolumeSnapshot binds).
 pub async fn list_by_state(pool: &AnyPool, state: &str) -> Result<Vec<StorageSnapshot>> {
-    let rows = sqlx::query(select("WHERE state = $1 ORDER BY created_at DESC"))
+    let rows = sqlx::query(select("WHERE state = $1 ORDER BY created_at DESC, id"))
         .bind(state)
         .fetch_all(pool)
         .await?;

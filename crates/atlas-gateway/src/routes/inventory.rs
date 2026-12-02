@@ -240,22 +240,21 @@ pub(crate) async fn list_volumes(
     if let Some(t) = crate::auth::tenant_scope(s.config.auth_required, &actor) {
         q.tenant = Some(t.to_string());
     }
-    let vols = if q.state.is_some() || q.tenant.is_some() || q.backend.is_some() || q.kind.is_some()
-    {
-        atlas_inventory::list_volumes_filtered(
-            &s.pool,
-            q.state.as_deref(),
-            q.tenant.as_deref(),
-            q.backend.as_deref(),
-            q.kind.as_deref(),
-        )
-        .await?
-    } else {
-        atlas_inventory::list_volumes(&s.pool).await?
-    };
-    // `?limit=&offset=` page the list; `X-Total-Count` is the size before paging.
+    // `?limit=&offset=` page the list in SQL; `X-Total-Count` is the number of matching rows
+    // before paging.
     let page = super::util::Page { limit: q.limit, offset: q.offset };
-    super::util::paged_json(vols, &page)
+    page.validate()?;
+    let (vols, total) = atlas_inventory::list_volumes_page(
+        &s.pool,
+        q.state.as_deref(),
+        q.tenant.as_deref(),
+        q.backend.as_deref(),
+        q.kind.as_deref(),
+        page.limit,
+        page.offset_or_zero(),
+    )
+    .await?;
+    Ok(super::util::counted_json(vols, total))
 }
 
 /// `GET /volumes.csv[?state=&tenant=&backend=&kind=]` — the volume inventory as a downloadable CSV

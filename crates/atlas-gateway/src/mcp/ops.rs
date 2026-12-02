@@ -557,12 +557,33 @@ impl AtlasMcp {
     ) -> Result<ToolJson<Value>, McpError> {
         super::check_page(args.limit, args.offset)?;
         let actor = self.operator(&context)?;
-        let rows = atlas_inventory::buckets::list_buckets(&self.state.pool)
+        let scope = tenant_scope(self.state.config.auth_required, &actor);
+        if args.limit.is_none() && args.offset.is_none() {
+            let (rows, _) = atlas_inventory::buckets::list_buckets_page(
+                &self.state.pool,
+                scope,
+                None,
+                0,
+            )
             .await
             .map_err(internal_error)?;
-        let scope = tenant_scope(self.state.config.auth_required, &actor);
-        let scoped = scope_by_tenant(json!(rows), scope);
-        Ok(ToolJson(bounded(super::paged_result(scoped, args.limit, args.offset)?)?))
+            return Ok(ToolJson(bounded(json!(rows))?));
+        }
+        // LIMIT/OFFSET and the total are computed in SQL, after the tenant scope.
+        let (rows, total) = atlas_inventory::buckets::list_buckets_page(
+            &self.state.pool,
+            scope,
+            Some(args.limit.unwrap_or(super::MCP_DEFAULT_LIMIT)),
+            args.offset.unwrap_or(0),
+        )
+        .await
+        .map_err(internal_error)?;
+        Ok(ToolJson(bounded(super::paged_object(
+            json!(rows),
+            total,
+            args.limit,
+            args.offset,
+        ))?))
     }
 
     #[tool(

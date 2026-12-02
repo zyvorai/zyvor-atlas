@@ -90,10 +90,38 @@ pub async fn get_bucket(pool: &AnyPool, id: &str) -> Result<Option<StorageBucket
 }
 
 pub async fn list_buckets(pool: &AnyPool) -> Result<Vec<StorageBucket>> {
-    let rows = sqlx::query(select("ORDER BY created_at DESC"))
+    let rows = sqlx::query(select("ORDER BY created_at DESC, id"))
         .fetch_all(pool)
         .await?;
     Ok(rows.into_iter().map(row_to_bucket).collect())
+}
+
+/// One page of buckets, newest first (`created_at DESC, id`), optionally narrowed to a tenant, and
+/// the number of buckets matching the same filter before paging.
+pub async fn list_buckets_page(
+    pool: &AnyPool,
+    tenant_id: Option<&str>,
+    limit: Option<i64>,
+    offset: i64,
+) -> Result<(Vec<StorageBucket>, i64)> {
+    let (limit, offset) = crate::page_bounds(limit, offset);
+    let total: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM storage_buckets WHERE ($1 IS NULL OR tenant_id = $2)",
+    )
+    .bind(tenant_id)
+    .bind(tenant_id)
+    .fetch_one(pool)
+    .await?;
+    let rows = sqlx::query(select(
+        "WHERE ($1 IS NULL OR tenant_id = $2) ORDER BY created_at DESC, id LIMIT $3 OFFSET $4",
+    ))
+    .bind(tenant_id)
+    .bind(tenant_id)
+    .bind(limit)
+    .bind(offset)
+    .fetch_all(pool)
+    .await?;
+    Ok((rows.into_iter().map(row_to_bucket).collect(), total))
 }
 
 // `tail` is only ever a string literal from this module's own call sites (never user input — user

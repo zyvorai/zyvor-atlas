@@ -1420,6 +1420,15 @@ async fn mcp_list_tools_page_with_a_total() {
     assert_eq!((v["total"].as_u64(), v["offset"].as_u64()), (Some(3), Some(1)), "{t}");
     assert_eq!(v["items"].as_array().unwrap().len(), 2, "{t}");
 
+    // Only an offset: `limit` is the effective default (1000), not null.
+    let (_, t) = call("list_buckets", json!({ "offset": 1 })).await.unwrap();
+    let v: Value = serde_json::from_str(&t).unwrap();
+    assert_eq!((v["total"].as_u64(), v["limit"].as_u64()), (Some(3), Some(1000)), "{t}");
+    assert_eq!(v["items"].as_array().unwrap().len(), 2, "{t}");
+    let (_, t) = call("list_jobs", json!({ "offset": 2 })).await.unwrap();
+    let v: Value = serde_json::from_str(&t).unwrap();
+    assert_eq!((v["limit"].as_u64(), v["items"].as_array().map(Vec::len)), (Some(100), Some(1)), "{t}");
+
     let (_, t) = call("list_jobs", json!({ "limit": 2 })).await.unwrap();
     let v: Value = serde_json::from_str(&t).unwrap();
     assert_eq!(v["items"].as_array().unwrap().len(), 2, "{t}");
@@ -1447,6 +1456,8 @@ async fn mcp_list_tools_page_with_a_total() {
         ("list_snapshots", json!({ "offset": -1 })),
         ("list_jobs", json!({ "limit": 5000 })),
         ("list_volumes", json!({ "limit": -3 })),
+        ("list_jobs", json!({ "offset": i64::MAX })),
+        ("list_volumes", json!({ "offset": 1_000_001 })),
     ] {
         let r = call(tool, args.clone()).await;
         let refused = match r {
