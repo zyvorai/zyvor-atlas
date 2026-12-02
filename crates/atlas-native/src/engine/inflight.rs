@@ -205,6 +205,7 @@ impl Lease<'_> {
                     | RaftError::Io(_)
                     | RaftError::Wal(_)
                     | RaftError::StorageFailed(_)
+                    | RaftError::OutOfSpace(_)
             )
             // The local log: a restart may find the record and apply it.
             | NativeError::Wal(_)

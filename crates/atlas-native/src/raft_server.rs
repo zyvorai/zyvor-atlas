@@ -23,7 +23,7 @@ use std::{
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender},
-        Arc, Condvar, Mutex, MutexGuard, RwLock,
+        Arc, Condvar, Mutex, MutexGuard, OnceLock, RwLock,
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -162,6 +162,8 @@ struct Shared {
     log_dirty: Condvar,
     stop: AtomicBool,
     fatal: Mutex<Option<String>>,
+    /// Set before `stop` if lack of room is what stopped the replica.
+    out_of_space: OnceLock<String>,
     peers: Mutex<BTreeMap<NodeId, Peer>>,
     spawner: PeerSpawner,
     /// Inbound frames dropped for a wrong addressee, an unknown sender, or a sender the
@@ -174,9 +176,17 @@ struct Shared {
 impl Shared {
     fn lock(&self) -> Result<MutexGuard<'_, RaftNode>, RaftError> {
         if self.stop.load(Ordering::SeqCst) {
-            return Err(RaftError::Shutdown);
+            return Err(self.stopped());
         }
         self.node.lock().map_err(|_| RaftError::Shutdown)
+    }
+
+    /// What anything asked of a stopped replica is told.
+    fn stopped(&self) -> RaftError {
+        match self.out_of_space.get() {
+            Some(cause) => RaftError::OutOfSpace(cause.clone()),
+            None => RaftError::Shutdown,
+        }
     }
 
     fn flush(&self, node: &mut RaftNode) -> Result<(), RaftError> {
@@ -286,6 +296,14 @@ impl Shared {
     }
 
     fn fail(&self, err: RaftError) {
+        if err.is_out_of_space() {
+            // Without the variant's own words, which `stopped` adds again.
+            let cause = match &err {
+                RaftError::OutOfSpace(cause) => cause.clone(),
+                other => other.to_string(),
+            };
+            let _ = self.out_of_space.set(cause);
+        }
         if let Ok(mut f) = self.fatal.lock() {
             f.get_or_insert_with(|| err.to_string());
         }
@@ -485,6 +503,7 @@ impl RaftServer {
             log_dirty: Condvar::new(),
             stop: AtomicBool::new(false),
             fatal: Mutex::new(None),
+            out_of_space: OnceLock::new(),
             peers: Mutex::new(BTreeMap::new()),
             spawner: PeerSpawner {
                 tls_client,
@@ -596,7 +615,7 @@ impl RaftServer {
         self.shared.flush(&mut node)?;
         loop {
             if self.shared.stop.load(Ordering::SeqCst) {
-                return Err(RaftError::Shutdown);
+                return Err(self.shared.stopped());
             }
             let done = node.commit_index() >= index.max(node.latest_config_index())
                 && matches!(node.membership(), Membership::Stable { voters } if *voters == target);
@@ -647,7 +666,7 @@ impl RaftServer {
         let term = node.term();
         loop {
             if self.shared.stop.load(Ordering::SeqCst) {
-                return Err(RaftError::Shutdown);
+                return Err(self.shared.stopped());
             }
             if !node.is_leader() || node.term() != term {
                 return Err(RaftError::NotLeader {
@@ -690,7 +709,7 @@ impl RaftServer {
         let mut sent_ms = lease_now_ms();
         let index = loop {
             if self.shared.stop.load(Ordering::SeqCst) {
-                return Err(RaftError::Shutdown);
+                return Err(self.shared.stopped());
             }
             let now = Instant::now();
             if let Some((id, at)) = asked {
@@ -735,7 +754,7 @@ impl RaftServer {
         };
         while node.applied_index() < index {
             if self.shared.stop.load(Ordering::SeqCst) {
-                return Err(RaftError::Shutdown);
+                return Err(self.shared.stopped());
             }
             let now = Instant::now();
             if now >= deadline {
@@ -817,7 +836,7 @@ impl RaftServer {
     ) -> Result<(), RaftError> {
         loop {
             if self.shared.stop.load(Ordering::SeqCst) {
-                return Err(RaftError::Shutdown);
+                return Err(self.shared.stopped());
             }
             if !node.is_leader() || node.term() != term {
                 return Err(RaftError::LeadershipLost { index });

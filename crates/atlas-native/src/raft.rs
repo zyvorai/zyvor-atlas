@@ -91,6 +91,9 @@ pub enum RaftError {
     Wal(#[from] WalError),
     #[error("storage failed earlier, the replica must be reopened: {0}")]
     StorageFailed(String),
+    /// [`Self::StorageFailed`] for lack of room.
+    #[error("no space left for metadata, the replica must be reopened: {0}")]
+    OutOfSpace(String),
     #[error("not the leader (leader hint: {leader:?})")]
     NotLeader { leader: Option<NodeId> },
     #[error("rejected by the metadata state machine: {0}")]
@@ -109,6 +112,17 @@ pub enum RaftError {
     TermChanged { expected: u64, current: u64 },
     #[error("a membership change is already in progress, or this leader has not committed an entry in its term yet")]
     MembershipBusy,
+}
+
+impl RaftError {
+    /// Whether this says that the replica has no room left for its metadata.
+    pub fn is_out_of_space(&self) -> bool {
+        match self {
+            Self::OutOfSpace(_) => true,
+            Self::Io(e) | Self::Wal(WalError::Io(e)) => durable::lacked_space(e),
+            _ => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -377,6 +391,8 @@ pub struct RaftNode {
     store: CatalogStore,
     /// The first failed write of durable state outside the log (the log remembers its own).
     storage_failed: Option<String>,
+    /// Whether that was for lack of room.
+    storage_full: bool,
     votes: BTreeSet<NodeId>,
     next_index: BTreeMap<NodeId, u64>,
     match_index: BTreeMap<NodeId, u64>,
@@ -496,6 +512,7 @@ impl RaftNode {
             external_sync: false,
             store,
             storage_failed: None,
+            storage_full: false,
             votes: BTreeSet::new(),
             next_index: BTreeMap::new(),
             match_index: BTreeMap::new(),
@@ -1783,6 +1800,9 @@ impl RaftNode {
 
     /// Errors once any write of this node's durable state has failed.
     fn check_storage(&self) -> Result<(), RaftError> {
+        if let Some(cause) = self.out_of_space() {
+            return Err(RaftError::OutOfSpace(cause));
+        }
         self.wal.check()?;
         match &self.storage_failed {
             None => Ok(()),
@@ -1795,9 +1815,18 @@ impl RaftNode {
     fn stored<T, E: Into<RaftError>>(&mut self, result: Result<T, E>) -> Result<T, RaftError> {
         result.map_err(|e| {
             let e = e.into();
-            self.storage_failed.get_or_insert_with(|| e.to_string());
+            if self.storage_failed.is_none() {
+                self.storage_full = e.is_out_of_space();
+                self.storage_failed = Some(e.to_string());
+            }
             e
         })
+    }
+
+    /// Why this node refuses to act, if lack of room is the reason.
+    fn out_of_space(&self) -> Option<String> {
+        let store = self.storage_failed.clone().filter(|_| self.storage_full);
+        self.wal.out_of_space().or(store)
     }
 }
 

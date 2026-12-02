@@ -12,7 +12,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 use crate::{
     device::{DataSync, DeviceSync},
-    durable::sync_dir,
+    durable::{self, sync_dir},
     metrics::{Histogram, HistogramSnapshot},
     sync_guard::SyncGuard,
 };
@@ -71,6 +71,8 @@ pub struct Wal {
     generation: u64,
     /// The first failed write or sync.
     failed: Option<String>,
+    /// Whether that was for lack of room.
+    full: bool,
 }
 
 /// A sync of every record the log held when [`Wal::begin_sync`] made this, to be run without the
@@ -132,6 +134,7 @@ impl Wal {
             guard: Arc::new(SyncGuard::new("metadata log")),
             generation: 0,
             failed: None,
+            full: false,
         };
         // What was just read may exist only in the page cache: a sync that failed before a
         // restart leaves its records there. Writing them to a new file makes them durable, as
@@ -216,8 +219,21 @@ impl Wal {
     }
 
     fn fail(&mut self, error: WalError) -> WalError {
-        self.failed.get_or_insert_with(|| error.to_string());
+        if self.failed.is_none() {
+            self.full = matches!(&error, WalError::Io(e) if durable::lacked_space(e));
+            self.failed = Some(error.to_string());
+        }
         error
+    }
+
+    /// Why the log refuses writes, if lack of room is the reason.
+    ///
+    /// Like [`Self::check`], this sees a sync that failed elsewhere and is not reported yet.
+    pub(crate) fn out_of_space(&self) -> Option<String> {
+        match &self.failed {
+            Some(cause) => self.full.then(|| cause.clone()),
+            None => self.guard.out_of_space(),
+        }
     }
 
     pub fn synced_index(&self) -> u64 {

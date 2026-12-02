@@ -26,6 +26,8 @@ use std::{
     sync::{Condvar, Mutex, MutexGuard, PoisonError},
 };
 
+use crate::durable;
+
 #[derive(Debug, Default)]
 struct State {
     /// The ticket the next call takes.
@@ -34,6 +36,8 @@ struct State {
     running: BTreeSet<u64>,
     /// The first failure.
     failed: Option<(io::ErrorKind, String)>,
+    /// Whether that was for lack of room.
+    full: bool,
 }
 
 pub(crate) struct SyncGuard {
@@ -72,6 +76,13 @@ impl SyncGuard {
         self.lock().failed.as_ref().map(|(_, cause)| cause.clone())
     }
 
+    /// Why the file refuses writes, if lack of room is the reason.
+    pub fn out_of_space(&self) -> Option<String> {
+        let state = self.lock();
+        let full = state.failed.as_ref().filter(|_| state.full);
+        full.map(|(_, cause)| cause.clone())
+    }
+
     /// Errors once any call has failed.
     pub fn check(&self) -> io::Result<()> {
         Self::refused(&self.name, &self.lock())
@@ -106,6 +117,7 @@ impl SyncGuard {
                 "atlas-native: {name} failed, refusing writes until it is reopened: {cause}"
             );
             state.failed = Some((e.kind(), cause));
+            state.full = durable::lacked_space(e);
         }
     }
 
