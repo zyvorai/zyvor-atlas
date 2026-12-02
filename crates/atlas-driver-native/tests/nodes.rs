@@ -607,3 +607,39 @@ async fn real_driver_lists_filesystem_changes_on_a_live_cluster() {
         "has been deleted",
     );
 }
+
+/// `native_health` probes every endpoint on its own: live nodes come back with `/readyz`,
+/// `/v1/status` and `/metrics`, a dead endpoint is reported unreachable instead of being papered
+/// over by its neighbours.
+#[tokio::test(flavor = "multi_thread")]
+async fn native_health_probes_each_node_and_reports_a_dead_one() {
+    let c = Cluster::start();
+    let mut endpoints = c.endpoints();
+    endpoints.push(format!("http://{}", bind().local_addr().unwrap()));
+    let d = driver(endpoints, TOKEN);
+    wait_healthy(&d).await;
+
+    let raw = d.native_health().await.unwrap();
+    let nodes = raw["nodes"].as_array().unwrap();
+    assert_eq!(nodes.len(), 4, "{raw}");
+    for n in &nodes[..3] {
+        assert_eq!(n["reachable"], true, "{n}");
+        assert_eq!(n["ready"], true, "{n}");
+        assert!(n["status"]["metadata"]["term"].as_u64().is_some(), "{n}");
+        assert_eq!(
+            n["status"]["data_nodes"].as_array().unwrap().len(),
+            3,
+            "{n}"
+        );
+        assert!(
+            n["metrics"]
+                .as_str()
+                .unwrap()
+                .contains("atlas_native_allocator_free_bytes"),
+            "{n}"
+        );
+    }
+    assert_eq!(nodes[3]["reachable"], false, "{}", nodes[3]);
+    assert!(nodes[3]["error"].as_str().is_some());
+    assert_eq!(raw["filesystems"].as_array().unwrap().len(), 0);
+}

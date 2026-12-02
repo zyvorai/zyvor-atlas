@@ -1,0 +1,65 @@
+/* Copyright (c) 2026 ZyvorAI Labs Private Limited.
+ * SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
+ *
+ * Native cluster panel on the Cluster page.
+ */
+
+@layer components {
+  .at-panel.nc,
+  .at-panel.nc-note {
+    display: flex;
+    flex-direction: column;
+    gap: var(--a-s4);
+    padding: var(--a-s5);
+  }
+  .nc-note p {
+    margin: 0;
+  }
+  .nc-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--a-s3);
+  }
+  .nc-head .at-btn {
+    margin-left: auto;
+  }
+  .nc-title {
+    margin: 0;
+  }
+  .nc-summary {
+    color: var(--a-ink-2);
+  }
+  .nc-problems {
+    display: flex;
+    flex-direction: column;
+    gap: var(--a-s2);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .nc-fine {
+    margin: 0;
+    font-size: 12px;
+    opacity: 0.8;
+  }
+  .nc-use {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--a-s3);
+    white-space: nowrap;
+  }
+  .nc-bar {
+    display: inline-block;
+    width: 96px;
+    height: 8px;
+    overflow: hidden;
+    border-radius: var(--a-pill);
+    background: var(--a-blue-wash);
+  }
+  .nc-bar > span {
+    display: block;
+    height: 100%;
+    background: var(--a-blue);
+  }
+}

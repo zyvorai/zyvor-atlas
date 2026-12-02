@@ -36,6 +36,7 @@ import { DashboardModule } from "../ui/templates/DashboardHero";
 import { ListPage } from "../ui/templates/ListPage";
 import { navCrumbs } from "../nav/routes";
 import { Table } from "../ui/Table";
+import { NativeCluster } from "./NativeCluster";
 import { poolFill, poolUsage } from "../lib/poolUsage";
 import { fmtBytesOpt, healthKind, worstHealth } from "../lib/format";
 import "./Simple.css";
@@ -276,6 +277,8 @@ export function Cluster() {
           <div className="at-delta">{nodes ? `${nodes.length} node${nodes.length === 1 ? "" : "s"}` : "—"}</div>
         </div>
       </div>
+
+      <NativeCluster />
 
       <div className="at-stack">
         <Table

@@ -173,6 +173,20 @@ fn report_commands_hit_the_endpoints() {
     assert_eq!(s.json()["assumptions"]["min_keep"], 3);
 }
 
+/// The test gateway has no atlas-native backend: `native-health` fails with the 404 message
+/// rather than printing an empty report.
+#[test]
+fn native_health_without_a_native_backend_exits_nonzero() {
+    let o = ctl(&["native-health"]);
+    assert_ne!(o.code, 0, "{}{}", o.stdout, o.stderr);
+    assert!(
+        format!("{}{}", o.stdout, o.stderr).contains("not enabled"),
+        "{}{}",
+        o.stdout,
+        o.stderr
+    );
+}
+
 #[test]
 fn bad_thresholds_exit_nonzero() {
     assert_ne!(ctl(&["snapshot-hygiene", "--stale-days", "0"]).code, 0);

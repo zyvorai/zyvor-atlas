@@ -501,6 +501,7 @@ async fn mcp_ceph_databridge_policy_and_audit_tools() {
         "list_policies",
         "list_audit",
         "native_reduction",
+        "native_health",
         "volume_ransomware",
         "osd_ok_to_stop",
         "ceph_health_rollup",
@@ -567,6 +568,7 @@ async fn mcp_ceph_databridge_policy_and_audit_tools() {
         "databridge_cdc_streams",
         "list_audit",
         "native_reduction",
+        "native_health",
         "ceph_health_rollup",
         "metrics_forecast",
         "upgrade_preflight",
@@ -826,6 +828,13 @@ async fn mcp_native_tools_fail_closed_without_a_native_backend() {
     assert!(
         r.is_err() || r.unwrap().is_error == Some(true),
         "no native driver must not report savings"
+    );
+    let r = op
+        .call_tool(CallToolRequestParams::new("native_health"))
+        .await;
+    assert!(
+        r.is_err() || r.unwrap().is_error == Some(true),
+        "no native driver must not report health"
     );
 
     let args = serde_json::json!({ "id": "vol_does_not_exist" });
