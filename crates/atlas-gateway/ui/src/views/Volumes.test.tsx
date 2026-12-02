@@ -18,7 +18,7 @@ const volumes = [
 
 function stubVolumes() {
   vi.spyOn(http, "get").mockImplementation(((url: string) =>
-    Promise.resolve({ data: url === "/volumes" ? volumes : [] })) as never);
+    Promise.resolve({ data: url.startsWith("/volumes?") ? volumes : [] })) as never);
 }
 
 /** Volume names in table order. */
@@ -159,7 +159,7 @@ describe("Volumes", () => {
     vi.spyOn(http, "get").mockImplementation(((url: string) =>
       Promise.resolve({
         data:
-          url === "/volumes"
+          url.startsWith("/volumes?")
             ? [{ id: "vol_native_fs_1", name: "share", kind: "filesystem", size_bytes: 0, used_bytes: 0, state: "available", health: "ok" }]
             : [],
       })) as never);
@@ -212,5 +212,57 @@ describe("Volumes", () => {
     expect(request).not.toHaveBeenCalled();
     expect(remove).not.toHaveBeenCalled();
     expect(screen.queryByRole("dialog", { name: "alpha" })).not.toBeInTheDocument();
+  });
+});
+
+describe("Volumes paging", () => {
+  const vol = (i: number) => ({ id: `v${i}`, name: `vol-${i}`, kind: "block", size_bytes: GiB, used_bytes: null, state: "bound", health: "ok" });
+  const rows = (n: number, from = 0) => Array.from({ length: n }, (_, i) => vol(from + i));
+  beforeEach(() => {
+    stubFetch();
+    useUi.setState({ roleLevel: ROLE_ADMIN });
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+  const serve = () =>
+    vi.spyOn(http, "get").mockImplementation(((u: string) =>
+      Promise.resolve(
+        u.startsWith("/volumes?")
+          ? { data: u.includes("offset=100") ? rows(20, 100) : rows(100), headers: { "x-total-count": "120" } }
+          : { data: [] },
+      )) as never);
+
+  it("shows the range, pages on Next and keeps the page across a refresh", async () => {
+    const get = serve();
+    renderView(<Volumes />);
+    expect(await screen.findByText("1-100 of 120")).toBeInTheDocument();
+    expect(screen.getByText(/120 volumes · .* on this page/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Next page" }));
+    expect(await screen.findByText("101-120 of 120")).toBeInTheDocument();
+    // Refresh refetches the volume queries; the reader stays on page 2.
+    fireEvent.click(screen.getByRole("button", { name: /Refresh/ }));
+    await flushQueries();
+    const last = get.mock.calls.filter(([u]) => String(u).startsWith("/volumes?")).at(-1)![0];
+    expect(last).toBe("/volumes?limit=100&offset=100");
+    expect(screen.getByText("101-120 of 120")).toBeInTheDocument();
+  });
+
+  it("returns to the first page when a filter changes and sends the filter", async () => {
+    const get = serve();
+    renderView(<Volumes />);
+    fireEvent.click(await screen.findByRole("button", { name: "Next page" }));
+    await screen.findByText("101-120 of 120");
+    fireEvent.click(screen.getByRole("button", { name: /^bound/i }));
+    await flushQueries();
+    expect(get.mock.calls.some(([u]) => u === "/volumes?state=bound&limit=100&offset=0")).toBe(true);
+  });
+
+  it("shows no pager without a total (older gateway)", async () => {
+    vi.spyOn(http, "get").mockResolvedValue({ data: rows(3) } as never);
+    renderView(<Volumes />);
+    expect(await screen.findByText("vol-2")).toBeInTheDocument();
+    expect(screen.queryByRole("navigation", { name: "Volumes pages" })).not.toBeInTheDocument();
   });
 });

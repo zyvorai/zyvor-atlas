@@ -20,6 +20,8 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 - Notifications can be dismissed, failures stay 12 s instead of 4.5 s so the text can be read, and "queued" notifications link to the Jobs page.
 - The Kubernetes page no longer says "Failed to load" next to "check KUBECONFIG": it shows the gateway's error with a Retry button and what to configure. The gateway's "no Kubernetes cluster attached" write error now says to give the gateway a kubeconfig, and that atlas-native volumes need none.
 
+- Volumes, Snapshots and Jobs page through the gateway's `limit`/`offset` and `X-Total-Count`: a pager under the list (`1-100 of 1,243`, Prev/Next, 50/100/250 per page) appears once the total exceeds the page size. The page survives the 6 s refresh, Volumes returns to page 1 when a filter changes, and the "Filter rows" box says it only filters the loaded page when the total is larger. Jobs shows `100+` because the gateway's `/jobs` total is a floor. Against a gateway that sends no `X-Total-Count` the lists behave as before, with no pager.
+
 ### Added (list paging)
 
 - `GET /volumes`, `/snapshots` and `/jobs` take optional `limit` (1 to 1000) and `offset`, and answer with an `X-Total-Count` header. Without them the lists are returned whole as before (`/jobs` still the newest 100); `/jobs` also takes `state`. A bad `limit` or a negative `offset` is a 400. On `/jobs` the total is the number of rows fetched (`limit` + `offset` at most), not the table size.

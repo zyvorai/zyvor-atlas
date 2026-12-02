@@ -1,7 +1,7 @@
 // Copyright (c) 2026 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 // react-query hooks for the Atlas API. Queries auto-refetch; write helpers live in views.
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { http } from "./client";
 import { useUi } from "../store/ui";
 import type {
@@ -21,6 +21,39 @@ function useApiQuery<T>(key: unknown[], path: string, refetch = 8000, enabled = 
     queryFn: () => g<T>(path),
     refetchInterval: () => (useUi.getState().paused ? false : refetch),
     enabled,
+  });
+}
+
+/** One page of a server-paged list. `total` is absent when the gateway sent no `X-Total-Count` (older gateway). */
+export type PagedResult<T> = { items: T[]; total: number | undefined };
+export type PageReq = { limit: number; offset: number };
+
+/** Parses `X-Total-Count`; anything that is not a non-negative integer counts as absent. */
+export function totalFromHeaders(headers: unknown): number | undefined {
+  const h = headers as { get?: (k: string) => unknown; [k: string]: unknown } | undefined;
+  const raw = typeof h?.get === "function" ? h.get("x-total-count") : h?.["x-total-count"];
+  if (raw == null || raw === "") return undefined;
+  const n = Number(raw);
+  return Number.isInteger(n) && n >= 0 ? n : undefined;
+}
+
+/**
+ * Like `useApiQuery` for a `limit`/`offset` list. The key starts with `key[0]` so `useInvalidate`
+ * still hits it, includes the page so each page caches on its own, and keeps the previous page on
+ * screen while the next loads. The 6 s poll refetches the same page; it never moves it.
+ */
+function usePagedQuery<T>(key: unknown[], path: string, params: URLSearchParams, page: PageReq, refetch: number) {
+  const qs = new URLSearchParams(params);
+  qs.set("limit", String(page.limit));
+  qs.set("offset", String(page.offset));
+  return useQuery<PagedResult<T>>({
+    queryKey: [...key, page.limit, page.offset],
+    queryFn: async () => {
+      const r = await http.get<T[]>(`${path}?${qs}`);
+      return { items: r.data, total: totalFromHeaders(r.headers) };
+    },
+    placeholderData: keepPreviousData,
+    refetchInterval: () => (useUi.getState().paused ? false : refetch),
   });
 }
 
@@ -51,6 +84,21 @@ export const useVolumes = (state?: string, tenant?: string, backend?: string, ki
   const s = qs.toString();
   return useApiQuery<StorageVolume[]>(["volumes", state, tenant, backend, kind], `/volumes${s ? "?" + s : ""}`, 6000);
 };
+export const useVolumesPage = (
+  page: PageReq,
+  f: { state?: string; tenant?: string; backend?: string; kind?: string } = {},
+) => {
+  const qs = new URLSearchParams();
+  if (f.state) qs.set("state", f.state);
+  if (f.tenant) qs.set("tenant", f.tenant);
+  if (f.backend) qs.set("backend", f.backend);
+  if (f.kind) qs.set("kind", f.kind);
+  return usePagedQuery<StorageVolume>(["volumes", "page", f.state, f.tenant, f.backend, f.kind], "/volumes", qs, page, 6000);
+};
+export const useSnapshotsPage = (page: PageReq) =>
+  usePagedQuery<StorageSnapshot>(["snapshots", "page"], "/snapshots", new URLSearchParams(), page, 6000);
+export const useJobsPage = (page: PageReq) =>
+  usePagedQuery<JobRecord>(["jobs", "page"], "/jobs", new URLSearchParams(), page, 4000);
 export const useSnapshots = () => useApiQuery<StorageSnapshot[]>(["snapshots"], "/snapshots", 6000);
 export const useSchedules = (volumeId?: string) =>
   useApiQuery<SnapshotSchedule[]>(["schedules", volumeId], `/schedules${volumeId ? "?volume_id=" + volumeId : ""}`, 8000);

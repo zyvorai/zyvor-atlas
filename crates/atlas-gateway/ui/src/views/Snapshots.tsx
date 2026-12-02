@@ -2,13 +2,14 @@
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { useInvalidate, useSnapshots } from "../api/hooks";
+import { useInvalidate, useSnapshotsPage } from "../api/hooks";
 import type { StorageSnapshot } from "../api/types";
 import { Badge, Button, FormModal } from "../ui/kit";
 import { ListPage } from "../ui/templates/ListPage";
 import { navCrumbs } from "../nav/routes";
 import { del } from "../ui/confirm";
 import { Table } from "../ui/Table";
+import { Pager, useClampOffset, usePager } from "../ui/Pager";
 import { stateKind, timeAgo } from "../lib/format";
 import { apiError, submitJob } from "../api/client";
 import { EmptyState } from "../graphics";
@@ -16,7 +17,10 @@ import "./Snapshots.css";
 
 export default function Snapshots() {
   const nav = useNavigate();
-  const { data, isError, error, refetch: reload } = useSnapshots();
+  const { page, setOffset, setSize } = usePager();
+  const { data: paged, isError, error, refetch: reload } = useSnapshotsPage(page);
+  const data = paged?.items;
+  useClampOffset(page.offset, page.limit, paged?.total, setOffset);
   const inv = useInvalidate();
   const refetch = () => inv("snapshots", "volumes");
   const [modal, setModal] = useState<{ s: StorageSnapshot; kind: string } | null>(null);
@@ -35,7 +39,7 @@ export default function Snapshots() {
       setPicked(new Set());
       ids.forEach((id) => submitJob("delete", `/snapshots/${id}?force=true`, null, "delete snapshot", refetch).catch(() => {}));
     });
-  const n = data?.length || 0;
+  const n = paged?.total ?? data?.length ?? 0;
   return (
     <ListPage
       crumbs={navCrumbs("snapshots")}
@@ -84,6 +88,12 @@ export default function Snapshots() {
             ) : undefined
           }
           rows={data}
+          pageTotal={paged?.total}
+          footer={
+            data && (
+              <Pager {...page} count={data.length} total={paged?.total} noun="Snapshots" onOffset={setOffset} onLimit={setSize} />
+            )
+          }
           error={isError}
           errorDetail={isError ? apiError(error) : undefined}
           onRetry={() => reload()}

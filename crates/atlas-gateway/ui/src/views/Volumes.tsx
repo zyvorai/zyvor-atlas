@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { ChevronDown, ChevronUp, Download, Plus, RefreshCw, SlidersHorizontal } from "lucide-react";
 import { apiError, http, isUnauthorized, submit, submitJob, toast } from "../api/client";
-import { useBackends, useBuckets, useInvalidate, useVolumes } from "../api/hooks";
+import { useBackends, useBuckets, useInvalidate, useVolumesPage } from "../api/hooks";
 import type { StorageVolume } from "../api/types";
 import { depth, depthWidth } from "../lib/depth";
 import { fmtBytes, gib, stateKind } from "../lib/format";
@@ -13,6 +13,7 @@ import { useUi } from "../store/ui";
 import { del } from "../ui/confirm";
 import { Badge, Button, FormModal, SlideOver, type FormField } from "../ui/kit";
 import { ListPage } from "../ui/templates/ListPage";
+import { Pager, useClampOffset, usePager } from "../ui/Pager";
 import { useDismiss } from "../ui/useDismiss";
 import { navCrumbs } from "../nav/routes";
 import { CapacityRing, EmptyState } from "../graphics";
@@ -60,7 +61,23 @@ export default function Volumes() {
   const [filtersOpen, setFiltersOpen] = useState(false);
   const filtersRef = useDismiss<HTMLDivElement>(filtersOpen, () => setFiltersOpen(false));
   const secondaryCount = [kind, backend, tenant].filter(Boolean).length;
-  const { data: vols } = useVolumes(state || undefined, tenant || undefined, backend || undefined, kind || undefined);
+  const { page, setOffset, setSize, reset } = usePager();
+  // Filters are server-side, so a changed filter starts again at the first page.
+  const filterKey = [state, tenant, backend, kind].join("|");
+  const [seenFilters, setSeenFilters] = useState(filterKey);
+  if (seenFilters !== filterKey) {
+    setSeenFilters(filterKey);
+    reset();
+  }
+  const { data: paged } = useVolumesPage(page, {
+    state: state || undefined,
+    tenant: tenant || undefined,
+    backend: backend || undefined,
+    kind: kind || undefined,
+  });
+  const vols = paged?.items;
+  const total = paged?.total;
+  useClampOffset(page.offset, page.limit, total, setOffset);
   const { data: backends } = useBackends();
   const roleLevel = useUi((s) => s.roleLevel);
   const native = (backends || []).some((b) => b.backend_type === "native" && !b.cordoned);
@@ -172,7 +189,8 @@ export default function Volumes() {
     if (counts.failed) {
       return `${counts.failed} volume${counts.failed === 1 ? "" : "s"} in failed state. Check before expanding.`;
     }
-    return `${counts.total} volume${counts.total === 1 ? "" : "s"} · ${counts.bound} bound · ${counts.block} block · ${counts.fs} filesystem`;
+    const partial = total !== undefined && total > counts.total;
+    return `${partial ? total.toLocaleString("en-US") : counts.total} volume${(partial ? total : counts.total) === 1 ? "" : "s"} · ${counts.bound} bound · ${counts.block} block · ${counts.fs} filesystem${partial ? " on this page" : ""}`;
   })();
 
   const clickSort = (key: string) =>
@@ -215,7 +233,7 @@ export default function Volumes() {
     >
       <div className="at-chips">
         <button type="button" className={`at-chip${!state ? " on" : ""}`} aria-pressed={!state} onClick={() => setState("")}>
-          All <span className="n">{vols ? counts.total : "—"}</span>
+          All <span className="n">{vols ? (total ?? counts.total) : "—"}</span>
         </button>
         {STATES.map((s) => (
           <button
@@ -439,6 +457,9 @@ export default function Volumes() {
               </tbody>
             </table>
           </div>
+        )}
+        {vols && (
+          <Pager {...page} count={vols.length} total={total} noun="Volumes" onOffset={setOffset} onLimit={setSize} />
         )}
       </div>
 

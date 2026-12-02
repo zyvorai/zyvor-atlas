@@ -137,3 +137,28 @@
   color: var(--a-ink-2);
   font-size: 13px;
 }
+
+/* Server-side pager under a list ('1-100 of 1,243', page size, Prev/Next). */
+.at-pager {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--a-s3);
+  padding: var(--a-s3) var(--a-s4);
+  border-top: 1px solid var(--a-line);
+  color: var(--a-ink-2);
+  font-size: 13px;
+}
+.at-pager .grow {
+  flex: 1 1 auto;
+}
+.at-pager-size {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--a-s2);
+  margin: 0;
+}
+.at-pager-size .field {
+  width: auto;
+  min-width: 4.5rem;
+}
