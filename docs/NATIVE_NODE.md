@@ -300,8 +300,10 @@ stops like any other failed one. Until the process restarts it answers requests 
 something with code `no_space` and reads with `unavailable`, both HTTP 503, so clients ask the
 other nodes ([`NATIVE_FS.md`](NATIVE_FS.md), "Capacity and full disks"). Free space, then let the
 supervisor restart it or restart it by hand: the restart cannot be counted, and so is not asked
-for, while `data_dir` itself is full. Replicas stopped by another storage error answer as before
-(HTTP 500).
+for, while `data_dir` itself is full. A replica stopped by another storage error (a failed WAL write or sync, a catalog
+store failure, shutdown) answers `unavailable` (HTTP 503) to reads and writes alike, so clients
+move on to another node; permanent WAL corruption (decode errors, an index regression) stays
+HTTP 500.
 
 #### How a stopped replica shows in the probes
 

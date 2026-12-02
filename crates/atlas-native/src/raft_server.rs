@@ -296,16 +296,20 @@ impl Shared {
     }
 
     fn fail(&self, err: RaftError) {
-        if err.is_out_of_space() {
-            // Without the variant's own words, which `stopped` adds again.
-            let cause = match &err {
-                RaftError::OutOfSpace(cause) => cause.clone(),
-                other => other.to_string(),
-            };
-            let _ = self.out_of_space.set(cause);
-        }
+        // The first fatal error decides the cause; a later one (parallel log sync) must not
+        // turn a non-space stop into `no_space`.
         if let Ok(mut f) = self.fatal.lock() {
-            f.get_or_insert_with(|| err.to_string());
+            if f.is_none() {
+                if err.is_out_of_space() {
+                    // Without the variant's own words, which `stopped` adds again.
+                    let cause = match &err {
+                        RaftError::OutOfSpace(cause) => cause.clone(),
+                        other => other.to_string(),
+                    };
+                    let _ = self.out_of_space.set(cause);
+                }
+                *f = Some(err.to_string());
+            }
         }
         self.stop.store(true, Ordering::SeqCst);
         self.wake_all();

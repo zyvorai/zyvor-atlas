@@ -1867,3 +1867,23 @@ fn a_high_water_mark_and_a_vote_read_back_are_written_again() {
     let _node = RaftNode::open(RaftConfig::new("a", vec![], &root)).unwrap();
     assert_ne!(inode(&state), before);
 }
+
+#[test]
+fn only_transient_wal_faults_make_a_replica_unavailable() {
+    use crate::{raft::RaftError, wal::WalError};
+    let io = || io::Error::other("boom");
+    assert!(RaftError::Wal(WalError::Io(io())).is_replica_unavailable());
+    assert!(RaftError::Wal(WalError::Failed("x".into())).is_replica_unavailable());
+    assert!(RaftError::StorageFailed("x".into()).is_replica_unavailable());
+    let decode = serde_json::from_str::<u32>("x").unwrap_err();
+    for permanent in [
+        WalError::Decode(decode),
+        WalError::IndexRegression { last: 2, next: 1 },
+        WalError::Corrupt {
+            line: 1,
+            reason: "x".into(),
+        },
+    ] {
+        assert!(!RaftError::Wal(permanent).is_replica_unavailable());
+    }
+}
