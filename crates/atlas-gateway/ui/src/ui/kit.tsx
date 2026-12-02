@@ -483,11 +483,11 @@ export function FormModal({
     if (open) {
       const init: Record<string, string> = {};
       const initFields = typeof fieldsProp === "function" ? fieldsProp({}) : fieldsProp;
-      setFailure(null);
       initFields.forEach((f) => (init[f.name] = f.value ?? (f.options ? f.options[0]?.value ?? "" : "")));
       // Re-seed the form's values each time it opens — reset-on-open, not a sync loop.
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setVals(init);
+      setFailure(null);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
