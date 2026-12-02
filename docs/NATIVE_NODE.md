@@ -767,6 +767,43 @@ its [README](../deploy/helm/atlas-native/README.md). `deploy/native/helm-live-ch
 installs it with both TLS layers on a throwaway PKI and verifies auth refusals, unaligned I/O,
 leader-pod failover and that an unchanged `helm upgrade` restarts nothing.
 
+#### Client certificates for the gateways
+
+With `httpTls.requireClientCert=true` every `/v1/*` request needs a client certificate signed by
+the `ca.crt` of the `httpTls` Secret, so the NFS, SMB, S3, CSI and replication gateways must
+present one. The chart wires a shared identity into all of them (each gets `--identity-file` for
+the certificate and then for the key; the NFS and SMB supervisors pass it to every
+`atlas-native-mount`, the CSI node plugin to its mounts):
+
+```yaml
+httpTls:
+  enabled: true
+  existingSecret: node-http-tls      # tls.crt, tls.key, ca.crt
+  requireClientCert: true
+  client:
+    existingSecret: gateway-client   # tls.crt + tls.key, "client auth", signed by that ca.crt
+    # or let cert-manager issue it (the issuer of the CA behind ca.crt):
+    # certManager: { enabled: true, issuerRef: { name: atlas-ca, kind: Issuer } }
+replication:
+  target:
+    clientSecret: dr-client          # only when the other cluster also requires one
+```
+
+`httpTls.client.existingSecret` wins over `certManager`; with neither, `helm template` fails
+naming the value. `/healthz`, `/readyz` and `/metrics` stay open, so the node probes and the
+ServiceMonitor need no change. The cluster's Raft/data TLS (`tls.*`) is separate and unchanged. If a
+mount also uses `--direct-reads`/`--direct-writes` against data nodes that use mTLS, its
+`--identity-file` must be valid for both listeners.
+
+Check it without a cluster: `scripts/helm-native-mtls-check.sh` renders the chart and asserts that
+every gateway gets the identity flags and Secret volume, that the cert-manager `Certificate` is
+rendered and that a missing client Secret is refused. The client side is unit-tested in process
+(`crates/atlas-native-fuse/tests/mtls.rs`: a node requiring client certificates accepts the
+two-file, combined and key-first identities and refuses none or a foreign CA). To check it live,
+install with `deploy/native/helm-live-check.sh`'s flags plus `s3.enabled` and
+`httpTls.client.existingSecret` on a throwaway PKI and `aws s3 ls` through the Service. That live
+run has not been done.
+
 ## Smoke test
 
 `deploy/native/smoke.sh [path/to/atlas-native-node]` starts three metadata and three data node

@@ -4,14 +4,15 @@
 # filesystem through FUSE and serves the mounts with Samba, behind a Service. Open files and locks
 # live in the one smbd, so the Deployment has a single replica and is recreated, not rolled.
 {{- if .Values.smb.enabled }}
-{{- if .Values.httpTls.requireClientCert }}
-{{- fail "smb.enabled does not support httpTls.requireClientCert yet" }}
-{{- end }}
 {{- if not .Values.smb.shares }}
 {{- fail "smb.enabled needs at least one entry in smb.shares" }}
 {{- end }}
 {{- if and (not .Values.smb.users.existingSecret) (not .Values.smb.users.list) }}
 {{- fail "smb.enabled needs smb.users.existingSecret or smb.users.list" }}
+{{- end }}
+{{- $clientSecret := "" }}
+{{- if include "atlas-native.httpClientAuth" . }}
+{{- $clientSecret = include "atlas-native.httpClientSecret" . }}
 {{- end }}
 {{- $full := include "atlas-native.fullname" . }}
 {{- $scheme := ternary "https" "http" .Values.httpTls.enabled }}
@@ -98,6 +99,10 @@ spec:
             {{- if .Values.httpTls.enabled }}
             - --mount-arg=--ca-file=/etc/atlas-native-smb/http-tls/ca.crt
             {{- end }}
+            {{- if $clientSecret }}
+            - --mount-arg=--identity-file=/etc/atlas-native-smb/http-client/tls.crt
+            - --mount-arg=--identity-file=/etc/atlas-native-smb/http-client/tls.key
+            {{- end }}
             {{- range .Values.smb.mountArgs }}
             - --mount-arg={{ . }}
             {{- end }}
@@ -118,6 +123,9 @@ spec:
             {{- if .Values.httpTls.enabled }}
             - { name: http-ca, mountPath: /etc/atlas-native-smb/http-tls, readOnly: true }
             {{- end }}
+            {{- if $clientSecret }}
+            - { name: http-client, mountPath: /etc/atlas-native-smb/http-client, readOnly: true }
+            {{- end }}
           resources: {{- toYaml .Values.smb.resources | nindent 12 }}
       volumes:
         - name: fuse
@@ -135,6 +143,12 @@ spec:
           secret:
             secretName: {{ .Values.httpTls.existingSecret }}
             items: [{ key: ca.crt, path: ca.crt }]
+        {{- end }}
+        {{- if $clientSecret }}
+        - name: http-client
+          secret:
+            secretName: {{ $clientSecret }}
+            items: [{ key: tls.crt, path: tls.crt }, { key: tls.key, path: tls.key }]
         {{- end }}
 ---
 apiVersion: v1

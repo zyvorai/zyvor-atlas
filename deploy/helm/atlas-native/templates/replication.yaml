@@ -4,11 +4,12 @@
 # entry in replication.jobs, sending a filesystem of this cluster to a replica on another cluster.
 # Each pod is stateless (the replica records where to continue), so it is simply recreated.
 {{- if .Values.replication.enabled }}
-{{- if .Values.httpTls.requireClientCert }}
-{{- fail "replication.enabled does not support httpTls.requireClientCert yet" }}
-{{- end }}
 {{- if not .Values.replication.jobs }}
 {{- fail "replication.enabled needs at least one entry in replication.jobs" }}
+{{- end }}
+{{- $clientSecret := "" }}
+{{- if include "atlas-native.httpClientAuth" . }}
+{{- $clientSecret = include "atlas-native.httpClientSecret" . }}
 {{- end }}
 {{- $full := include "atlas-native.fullname" . }}
 {{- $scheme := ternary "https" "http" .Values.httpTls.enabled }}
@@ -80,10 +81,18 @@ spec:
             {{- if $.Values.httpTls.enabled }}
             - --source-ca-file=/etc/atlas-native-replicate/source-tls/ca.crt
             {{- end }}
+            {{- if $clientSecret }}
+            - --source-identity-file=/etc/atlas-native-replicate/source-client/tls.crt
+            - --source-identity-file=/etc/atlas-native-replicate/source-client/tls.key
+            {{- end }}
             - --target={{ join "," $target.endpoints }}
             - --target-token-file=/etc/atlas-native-replicate/target/token
             {{- if $target.caSecret }}
             - --target-ca-file=/etc/atlas-native-replicate/target-tls/ca.crt
+            {{- end }}
+            {{- if $target.clientSecret }}
+            - --target-identity-file=/etc/atlas-native-replicate/target-client/tls.crt
+            - --target-identity-file=/etc/atlas-native-replicate/target-client/tls.key
             {{- end }}
             - --fs={{ $job.fs }}
             {{- with $job.targetFs }}
@@ -97,8 +106,14 @@ spec:
             {{- if $.Values.httpTls.enabled }}
             - { name: source-ca, mountPath: /etc/atlas-native-replicate/source-tls, readOnly: true }
             {{- end }}
+            {{- if $clientSecret }}
+            - { name: source-client, mountPath: /etc/atlas-native-replicate/source-client, readOnly: true }
+            {{- end }}
             {{- if $target.caSecret }}
             - { name: target-ca, mountPath: /etc/atlas-native-replicate/target-tls, readOnly: true }
+            {{- end }}
+            {{- if $target.clientSecret }}
+            - { name: target-client, mountPath: /etc/atlas-native-replicate/target-client, readOnly: true }
             {{- end }}
           resources: {{- toYaml $.Values.replication.resources | nindent 12 }}
       volumes:
@@ -114,11 +129,23 @@ spec:
             secretName: {{ $.Values.httpTls.existingSecret }}
             items: [{ key: ca.crt, path: ca.crt }]
         {{- end }}
+        {{- if $clientSecret }}
+        - name: source-client
+          secret:
+            secretName: {{ $clientSecret }}
+            items: [{ key: tls.crt, path: tls.crt }, { key: tls.key, path: tls.key }]
+        {{- end }}
         {{- if $target.caSecret }}
         - name: target-ca
           secret:
             secretName: {{ $target.caSecret }}
             items: [{ key: {{ $target.caKey | default "ca.crt" }}, path: ca.crt }]
+        {{- end }}
+        {{- if $target.clientSecret }}
+        - name: target-client
+          secret:
+            secretName: {{ $target.clientSecret }}
+            items: [{ key: tls.crt, path: tls.crt }, { key: tls.key, path: tls.key }]
         {{- end }}
 {{- end }}
 {{- end }}

@@ -4,8 +4,9 @@
 # external-provisioner and external-resizer (and optionally external-snapshotter) sidecars, and a
 # node DaemonSet that publishes volumes through FUSE.
 {{- if .Values.csi.enabled }}
-{{- if .Values.httpTls.requireClientCert }}
-{{- fail "csi.enabled does not support httpTls.requireClientCert yet" }}
+{{- $clientSecret := "" }}
+{{- if include "atlas-native.httpClientAuth" . }}
+{{- $clientSecret = include "atlas-native.httpClientSecret" . }}
 {{- end }}
 {{- $full := include "atlas-native.fullname" . }}
 {{- $driver := "native.atlas.zyvor.ai" }}
@@ -173,11 +174,18 @@ spec:
             {{- if .Values.httpTls.enabled }}
             - --ca-file=/etc/atlas-native-csi/http-tls/ca.crt
             {{- end }}
+            {{- if $clientSecret }}
+            - --identity-file=/etc/atlas-native-csi/http-client/tls.crt
+            - --identity-file=/etc/atlas-native-csi/http-client/tls.key
+            {{- end }}
           volumeMounts:
             - { name: socket-dir, mountPath: /csi }
             - { name: api-token, mountPath: /etc/atlas-native-csi/api, readOnly: true }
             {{- if .Values.httpTls.enabled }}
             - { name: http-ca, mountPath: /etc/atlas-native-csi/http-tls, readOnly: true }
+            {{- end }}
+            {{- if $clientSecret }}
+            - { name: http-client, mountPath: /etc/atlas-native-csi/http-client, readOnly: true }
             {{- end }}
           resources: {{- toYaml .Values.csi.controller.resources | nindent 12 }}
       volumes:
@@ -189,6 +197,12 @@ spec:
           secret:
             secretName: {{ .Values.httpTls.existingSecret }}
             items: [{ key: ca.crt, path: ca.crt }]
+        {{- end }}
+        {{- if $clientSecret }}
+        - name: http-client
+          secret:
+            secretName: {{ $clientSecret }}
+            items: [{ key: tls.crt, path: tls.crt }, { key: tls.key, path: tls.key }]
         {{- end }}
 ---
 apiVersion: apps/v1
@@ -245,6 +259,10 @@ spec:
             {{- if .Values.httpTls.enabled }}
             - --ca-file=/etc/atlas-native-csi/http-tls/ca.crt
             {{- end }}
+            {{- if $clientSecret }}
+            - --identity-file=/etc/atlas-native-csi/http-client/tls.crt
+            - --identity-file=/etc/atlas-native-csi/http-client/tls.key
+            {{- end }}
           env:
             - name: NODE_ID
               valueFrom: { fieldRef: { fieldPath: spec.nodeName } }
@@ -255,6 +273,9 @@ spec:
             - { name: api-token, mountPath: /etc/atlas-native-csi/api, readOnly: true }
             {{- if .Values.httpTls.enabled }}
             - { name: http-ca, mountPath: /etc/atlas-native-csi/http-tls, readOnly: true }
+            {{- end }}
+            {{- if $clientSecret }}
+            - { name: http-client, mountPath: /etc/atlas-native-csi/http-client, readOnly: true }
             {{- end }}
           resources: {{- toYaml .Values.csi.node.resources | nindent 12 }}
       volumes:
@@ -273,6 +294,12 @@ spec:
           secret:
             secretName: {{ .Values.httpTls.existingSecret }}
             items: [{ key: ca.crt, path: ca.crt }]
+        {{- end }}
+        {{- if $clientSecret }}
+        - name: http-client
+          secret:
+            secretName: {{ $clientSecret }}
+            items: [{ key: tls.crt, path: tls.crt }, { key: tls.key, path: tls.key }]
         {{- end }}
 {{- if .Values.csi.storageClass.create }}
 ---

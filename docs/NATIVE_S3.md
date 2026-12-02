@@ -55,8 +55,7 @@ aws --endpoint-url http://<service>:9000 s3 cp model.bin s3://team-share/models/
 The chart adds a ConfigMap with the buckets, a Deployment of `s3.replicas` pods (non-root,
 read-only root filesystem, all capabilities dropped) and a Service on port 9000. The gateway reaches
 the storage nodes with the release's API token; with `httpTls.enabled` it trusts the Secret's
-`ca.crt`. `httpTls.requireClientCert` is not supported by the chart yet; the binary itself takes
-`--identity-file`. `s3.credentials.keys` takes the same list inline and renders it into a Secret,
+`ca.crt`. With `httpTls.requireClientCert` the chart also needs a client certificate for the gateways: `httpTls.client.existingSecret` (`tls.crt`/`tls.key`, signed by the CA in the `httpTls` Secret's `ca.crt`) or `httpTls.client.certManager.enabled` with an `issuerRef` for that CA; without one the render fails. The binary takes it as `--identity-file` (one PEM with both, or the flag twice: certificate, then key). See [`NATIVE_NODE.md`](NATIVE_NODE.md#client-certificates-for-the-gateways). `s3.credentials.keys` takes the same list inline and renders it into a Secret,
 so the secrets end up in the Helm release; prefer `existingSecret`.
 
 Every request's state, multipart uploads included, lives in the filesystem, so any replica can

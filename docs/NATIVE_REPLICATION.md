@@ -75,8 +75,9 @@ replication:
 
 Each job is an unprivileged Deployment (`<release>-atlas-native-replicate-<fs>`, image
 `Dockerfile.native-replicate`). The first round creates the replica on the target (same name and
-grid as the source) and copies everything. `httpTls.requireClientCert` (mTLS to the API) isn't
-supported by the replicator yet.
+grid as the source) and copies everything. With `httpTls.requireClientCert` the replicator presents the client certificate of
+`httpTls.client.*` to the source (`--source-identity-file`); a target that requires one too takes
+`replication.target.clientSecret` (Secret with `tls.crt`/`tls.key`, `--target-identity-file`).
 
 Without the chart:
 
