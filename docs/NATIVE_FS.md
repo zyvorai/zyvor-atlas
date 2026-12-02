@@ -303,6 +303,12 @@ cannot start on the full disk, calls can fail with `EIO` instead. Reads get `una
 once the client gives up): a read needs no room. A stopped replica takes part again only after a
 restart ([`NATIVE_NODE.md`](NATIVE_NODE.md), "Failed data syncs").
 
+A replica stopped by any other storage error (a failed WAL write or sync, an I/O error, or a
+shutdown in progress) likewise answers `unavailable` (HTTP 503) rather than a final 500, so the
+client moves on to another metadata node instead of returning `EIO`. As for every 503 the outcome
+of a write is treated as unknown, so the client's existing retry rules decide whether it is
+repeated. An internal log inconsistency stays a 500.
+
 ## Data path
 
 - A read fetches all the extents it covers in parallel (up to 8 at once), each from a replica

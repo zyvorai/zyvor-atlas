@@ -1314,6 +1314,10 @@ fn error_response(e: NativeError) -> Response {
         (NativeError::NoSpace { .. } | NativeError::Full(_), _) => (503, "no_space", None),
         // This replica's own disk: other nodes may still answer.
         (NativeError::Raft(r), _) if r.is_out_of_space() => (503, "no_space", None),
+        // This replica's storage failed or it is stopping: retryable, the client moves on to
+        // another node (it already treats a 503 as "outcome unknown", so a write is not
+        // applied twice).
+        (NativeError::Raft(r), _) if r.is_replica_unavailable() => (503, "unavailable", None),
         (NativeError::Raft(RaftError::NotLeader { leader }), _) => {
             (421, "not_leader", leader.clone())
         }
@@ -2457,9 +2461,31 @@ mod tests {
                 assert_eq!(body["code"], code, "{method}");
             }
         }
-        // Any other storage failure is answered as before.
-        let broken = NativeError::Raft(RaftError::Io(std::io::Error::other("broken")));
-        assert_eq!(refusal("POST", broken).status, 500);
+    }
+
+    /// A replica stopped by a non-space storage error is retryable (503), not a final 500, so
+    /// the client fails over; an internal inconsistency stays a 500.
+    #[test]
+    fn a_replica_stopped_by_a_storage_error_is_retryable() {
+        use super::{refusal, NativeError, RaftError};
+        let broken = || {
+            [
+                RaftError::Io(std::io::Error::other("broken")),
+                RaftError::StorageFailed("fsync failed".into()),
+                RaftError::Shutdown,
+            ]
+        };
+        for method in ["GET", "POST"] {
+            for e in broken() {
+                let answer = refusal(method, NativeError::Raft(e));
+                assert_eq!(answer.status, 503);
+                let body: serde_json::Value = serde_json::from_slice(&answer.body).unwrap();
+                assert_eq!(body["code"], "unavailable");
+                assert_eq!(body["cluster_full"], false);
+            }
+        }
+        let bad = NativeError::Raft(RaftError::Inconsistent("x".into()));
+        assert_eq!(refusal("POST", bad).status, 500);
     }
 
     #[test]
