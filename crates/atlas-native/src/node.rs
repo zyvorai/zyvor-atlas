@@ -1330,9 +1330,13 @@ fn error_response(e: NativeError) -> Response {
         ) => (503, "unavailable", None),
         _ => (500, "internal", None),
     };
+    // The cluster as a whole has no room (placement found none): a client may stop waiting for
+    // space after a short grace. A replica that only lacks room on its own disk says no such thing,
+    // since another node may still answer.
+    let cluster_full = matches!(&e, NativeError::NoSpace { .. } | NativeError::Full(_));
     Response::json(
         status,
-        &json!({ "error": e.to_string(), "code": code, "leader": leader }),
+        &json!({ "error": e.to_string(), "code": code, "leader": leader, "cluster_full": cluster_full }),
     )
 }
 
@@ -2456,5 +2460,23 @@ mod tests {
         // Any other storage failure is answered as before.
         let broken = NativeError::Raft(RaftError::Io(std::io::Error::other("broken")));
         assert_eq!(refusal("POST", broken).status, 500);
+    }
+
+    #[test]
+    fn only_a_cluster_without_room_says_so() {
+        use super::{error_response, NativeError, RaftError};
+        let flag = |e| {
+            let answer = error_response(e);
+            assert_eq!(answer.status, 503);
+            let body: serde_json::Value = serde_json::from_slice(&answer.body).unwrap();
+            assert_eq!(body["code"], "no_space");
+            body["cluster_full"].as_bool().unwrap()
+        };
+        assert!(flag(NativeError::NoSpace {
+            needed: 2,
+            found: 1
+        }));
+        // One replica's own disk: another node may still have room.
+        assert!(!flag(NativeError::Raft(RaftError::OutOfSpace("full".into()))));
     }
 }

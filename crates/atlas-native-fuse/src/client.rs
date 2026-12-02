@@ -25,6 +25,10 @@ pub struct ClientConfig {
     pub identity_pem: Option<Vec<u8>>,
     /// How long to keep retrying through an election or an unreachable node.
     pub retry_for: Duration,
+    /// How long to keep asking while the cluster says it has no room (`cluster_full`): space
+    /// may be freed by a delete or a reclaim that is under way, but not for the whole of
+    /// `retry_for`.
+    pub full_grace: Duration,
     pub request_timeout: Duration,
 }
 
@@ -36,6 +40,7 @@ impl ClientConfig {
             ca_pem: None,
             identity_pem: None,
             retry_for: Duration::from_secs(30),
+            full_grace: Duration::from_secs(3),
             request_timeout: Duration::from_secs(60),
         }
     }
@@ -111,6 +116,8 @@ enum Round {
     Failed(Error),
     /// Every node said "not the leader"/"try again" or was unreachable.
     Again(Error),
+    /// Like `Again`, and the cluster said it has no room.
+    Full(Error),
 }
 
 /// What one request to one node came to ([`Client::attempt`]).
@@ -118,7 +125,12 @@ pub enum Attempt {
     /// A 2xx answer and its body.
     Done(Vec<u8>),
     /// The node answered with an error status; its handler is done with the request.
-    Refused { status: StatusCode, error: Error },
+    Refused {
+        status: StatusCode,
+        error: Error,
+        /// The node says the cluster as a whole has no room (`cluster_full` in the body).
+        cluster_full: bool,
+    },
     /// No complete answer. `may_still_run` means the request may have reached the node and no
     /// status came back, so the node may still be acting on it.
     NoAnswer { may_still_run: bool, error: Error },
@@ -171,12 +183,24 @@ impl Client {
         let deadline = Instant::now() + self.cfg.retry_for;
         let mut ambiguous = false;
         let mut pause = Duration::from_millis(50);
+        // When the cluster first said it had no room, in the run of rounds that all said so.
+        let mut full_since: Option<Instant> = None;
         loop {
             match self.round(&method, path, &body, retry, &mut ambiguous) {
                 Round::Done(b) => return Ok(b),
                 Round::Failed(e) => return Err(e),
                 Round::Again(e) if Instant::now() >= deadline => return Err(e),
                 Round::Again(_) => {
+                    full_since = None;
+                    thread::sleep(pause);
+                    pause = (pause * 2).min(Duration::from_secs(1));
+                }
+                // Space may still be freed, so ask for a while, but not for all of `retry_for`.
+                Round::Full(e) => {
+                    let since = *full_since.get_or_insert_with(Instant::now);
+                    if Instant::now() >= deadline || since.elapsed() >= self.cfg.full_grace {
+                        return Err(e);
+                    }
                     thread::sleep(pause);
                     pause = (pause * 2).min(Duration::from_secs(1));
                 }
@@ -202,7 +226,7 @@ impl Client {
             Round::Done(b) => {
                 serde_json::from_slice(&b).map_err(|e| Error::Decode(format!("{path}: {e}")))
             }
-            Round::Failed(e) | Round::Again(e) => Err(e),
+            Round::Failed(e) | Round::Again(e) | Round::Full(e) => Err(e),
         }
     }
 
@@ -220,6 +244,7 @@ impl Client {
         // What a node that took the request said: worth more than another node's "not the
         // leader" when the caller gives up.
         let mut unavailable = None;
+        let mut full = false;
         for k in 0..n {
             let i = (start + k) % n;
             match self.attempt(i, method, path, body) {
@@ -232,11 +257,16 @@ impl Client {
                     *ambiguous = true;
                     last = error;
                 }
-                Attempt::Refused { status, error } => match status {
+                Attempt::Refused {
+                    status,
+                    error,
+                    cluster_full,
+                } => match status {
                     StatusCode::MISDIRECTED_REQUEST => last = error,
                     StatusCode::SERVICE_UNAVAILABLE => {
                         // A proposal that timed out may still commit.
                         *ambiguous = true;
+                        full = cluster_full;
                         unavailable = Some(error);
                     }
                     StatusCode::NOT_FOUND if retry == Retry::Remove && *ambiguous => {
@@ -250,7 +280,12 @@ impl Client {
                 },
             }
         }
-        Round::Again(unavailable.unwrap_or(last))
+        let e = unavailable.unwrap_or(last);
+        if full {
+            Round::Full(e)
+        } else {
+            Round::Again(e)
+        }
     }
 
     /// How many endpoints are configured.
@@ -298,6 +333,8 @@ impl Client {
             Ok(b) => Attempt::Refused {
                 status,
                 error: api_error(status, &b),
+                cluster_full: serde_json::from_slice::<Value>(&b)
+                    .is_ok_and(|v| v["cluster_full"].as_bool() == Some(true)),
             },
             // The status arrived, so the node's handler had already returned.
             Err(e) => Attempt::NoAnswer {
@@ -395,6 +432,47 @@ mod tests {
             .request(Method::GET, "/x", Body::Empty, Retry::Idempotent)
             .unwrap_err();
         assert_eq!(e.errno(), libc::ENOSPC, "{e}");
+    }
+
+    #[test]
+    fn a_cluster_without_room_is_not_waited_on_for_the_whole_retry_window() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let full = node(
+            "503 Service Unavailable",
+            r#"{"code":"no_space","cluster_full":true}"#,
+        );
+        let follower = node("421 Misdirected Request", r#"{"code":"not_leader"}"#);
+        let client = Client::new(ClientConfig {
+            retry_for: Duration::from_secs(20),
+            full_grace: Duration::from_millis(300),
+            ..ClientConfig::new(vec![full, follower])
+        })
+        .unwrap();
+        let start = Instant::now();
+        let e = client
+            .request(Method::POST, "/x", Body::Empty, Retry::Idempotent)
+            .unwrap_err();
+        assert_eq!(e.errno(), libc::ENOSPC, "{e}");
+        assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
+    }
+
+    #[test]
+    fn a_replica_out_of_room_alone_is_still_retried_for_the_whole_window() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        // No `cluster_full`: the replica's own disk, so an election may still find a node with room.
+        let replica = node("503 Service Unavailable", r#"{"code":"no_space"}"#);
+        let client = Client::new(ClientConfig {
+            retry_for: Duration::from_millis(1500),
+            full_grace: Duration::from_millis(100),
+            ..ClientConfig::new(vec![replica])
+        })
+        .unwrap();
+        let start = Instant::now();
+        let e = client
+            .request(Method::POST, "/x", Body::Empty, Retry::Idempotent)
+            .unwrap_err();
+        assert_eq!(e.errno(), libc::ENOSPC, "{e}");
+        assert!(start.elapsed() >= Duration::from_millis(1400), "{:?}", start.elapsed());
     }
 
     #[test]
