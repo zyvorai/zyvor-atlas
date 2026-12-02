@@ -13,6 +13,12 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 - A stopped metadata replica is now visible when `/healthz` stays 200 (restart allowance used up, or the restart could not be counted on a full `data_dir`): `atlas_native_replica_stopped{node,group,reason}` (`no_space` or `storage_error`), the cause and restart state in the `/readyz` body, and `reason` in `/v1/status` `failures`. `/healthz` semantics are unchanged on purpose: it fails only while a bounded restart is wanted, so a full disk cannot make a supervisor crash-loop. See `docs/NATIVE_NODE.md`, "How a stopped replica shows in the probes".
 
+### Fixed (native)
+
+- The FUSE client's full-cluster grace no longer resets when another node in the same round answers a plain 503: one `cluster_full` answer decides the round, so a mixed round gives `ENOSPC` after 3 s instead of waiting the whole retry window. If an earlier attempt of the call had an unknown outcome, `ENOSPC` is reported as `EIO` instead.
+- A metadata replica answers a retryable 503 only for transient WAL faults (I/O, earlier failure); permanent WAL corruption stays HTTP 500.
+- A replica stopped by a non-space error is no longer reported as `no_space` when a later parallel log-sync error looks like ENOSPC: the first fatal error decides.
+
 ### Fixed (atlas-native ublk)
 
 - A write to a ublk block volume on a cluster that is out of space now fails with `ENOSPC` (`BLK_STS_NOSPC`) after a 3 s grace, instead of `EIO` after the 60 s I/O timeout. Only a 503 the node marks `cluster_full` counts; reads and other 503s behave as before.

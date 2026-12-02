@@ -244,7 +244,8 @@ impl Client {
         // What a node that took the request said: worth more than another node's "not the
         // leader" when the caller gives up.
         let mut unavailable = None;
-        let mut full = false;
+        // The error of a node that said the cluster has no room, if any did.
+        let mut full: Option<Error> = None;
         for k in 0..n {
             let i = (start + k) % n;
             match self.attempt(i, method, path, body) {
@@ -264,10 +265,17 @@ impl Client {
                 } => match status {
                     StatusCode::MISDIRECTED_REQUEST => last = error,
                     StatusCode::SERVICE_UNAVAILABLE => {
-                        // A proposal that timed out may still commit.
-                        *ambiguous = true;
-                        full = cluster_full;
-                        unavailable = Some(error);
+                        // `no_space` is a refusal before anything was proposed; any other
+                        // 503 (a proposal that timed out, leadership lost) may still commit.
+                        if !matches!(&error, Error::Api { code, .. } if code == "no_space") {
+                            *ambiguous = true;
+                        }
+                        // One node saying so decides the round, whatever the others said.
+                        if cluster_full && full.is_none() {
+                            full = Some(error);
+                        } else if !cluster_full {
+                            unavailable = Some(error);
+                        }
                     }
                     StatusCode::NOT_FOUND if retry == Retry::Remove && *ambiguous => {
                         self.prefer(i);
@@ -280,12 +288,20 @@ impl Client {
                 },
             }
         }
-        let e = unavailable.unwrap_or(last);
-        if full {
-            Round::Full(e)
-        } else {
-            Round::Again(e)
+        if let Some(e) = full {
+            // An earlier attempt of this request may have taken effect, so "no room" would
+            // be a claim about an operation that may have happened: report an unknown outcome.
+            return Round::Full(if *ambiguous {
+                Error::Api {
+                    status: 503,
+                    code: "unavailable".into(),
+                    message: format!("{e}; an earlier attempt may have taken effect"),
+                }
+            } else {
+                e
+            });
         }
+        Round::Again(unavailable.unwrap_or(last))
     }
 
     /// How many endpoints are configured.
@@ -470,7 +486,11 @@ mod tests {
             .request(Method::POST, "/x", Body::Empty, Retry::Idempotent)
             .unwrap_err();
         assert_eq!(e.errno(), libc::ENOSPC, "{e}");
-        assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            start.elapsed()
+        );
     }
 
     #[test]
@@ -489,7 +509,79 @@ mod tests {
             .request(Method::POST, "/x", Body::Empty, Retry::Idempotent)
             .unwrap_err();
         assert_eq!(e.errno(), libc::ENOSPC, "{e}");
-        assert!(start.elapsed() >= Duration::from_millis(1400), "{:?}", start.elapsed());
+        assert!(
+            start.elapsed() >= Duration::from_millis(1400),
+            "{:?}",
+            start.elapsed()
+        );
+    }
+
+    #[test]
+    fn one_node_saying_the_cluster_is_full_decides_a_mixed_round() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let full = node(
+            "503 Service Unavailable",
+            r#"{"code":"no_space","cluster_full":true}"#,
+        );
+        // A replica that stopped on its own disk: `no_space` without the flag.
+        let stopped = node("503 Service Unavailable", r#"{"code":"no_space"}"#);
+        let client = Client::new(ClientConfig {
+            retry_for: Duration::from_secs(20),
+            full_grace: Duration::from_millis(300),
+            ..ClientConfig::new(vec![full, stopped])
+        })
+        .unwrap();
+        let start = Instant::now();
+        let e = client
+            .request(Method::POST, "/x", Body::Empty, Retry::Idempotent)
+            .unwrap_err();
+        assert_eq!(e.errno(), libc::ENOSPC, "{e}");
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            start.elapsed()
+        );
+    }
+
+    #[test]
+    fn full_after_an_unknown_outcome_is_eio_not_enospc() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let full = node(
+            "503 Service Unavailable",
+            r#"{"code":"no_space","cluster_full":true}"#,
+        );
+        // A timed-out proposal: it may have committed.
+        let unknown = node("503 Service Unavailable", r#"{"code":"unavailable"}"#);
+        let client = Client::new(ClientConfig {
+            retry_for: Duration::from_secs(20),
+            full_grace: Duration::from_millis(300),
+            ..ClientConfig::new(vec![unknown, full])
+        })
+        .unwrap();
+        let e = client
+            .request(Method::POST, "/x", Body::Empty, Retry::Idempotent)
+            .unwrap_err();
+        assert_eq!(e.errno(), libc::EIO, "{e}");
+    }
+
+    #[test]
+    fn definite_refusals_do_not_make_full_ambiguous() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let full = node(
+            "503 Service Unavailable",
+            r#"{"code":"no_space","cluster_full":true}"#,
+        );
+        let follower = node("421 Misdirected Request", r#"{"code":"not_leader"}"#);
+        let client = Client::new(ClientConfig {
+            retry_for: Duration::from_secs(20),
+            full_grace: Duration::from_millis(200),
+            ..ClientConfig::new(vec![follower, full])
+        })
+        .unwrap();
+        let e = client
+            .request(Method::POST, "/x", Body::Empty, Retry::Idempotent)
+            .unwrap_err();
+        assert_eq!(e.errno(), libc::ENOSPC, "{e}");
     }
 
     #[test]

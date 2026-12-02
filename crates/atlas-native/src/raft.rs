@@ -130,7 +130,7 @@ impl RaftError {
         matches!(
             self,
             Self::Io(_)
-                | Self::Wal(_)
+                | Self::Wal(WalError::Io(_) | WalError::Failed(_))
                 | Self::StorageFailed(_)
                 | Self::OutOfSpace(_)
                 | Self::Shutdown

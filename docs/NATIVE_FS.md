@@ -292,7 +292,10 @@ A write that fails because data nodes have no room is retried like one that find
 since space may be freed meanwhile, but only for a short grace (`--full-grace-secs`, 3 by default)
 once the cluster has said it has no room (`"cluster_full": true` in the 503 body), not for the whole
 `--retry-secs`. The call then fails with `ENOSPC` (an older client reports `EIO` and keeps retrying
-for `--retry-secs`). Too few replicas for another reason stays `EIO` and is retried for the full
+for `--retry-secs`). If an earlier attempt of the same call had an unknown outcome (a lost reply,
+or a 503 other than `no_space`, such as a timed-out proposal), the call reports `EIO` instead, since
+it may have taken effect before the cluster filled; the client cannot tell a stopped replica's plain
+`unavailable` from a timed-out proposal, so it treats both as unknown. Too few replicas for another reason stays `EIO` and is retried for the full
 window.
 
 A metadata replica whose disk fills up stops, and answers a change with the same `no_space` code
