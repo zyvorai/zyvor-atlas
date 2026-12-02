@@ -14,6 +14,25 @@ use std::{
 use reqwest::{blocking, Method, StatusCode};
 use serde_json::Value;
 
+/// Reads the client identity for [`ClientConfig::identity_pem`] from `--identity-file` values.
+/// One file holds the certificate chain and private key together; two files (the certificate,
+/// then the key, as in a cert-manager `tls.crt`/`tls.key` Secret) are joined, so no combined
+/// file has to be built. `None` when no file was given.
+pub fn read_identity_files(paths: &[std::path::PathBuf]) -> Result<Option<Vec<u8>>, String> {
+    if paths.is_empty() {
+        return Ok(None);
+    }
+    let mut pem = Vec::new();
+    for p in paths {
+        let part = std::fs::read(p).map_err(|e| format!("identity file {}: {e}", p.display()))?;
+        pem.extend_from_slice(&part);
+        if !pem.ends_with(b"\n") {
+            pem.push(b'\n');
+        }
+    }
+    Ok(Some(pem))
+}
+
 #[derive(Debug, Clone)]
 pub struct ClientConfig {
     /// Base URLs of the metadata nodes, e.g. `https://atlas-native-0:7400`.

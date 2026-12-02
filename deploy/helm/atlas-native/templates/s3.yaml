@@ -4,14 +4,15 @@
 # the cluster's HTTP API, behind a Service. Every request's state lives in the filesystem (multipart
 # uploads included), so the Deployment scales out and rolls.
 {{- if .Values.s3.enabled }}
-{{- if .Values.httpTls.requireClientCert }}
-{{- fail "s3.enabled does not support httpTls.requireClientCert yet" }}
-{{- end }}
 {{- if not .Values.s3.buckets }}
 {{- fail "s3.enabled needs at least one entry in s3.buckets" }}
 {{- end }}
 {{- if and (not .Values.s3.credentials.existingSecret) (not .Values.s3.credentials.keys) }}
 {{- fail "s3.enabled needs s3.credentials.existingSecret or s3.credentials.keys" }}
+{{- end }}
+{{- $clientSecret := "" }}
+{{- if include "atlas-native.httpClientAuth" . }}
+{{- $clientSecret = include "atlas-native.httpClientSecret" . }}
 {{- end }}
 {{- $full := include "atlas-native.fullname" . }}
 {{- $scheme := ternary "https" "http" .Values.httpTls.enabled }}
@@ -106,6 +107,10 @@ spec:
             {{- if .Values.httpTls.enabled }}
             - --ca-file=/etc/atlas-native-s3/http-tls/ca.crt
             {{- end }}
+            {{- if $clientSecret }}
+            - --identity-file=/etc/atlas-native-s3/http-client/tls.crt
+            - --identity-file=/etc/atlas-native-s3/http-client/tls.key
+            {{- end }}
             {{- if $tlsSecret }}
             - --tls-cert=/etc/atlas-native-s3/tls/tls.crt
             - --tls-key=/etc/atlas-native-s3/tls/tls.key
@@ -129,6 +134,9 @@ spec:
             {{- if .Values.httpTls.enabled }}
             - { name: http-ca, mountPath: /etc/atlas-native-s3/http-tls, readOnly: true }
             {{- end }}
+            {{- if $clientSecret }}
+            - { name: http-client, mountPath: /etc/atlas-native-s3/http-client, readOnly: true }
+            {{- end }}
             {{- if $tlsSecret }}
             - { name: tls, mountPath: /etc/atlas-native-s3/tls, readOnly: true }
             {{- end }}
@@ -147,6 +155,12 @@ spec:
           secret:
             secretName: {{ .Values.httpTls.existingSecret }}
             items: [{ key: ca.crt, path: ca.crt }]
+        {{- end }}
+        {{- if $clientSecret }}
+        - name: http-client
+          secret:
+            secretName: {{ $clientSecret }}
+            items: [{ key: tls.crt, path: tls.crt }, { key: tls.key, path: tls.key }]
         {{- end }}
         {{- if $tlsSecret }}
         - name: tls

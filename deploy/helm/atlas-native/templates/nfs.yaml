@@ -5,11 +5,12 @@
 # lives in the one Ganesha process, so the Deployment has a single replica and is recreated, not
 # rolled.
 {{- if .Values.nfs.enabled }}
-{{- if .Values.httpTls.requireClientCert }}
-{{- fail "nfs.enabled does not support httpTls.requireClientCert yet" }}
-{{- end }}
 {{- if not .Values.nfs.exports }}
 {{- fail "nfs.enabled needs at least one entry in nfs.exports" }}
+{{- end }}
+{{- $clientSecret := "" }}
+{{- if include "atlas-native.httpClientAuth" . }}
+{{- $clientSecret = include "atlas-native.httpClientSecret" . }}
 {{- end }}
 {{- $full := include "atlas-native.fullname" . }}
 {{- $scheme := ternary "https" "http" .Values.httpTls.enabled }}
@@ -79,6 +80,10 @@ spec:
             {{- if .Values.httpTls.enabled }}
             - --mount-arg=--ca-file=/etc/atlas-native-nfs/http-tls/ca.crt
             {{- end }}
+            {{- if $clientSecret }}
+            - --mount-arg=--identity-file=/etc/atlas-native-nfs/http-client/tls.crt
+            - --mount-arg=--identity-file=/etc/atlas-native-nfs/http-client/tls.key
+            {{- end }}
             {{- range .Values.nfs.mountArgs }}
             - --mount-arg={{ . }}
             {{- end }}
@@ -103,6 +108,9 @@ spec:
             {{- if .Values.httpTls.enabled }}
             - { name: http-ca, mountPath: /etc/atlas-native-nfs/http-tls, readOnly: true }
             {{- end }}
+            {{- if $clientSecret }}
+            - { name: http-client, mountPath: /etc/atlas-native-nfs/http-client, readOnly: true }
+            {{- end }}
           resources: {{- toYaml .Values.nfs.resources | nindent 12 }}
       volumes:
         - name: fuse
@@ -116,6 +124,12 @@ spec:
           secret:
             secretName: {{ .Values.httpTls.existingSecret }}
             items: [{ key: ca.crt, path: ca.crt }]
+        {{- end }}
+        {{- if $clientSecret }}
+        - name: http-client
+          secret:
+            secretName: {{ $clientSecret }}
+            items: [{ key: tls.crt, path: tls.crt }, { key: tls.key, path: tls.key }]
         {{- end }}
 ---
 apiVersion: v1

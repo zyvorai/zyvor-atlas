@@ -22,3 +22,25 @@ spec:
     - {{ printf "%s-%d" $full $i }}
     {{- end }}
 {{- end }}
+{{- if and (include "atlas-native.httpClientAuth" .) .Values.httpTls.client.certManager.enabled (not .Values.httpTls.client.existingSecret) }}
+---
+# Client certificate the gateways (NFS, SMB, S3, CSI, replication) present to the node API when
+# httpTls.requireClientCert is on. The issuer must be the CA whose certificate is the ca.crt of
+# httpTls.existingSecret, the one the nodes verify client certificates against.
+{{- $full := include "atlas-native.fullname" . }}
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $full }}-http-client
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "atlas-native.labels" . | nindent 4 }}
+spec:
+  secretName: {{ $full }}-http-client
+  commonName: {{ $full }}-gateways
+  duration: {{ .Values.httpTls.client.certManager.duration }}
+  renewBefore: {{ .Values.httpTls.client.certManager.renewBefore }}
+  issuerRef:
+    {{- required "httpTls.client.certManager.issuerRef is required" .Values.httpTls.client.certManager.issuerRef | toYaml | nindent 4 }}
+  usages: ["client auth"]
+{{- end }}

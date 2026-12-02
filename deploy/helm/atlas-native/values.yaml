@@ -147,6 +147,17 @@ httpTls:
   # Require a client certificate signed by the Secret's ca.crt on every /v1/* request.
   # /healthz, /readyz and /metrics stay open for probes and scrapers.
   requireClientCert: false
+  # With requireClientCert, the NFS, SMB, S3, CSI and replication gateways present this client
+  # certificate (a cert-manager style Secret with tls.crt and tls.key) to the node API. It must be
+  # signed by the CA in the httpTls.existingSecret's ca.crt, with the "client auth" usage.
+  client:
+    existingSecret: ""
+    certManager:
+      # Render a cert-manager Certificate into "<fullname>-http-client" instead.
+      enabled: false
+      issuerRef: {}   # the issuer of the CA behind httpTls.existingSecret's ca.crt
+      duration: 2160h
+      renewBefore: 360h
 
 persistence:
   size: 5Gi
@@ -364,6 +375,8 @@ replication:
     tokenKey: token
     caSecret: ""
     caKey: ca.crt
+    # Secret with tls.crt and tls.key presented to the target when it requires client certificates.
+    clientSecret: ""
   intervalSecs: 300
   # Replicated snapshots kept on the target (the latest is always kept).
   keep: 24

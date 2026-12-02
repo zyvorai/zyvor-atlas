@@ -13,7 +13,7 @@ use std::{
 };
 
 use atlas_native_fuse::{
-    client::{Client, ClientConfig},
+    client::{read_identity_files, Client, ClientConfig},
     replicate::{ReplicateConfig, Replicator},
     supervise::{self, stopping},
 };
@@ -33,6 +33,10 @@ struct Args {
     /// PEM CA bundle for HTTPS source endpoints.
     #[arg(long)]
     source_ca_file: Option<PathBuf>,
+    /// PEM client certificate and key for a source that requires mTLS: one file holding both,
+    /// or this flag twice (the certificate file, then the key file).
+    #[arg(long)]
+    source_identity_file: Vec<PathBuf>,
     /// Target metadata node base URL; repeat (or comma-separate) for every node.
     #[arg(long, value_delimiter = ',', required = true)]
     target: Vec<String>,
@@ -40,6 +44,9 @@ struct Args {
     target_token_file: Option<PathBuf>,
     #[arg(long)]
     target_ca_file: Option<PathBuf>,
+    /// Like `--source-identity-file`, for a target that requires mTLS.
+    #[arg(long)]
+    target_identity_file: Vec<PathBuf>,
     /// Source filesystem id.
     #[arg(long)]
     fs: String,
@@ -79,11 +86,13 @@ fn client(
     endpoints: &[String],
     token: &Option<PathBuf>,
     ca: &Option<PathBuf>,
+    identity: &[PathBuf],
     retry: Duration,
 ) -> Result<Client, String> {
     let mut cfg = ClientConfig::new(endpoints.to_vec());
     cfg.token = read(token, "token file")?.map(|t| String::from_utf8_lossy(&t).trim().to_string());
     cfg.ca_pem = read(ca, "CA file")?;
+    cfg.identity_pem = read_identity_files(identity)?;
     cfg.retry_for = retry;
     Client::new(cfg).map_err(|e| e.to_string())
 }
@@ -109,12 +118,14 @@ fn replicator(args: &Args) -> Result<Replicator, String> {
         &args.source,
         &args.source_token_file,
         &args.source_ca_file,
+        &args.source_identity_file,
         retry,
     )?;
     let target = client(
         &args.target,
         &args.target_token_file,
         &args.target_ca_file,
+        &args.target_identity_file,
         retry,
     )?;
     let mut cfg = ReplicateConfig::new(&args.fs, target_fs);

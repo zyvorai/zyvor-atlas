@@ -8,7 +8,7 @@
 
 use std::{path::PathBuf, process::ExitCode, time::Duration};
 
-use atlas_native_fuse::client::{Client, ClientConfig};
+use atlas_native_fuse::client::{read_identity_files, Client, ClientConfig};
 use atlas_native_ublk::{
     params::{check_io_bytes, device_params},
     volume::{Volume, VolumeConfig},
@@ -39,9 +39,10 @@ struct Args {
     /// PEM CA bundle for HTTPS endpoints.
     #[arg(long)]
     ca_file: Option<PathBuf>,
-    /// PEM client certificate and key (one file, certificate first) for mTLS.
+    /// PEM client certificate and key for mTLS: one file holding both, or this flag twice (the
+    /// certificate file, then the key file).
     #[arg(long)]
-    identity_file: Option<PathBuf>,
+    identity_file: Vec<PathBuf>,
     /// Attach read-only.
     #[arg(long)]
     read_only: bool,
@@ -112,7 +113,7 @@ fn open(args: &Args) -> Result<Volume, String> {
     cfg.token = read(&args.token_file, "token file")?
         .map(|t| String::from_utf8_lossy(&t).trim().to_string());
     cfg.ca_pem = read(&args.ca_file, "CA file")?;
-    cfg.identity_pem = read(&args.identity_file, "identity file")?;
+    cfg.identity_pem = read_identity_files(&args.identity_file)?;
     cfg.request_timeout = Duration::from_secs(args.request_timeout_secs);
     let client = Client::new(cfg).map_err(|e| e.to_string())?;
     let volume = args.volume.as_deref().ok_or("--volume is required")?;

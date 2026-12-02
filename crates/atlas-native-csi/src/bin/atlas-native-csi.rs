@@ -12,7 +12,7 @@ use atlas_native_csi::{
     node::{NodeConfig, NodeService},
     serve, socket_path,
 };
-use atlas_native_fuse::client::{Client, ClientConfig};
+use atlas_native_fuse::client::{read_identity_files, Client, ClientConfig};
 use clap::Parser;
 
 #[derive(Parser)]
@@ -41,9 +41,10 @@ struct Args {
     /// PEM CA bundle for HTTPS endpoints.
     #[arg(long)]
     ca_file: Option<PathBuf>,
-    /// PEM client certificate plus key, for nodes that require mTLS.
+    /// PEM client certificate and key for nodes that require mTLS: one file holding both, or
+    /// this flag twice (the certificate file, then the key file).
     #[arg(long)]
-    identity_file: Option<PathBuf>,
+    identity_file: Vec<PathBuf>,
     /// This node's name (required with `--node`; the Kubernetes node name).
     #[arg(long, env = "NODE_ID")]
     node_id: Option<String>,
@@ -65,7 +66,7 @@ fn controller(args: &Args) -> Result<ControllerService, String> {
     cfg.token = read(&args.token_file, "token file")?
         .map(|t| String::from_utf8_lossy(&t).trim().to_string());
     cfg.ca_pem = read(&args.ca_file, "CA file")?;
-    cfg.identity_pem = read(&args.identity_file, "identity file")?;
+    cfg.identity_pem = read_identity_files(&args.identity_file)?;
     // Below the sidecars' default 10 s call timeout; they retry, and every call is idempotent.
     cfg.retry_for = Duration::from_secs(8);
     cfg.request_timeout = Duration::from_secs(8);
@@ -84,12 +85,15 @@ fn node(args: &Args) -> Result<NodeService, String> {
     for (flag, path) in [
         ("--token-file", &args.token_file),
         ("--ca-file", &args.ca_file),
-        ("--identity-file", &args.identity_file),
     ] {
         if let Some(p) = path {
             mount_args.push(flag.into());
             mount_args.push(p.to_string_lossy().into_owned());
         }
+    }
+    for p in &args.identity_file {
+        mount_args.push("--identity-file".into());
+        mount_args.push(p.to_string_lossy().into_owned());
     }
     Ok(NodeService::new(NodeConfig {
         node_id,

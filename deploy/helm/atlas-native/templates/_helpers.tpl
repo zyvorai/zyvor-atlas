@@ -218,3 +218,22 @@ secret: { secretName: {{ include "atlas-native.tokenSecret" $root }} }
 {{- printf "%s-tier" (include "atlas-native.fullname" .) -}}
 {{- end -}}
 {{- end -}}
+
+{{/* "true" when the node API requires a client certificate, so every gateway must present one. */}}
+{{- define "atlas-native.httpClientAuth" -}}
+{{- if and .Values.httpTls.enabled .Values.httpTls.requireClientCert -}}true{{- end -}}
+{{- end -}}
+
+{{/*
+The Secret (tls.crt, tls.key) the gateways present to the node API: httpTls.client.existingSecret,
+or the one cert-manager writes for the Certificate rendered from httpTls.client.certManager.
+*/}}
+{{- define "atlas-native.httpClientSecret" -}}
+{{- if .Values.httpTls.client.existingSecret -}}
+{{- .Values.httpTls.client.existingSecret -}}
+{{- else if .Values.httpTls.client.certManager.enabled -}}
+{{- printf "%s-http-client" (include "atlas-native.fullname" .) -}}
+{{- else -}}
+{{- fail "httpTls.requireClientCert needs httpTls.client.existingSecret (tls.crt and tls.key signed by the CA in httpTls.existingSecret's ca.crt) or httpTls.client.certManager.enabled, so the NFS/SMB/S3/CSI/replication gateways can authenticate" -}}
+{{- end -}}
+{{- end -}}

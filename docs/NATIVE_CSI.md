@@ -36,7 +36,7 @@ enabled, external-snapshotter sidecars, leader-elected), a node DaemonSet (atlas
 node-driver-registrar), the StorageClass `atlas-native-fs`, and the VolumeSnapshotClass
 `atlas-native-fs`. Both plugins reach the storage nodes through their per-pod DNS names with the
 release's API token Secret; with `httpTls.enabled` they trust the Secret's `ca.crt` (only that key
-is mounted). `httpTls.requireClientCert` is not supported with the CSI driver yet.
+is mounted). With `httpTls.requireClientCert` the chart also needs a client certificate for the gateways: `httpTls.client.existingSecret` (`tls.crt`/`tls.key`, signed by the CA in the `httpTls` Secret's `ca.crt`) or `httpTls.client.certManager.enabled` with an `issuerRef` for that CA; without one the render fails. Controller and node plugins take it as `--identity-file`; the node plugin hands it on to every `atlas-native-mount`. See [`NATIVE_NODE.md`](NATIVE_NODE.md#client-certificates-for-the-gateways).
 
 The node plugin runs privileged with `/dev/fuse` and the kubelet directory mounted
 `Bidirectional`, so the FUSE mounts it makes are visible to the kubelet and the pods.

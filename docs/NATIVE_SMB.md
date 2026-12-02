@@ -62,8 +62,8 @@ smbclient //<service-ip>/team -U alice
 The chart adds a ConfigMap with the shares, the users Secret (or uses `existingSecret`), a
 single-replica Deployment (`Recreate`, privileged for `/dev/fuse` and for `smbd` to switch to each
 user's uid) and a Service on 445. The supervisor reaches the storage nodes with the release's API
-token; with `httpTls.enabled` the mounts trust the Secret's `ca.crt`. `httpTls.requireClientCert`
-is not supported yet. `smb.mountArgs` (default `--cache-leases`) is passed to every mount.
+token; with `httpTls.enabled` the mounts trust the Secret's `ca.crt`. With `httpTls.requireClientCert` the chart also needs a client certificate for the gateways: `httpTls.client.existingSecret` (`tls.crt`/`tls.key`, signed by the CA in the `httpTls` Secret's `ca.crt`) or `httpTls.client.certManager.enabled` with an `issuerRef` for that CA; without one the render fails. The certificate is passed to every mount as
+`--identity-file`. See [`NATIVE_NODE.md`](NATIVE_NODE.md#client-certificates-for-the-gateways). `smb.mountArgs` (default `--cache-leases`) is passed to every mount.
 `smb.users.list` takes the user list inline and renders it into a Secret, so the passwords end up
 in the Helm release; prefer `existingSecret`. Changing the shares replaces the pod.
 

@@ -9,7 +9,7 @@
 use std::{net::SocketAddr, path::PathBuf, process::ExitCode, sync::Arc, time::Duration};
 
 use atlas_native_fuse::{
-    client::{Client, ClientConfig},
+    client::{read_identity_files, Client, ClientConfig},
     ops::{Ops, OpsConfig},
 };
 use atlas_native_s3::{
@@ -43,9 +43,10 @@ struct Args {
     /// PEM CA bundle for HTTPS endpoints.
     #[arg(long)]
     ca_file: Option<PathBuf>,
-    /// PEM client certificate and key (one file, certificate first) for nodes that require mTLS.
+    /// PEM client certificate and key for nodes that require mTLS: one file holding both, or
+    /// this flag twice (the certificate file, then the key file).
     #[arg(long)]
-    identity_file: Option<PathBuf>,
+    identity_file: Vec<PathBuf>,
     /// JSON list of buckets: `[{"bucket": "team-share", "fs": "team-share"}]`.
     #[arg(long)]
     buckets_file: PathBuf,
@@ -91,11 +92,7 @@ fn bucket(args: &Args, spec: &BucketSpec) -> Result<Bucket, String> {
         .as_ref()
         .map(|p| read(p, "CA file"))
         .transpose()?;
-    cfg.identity_pem = args
-        .identity_file
-        .as_ref()
-        .map(|p| read(p, "identity file"))
-        .transpose()?;
+    cfg.identity_pem = read_identity_files(&args.identity_file)?;
     cfg.retry_for = Duration::from_secs(args.retry_secs);
     let client = Client::new(cfg).map_err(|e| e.to_string())?;
     let ops = Ops::new(

@@ -43,7 +43,8 @@ mount -t nfs -o vers=3,mountproto=tcp <service-ip>:/team-share /mnt/team-share
 The chart adds a ConfigMap with the exports, a single-replica Deployment (`Recreate`, privileged
 for `/dev/fuse`), and a Service on 2049, plus 111 (rpcbind), 20048 (mountd) and 32803 (NLM) with
 v3. The supervisor reaches the storage nodes with the release's API token; with `httpTls.enabled`
-it trusts the Secret's `ca.crt`. `httpTls.requireClientCert` is not supported yet.
+it trusts the Secret's `ca.crt`. With `httpTls.requireClientCert` the chart also needs a client certificate for the gateways: `httpTls.client.existingSecret` (`tls.crt`/`tls.key`, signed by the CA in the `httpTls` Secret's `ca.crt`) or `httpTls.client.certManager.enabled` with an `issuerRef` for that CA; without one the render fails. The certificate is passed to every mount as
+`--identity-file` (certificate, then key). See [`NATIVE_NODE.md`](NATIVE_NODE.md#client-certificates-for-the-gateways).
 `nfs.mountArgs` (default `--cache-leases`) is passed to every mount.
 
 Changing the exports changes the ConfigMap checksum and replaces the pod.

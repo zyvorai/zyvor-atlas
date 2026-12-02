@@ -9,6 +9,12 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Added (mTLS for the native gateways)
+
+- `httpTls.requireClientCert` now works with the NFS, SMB, S3, CSI and replication gateways in the `atlas-native` chart (it used to fail the render for each). New values `httpTls.client.existingSecret` (`tls.crt`/`tls.key`) and `httpTls.client.certManager.*` (a cert-manager `Certificate` with the `client auth` usage) feed every gateway; `replication.target.clientSecret` does the same for a target cluster that also requires client certificates. Without a client Secret or cert-manager the render fails naming the value.
+- `--identity-file` of `atlas-native-mount`, `atlas-native-s3`, `atlas-native-csi` and `atlas-native-ublk` can be given twice (certificate file, then key file) so a cert-manager Secret is used as is; one combined PEM still works. `atlas-native-replicate` gains `--source-identity-file` and `--target-identity-file`.
+- Tests: `crates/atlas-native-fuse/tests/mtls.rs` (in-process node requiring client certificates) and `scripts/helm-native-mtls-check.sh` (helm render assertions). Not yet run live on a cluster. See `docs/NATIVE_NODE.md`, "Client certificates for the gateways".
+
 ### Added (docs)
 
 - Two reference pages: `docs/ATLASCTL.md` (all 141 `atlasctl` commands with arguments, REST endpoints, global flags and exit codes) and `docs/CONFIGURATION.md` (all 201 `ATLAS_*` environment variables read by the gateway, agents and `atlasctl`, with defaults, secrets and fake/real driver modes). Linked from the README and `docs/README.md`.

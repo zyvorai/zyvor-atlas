@@ -9,7 +9,7 @@ use std::{path::PathBuf, process::ExitCode, sync::Arc, time::Duration};
 
 use atlas_native::{RdmaConfig, TlsIdentity};
 use atlas_native_fuse::{
-    client::{Client, ClientConfig},
+    client::{read_identity_files, Client, ClientConfig},
     direct_write::DirectWrites,
     ops::{DirectReads, Ops, OpsConfig},
 };
@@ -39,9 +39,10 @@ struct Args {
     /// PEM CA bundle for HTTPS endpoints.
     #[arg(long)]
     ca_file: Option<PathBuf>,
-    /// PEM client certificate and key (one file, certificate first) for mTLS.
+    /// PEM client certificate and key for mTLS: one file holding both, or this flag twice (the
+    /// certificate file, then the key file).
     #[arg(long)]
-    identity_file: Option<PathBuf>,
+    identity_file: Vec<PathBuf>,
     /// Attribute and name cache lifetime (also given to the kernel).
     #[arg(long, default_value_t = 1000)]
     ttl_ms: u64,
@@ -161,7 +162,7 @@ fn ops(args: &Args) -> Result<Ops, String> {
     cfg.token = read(&args.token_file, "token file")?
         .map(|t| String::from_utf8_lossy(&t).trim().to_string());
     cfg.ca_pem = read(&args.ca_file, "CA file")?;
-    cfg.identity_pem = read(&args.identity_file, "identity file")?;
+    cfg.identity_pem = read_identity_files(&args.identity_file)?;
     cfg.retry_for = Duration::from_secs(args.retry_secs);
     cfg.full_grace = Duration::from_secs(args.full_grace_secs);
     let identity = if args.direct_reads || args.direct_writes {
