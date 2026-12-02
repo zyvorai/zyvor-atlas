@@ -15,6 +15,8 @@ pub(super) struct Failure {
     /// `device<index>` or `metadata`.
     pub component: String,
     pub error: String,
+    /// `no_space` (the replica's disk is full) or `storage_error` (any other failed write/sync).
+    pub reason: &'static str,
     pub restart_wanted: bool,
 }
 
@@ -35,6 +37,15 @@ impl Health {
             .map(|f| format!("{}: {}", f.component, f.error))
             .collect();
         (!wanted.is_empty()).then(|| wanted.join("; "))
+    }
+}
+
+/// Why a group's replica stopped, for metrics and probe bodies.
+pub(super) fn replica_reason(g: &super::MetaGroup) -> &'static str {
+    if g.raft.out_of_space().is_some() {
+        "no_space"
+    } else {
+        "storage_error"
     }
 }
 
@@ -60,16 +71,23 @@ pub(super) fn assess(sh: &NodeShared) -> Health {
         failures.push(Failure {
             component,
             error,
+            reason: "storage_error",
             restart_wanted,
         });
     }
     if let Some(error) = sh.groups.iter().find_map(|g| {
         let e = g.raft.fatal_error()?;
-        Some(format!("replica of group {} stopped: {e}", g.raft.group()))
+        let reason = replica_reason(g);
+        Some((
+            format!("replica of group {} stopped: {e}", g.raft.group()),
+            reason,
+        ))
     }) {
+        let (error, reason) = error;
         failures.push(Failure {
             component: "metadata".into(),
             error,
+            reason,
             restart_wanted: sh.restarts.wanted("metadata"),
         });
     }
@@ -107,6 +125,27 @@ pub(super) fn metrics(sh: &NodeShared) -> String {
             "1 if a metadata replica stopped on a storage error.",
         )
         .sample(name, &node, u8::from(failed));
+    }
+    let name = "atlas_native_replica_stopped";
+    let family = p.family(
+        name,
+        "gauge",
+        "1 for each metadata group whose replica stopped, by cause (no_space: its disk is full; \
+         storage_error: another failed write or sync). /healthz fails only while a restart is \
+         wanted; this stays 1 either way.",
+    );
+    for g in &sh.groups {
+        if g.raft.fatal_error().is_some() {
+            family.sample(
+                name,
+                &[
+                    ("node", sh.id.as_str()),
+                    ("group", g.raft.group().to_string().as_str()),
+                    ("reason", replica_reason(g)),
+                ],
+                1,
+            );
+        }
     }
     let name = "atlas_native_failed_without_restart";
     let family = p.family(

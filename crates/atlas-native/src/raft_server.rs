@@ -1064,6 +1064,11 @@ impl RaftServer {
         f(&mut self.shared.node.lock().unwrap())
     }
 
+    /// Set when the replica stopped because its disk has no room left (`ENOSPC`/`EDQUOT`).
+    pub fn out_of_space(&self) -> Option<String> {
+        self.shared.out_of_space.get().cloned()
+    }
+
     /// The first fatal error (e.g. a failed fsync) that stopped this server, if any.
     pub fn fatal_error(&self) -> Option<String> {
         self.shared.fatal.lock().ok().and_then(|f| f.clone())

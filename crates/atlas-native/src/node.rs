@@ -1863,7 +1863,16 @@ fn readiness(sh: &NodeShared) -> Response {
     for g in &sh.groups {
         let n = g.raft.group();
         if let Some(err) = g.raft.fatal_error() {
-            return Response::text(503, format!("metadata replica (group {n}) stopped: {err}"));
+            let reason = health::replica_reason(g);
+            let restart = if health::assess(sh).restart_reason().is_some() {
+                "a restart is wanted (/healthz fails)"
+            } else {
+                "no restart is wanted: /healthz stays ok and it stays stopped until the process is restarted"
+            };
+            return Response::text(
+                503,
+                format!("metadata replica (group {n}) stopped [{reason}]: {err}; {restart}"),
+            );
         }
         match g.raft.status() {
             // A non-voter hears from no leader until it is added; it is ready to be added.
