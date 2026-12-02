@@ -285,23 +285,23 @@ pub(crate) struct JobsQuery {
 }
 
 /// `GET /jobs[?state=&limit=&offset=]` — newest first. Without `limit` the newest 100 are returned,
-/// as before; `limit` goes up to 1000. `X-Total-Count` is the number fetched before `offset`.
+/// as before; `limit` goes up to 1000. `X-Total-Count` is the true number of jobs matching `state`
+/// (counted in SQL), not just the rows fetched.
 pub(crate) async fn list_jobs(
     State(s): State<AppState>,
     Query(q): Query<JobsQuery>,
 ) -> AppResult<axum::response::Response> {
     let page = super::util::Page { limit: q.limit, offset: q.offset };
     // Validate first so a bad value is a 400 rather than a clamped query.
-    super::util::paginate(Vec::<()>::new(), &page)?;
-    let want = page.limit.unwrap_or(100) + page.offset.unwrap_or(0);
-    let jobs = atlas_inventory::jobs::list_jobs_filtered(&s.pool, q.state.as_deref(), want).await?;
-    super::util::paged_json(jobs, &page_for_jobs(&page))
-}
-
-/// Jobs are fetched newest-first with `limit+offset` rows; without an explicit limit the default
-/// page is the newest 100.
-fn page_for_jobs(p: &super::util::Page) -> super::util::Page {
-    super::util::Page { limit: Some(p.limit.unwrap_or(100)), offset: p.offset }
+    page.validate()?;
+    let (jobs, total) = atlas_inventory::jobs::list_jobs_page(
+        &s.pool,
+        q.state.as_deref(),
+        page.limit.unwrap_or(100),
+        page.offset_or_zero(),
+    )
+    .await?;
+    Ok(super::util::counted_json(jobs, total))
 }
 
 pub(crate) async fn get_job(

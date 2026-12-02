@@ -34,37 +34,40 @@ pub(crate) struct Page {
 /// Maximum `limit` a caller may ask for.
 pub(crate) const MAX_PAGE_LIMIT: i64 = 1000;
 
-/// Slice `items` by `page`; returns the page and the total before slicing. A `limit` outside
-/// `1..=1000` or a negative `offset` is a 400 rather than a silent clamp.
-pub(crate) fn paginate<T>(items: Vec<T>, page: &Page) -> Result<(Vec<T>, usize), AppError> {
-    if let Some(l) = page.limit {
-        if !(1..=MAX_PAGE_LIMIT).contains(&l) {
-            return Err(AppError::Validation(format!(
-                "limit must be between 1 and {MAX_PAGE_LIMIT}"
-            )));
+/// Maximum `offset` a caller may ask for (one million rows).
+pub(crate) const MAX_PAGE_OFFSET: i64 = atlas_inventory::MAX_PAGE_OFFSET;
+
+impl Page {
+    /// A `limit` outside `1..=1000` or an `offset` outside `0..=1_000_000` is a 400 rather than a
+    /// silent clamp.
+    pub(crate) fn validate(&self) -> Result<(), AppError> {
+        if let Some(l) = self.limit {
+            if !(1..=MAX_PAGE_LIMIT).contains(&l) {
+                return Err(AppError::Validation(format!(
+                    "limit must be between 1 and {MAX_PAGE_LIMIT}"
+                )));
+            }
         }
+        if let Some(o) = self.offset {
+            if !(0..=MAX_PAGE_OFFSET).contains(&o) {
+                return Err(AppError::Validation(format!(
+                    "offset must be between 0 and {MAX_PAGE_OFFSET}"
+                )));
+            }
+        }
+        Ok(())
     }
-    if page.offset.is_some_and(|o| o < 0) {
-        return Err(AppError::Validation("offset must be >= 0".into()));
+
+    /// The offset, 0 when not given. Call after [`Page::validate`].
+    pub(crate) fn offset_or_zero(&self) -> i64 {
+        self.offset.unwrap_or(0)
     }
-    let total = items.len();
-    let offset = page.offset.unwrap_or(0) as usize;
-    let it = items.into_iter().skip(offset);
-    let out: Vec<T> = match page.limit {
-        Some(l) => it.take(l as usize).collect(),
-        None => it.collect(),
-    };
-    Ok((out, total))
 }
 
-/// A JSON array response carrying `X-Total-Count` (the size before `limit`/`offset`).
-pub(crate) fn paged_json<T: serde::Serialize>(
-    items: Vec<T>,
-    page: &Page,
-) -> Result<axum::response::Response, AppError> {
+/// A JSON array response that is already one page, with `X-Total-Count` set to `total`.
+pub(crate) fn counted_json<T: serde::Serialize>(items: Vec<T>, total: i64) -> axum::response::Response {
     use axum::response::IntoResponse;
-    let (out, total) = paginate(items, page)?;
-    Ok(([("x-total-count", total.to_string())], Json(json!(out))).into_response())
+    ([("x-total-count", total.to_string())], Json(json!(items))).into_response()
 }
 
 pub(crate) fn csv_field(v: &Value, key: &str) -> String {
@@ -170,23 +173,20 @@ mod page_tests {
     }
 
     #[test]
-    fn no_params_returns_everything() {
-        let (v, t) = paginate(vec![1, 2, 3], &pg(None, None)).unwrap();
-        assert_eq!((v, t), (vec![1, 2, 3], 3));
-    }
-
-    #[test]
-    fn limit_and_offset_slice_and_total_is_unsliced() {
-        let (v, t) = paginate((1..=10).collect(), &pg(Some(3), Some(4))).unwrap();
-        assert_eq!((v, t), (vec![5, 6, 7], 10));
-        let (v, _) = paginate(vec![1, 2], &pg(Some(5), Some(9))).unwrap();
-        assert!(v.is_empty());
+    fn in_range_values_are_accepted() {
+        assert!(pg(None, None).validate().is_ok());
+        assert!(pg(Some(1), Some(0)).validate().is_ok());
+        assert!(pg(Some(MAX_PAGE_LIMIT), Some(MAX_PAGE_OFFSET)).validate().is_ok());
+        assert_eq!(pg(None, None).offset_or_zero(), 0);
+        assert_eq!(pg(None, Some(7)).offset_or_zero(), 7);
     }
 
     #[test]
     fn bad_values_are_rejected() {
-        assert!(paginate(vec![1], &pg(Some(0), None)).is_err());
-        assert!(paginate(vec![1], &pg(Some(1001), None)).is_err());
-        assert!(paginate(vec![1], &pg(None, Some(-1))).is_err());
+        assert!(pg(Some(0), None).validate().is_err());
+        assert!(pg(Some(1001), None).validate().is_err());
+        assert!(pg(None, Some(-1)).validate().is_err());
+        assert!(pg(None, Some(MAX_PAGE_OFFSET + 1)).validate().is_err());
+        assert!(pg(None, Some(i64::MAX)).validate().is_err());
     }
 }

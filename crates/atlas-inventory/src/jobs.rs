@@ -66,7 +66,7 @@ pub async fn list_jobs_filtered(
     let rows = match state {
         Some(s) if !s.is_empty() => {
             sqlx::query(job_select(
-                "WHERE state = $1 ORDER BY created_at DESC LIMIT $2",
+                "WHERE state = $1 ORDER BY created_at DESC, id LIMIT $2",
             ))
             .bind(s)
             .bind(limit)
@@ -74,13 +74,56 @@ pub async fn list_jobs_filtered(
             .await?
         }
         _ => {
-            sqlx::query(job_select("ORDER BY created_at DESC LIMIT $1"))
+            sqlx::query(job_select("ORDER BY created_at DESC, id LIMIT $1"))
                 .bind(limit)
                 .fetch_all(pool)
                 .await?
         }
     };
     Ok(rows.into_iter().map(row_to_job).collect())
+}
+
+/// One page of jobs, newest first (`created_at DESC, id`), optionally filtered by `state`, and the
+/// true number of jobs matching that filter before paging.
+pub async fn list_jobs_page(
+    pool: &AnyPool,
+    state: Option<&str>,
+    limit: i64,
+    offset: i64,
+) -> Result<(Vec<JobRecord>, i64)> {
+    let (limit, offset) = crate::page_bounds(Some(limit), offset);
+    let (rows, total) = match state {
+        Some(s) if !s.is_empty() => {
+            let total: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM storage_jobs WHERE state = $1")
+                    .bind(s)
+                    .fetch_one(pool)
+                    .await?;
+            let rows = sqlx::query(job_select(
+                "WHERE state = $1 ORDER BY created_at DESC, id LIMIT $2 OFFSET $3",
+            ))
+            .bind(s)
+            .bind(limit)
+            .bind(offset)
+            .fetch_all(pool)
+            .await?;
+            (rows, total)
+        }
+        _ => {
+            let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM storage_jobs")
+                .fetch_one(pool)
+                .await?;
+            let rows = sqlx::query(job_select(
+                "ORDER BY created_at DESC, id LIMIT $1 OFFSET $2",
+            ))
+            .bind(limit)
+            .bind(offset)
+            .fetch_all(pool)
+            .await?;
+            (rows, total)
+        }
+    };
+    Ok((rows.into_iter().map(row_to_job).collect(), total))
 }
 
 /// Count jobs grouped by state (for the Prometheus self-metrics endpoint).

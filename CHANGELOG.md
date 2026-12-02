@@ -23,6 +23,13 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 - A metadata replica answers a retryable 503 only for transient WAL faults (I/O, earlier failure); permanent WAL corruption stays HTTP 500.
 - A replica stopped by a non-space error is no longer reported as `no_space` when a later parallel log-sync error looks like ENOSPC: the first fatal error decides.
 
+### Fixed (paging)
+
+- List order is now deterministic: `/volumes` sorts by `name, id` and snapshots, jobs and buckets by `created_at DESC, id`, so rows that share a millisecond or a name no longer repeat or vanish across pages (SQLite and Postgres).
+- `limit`/`offset` and the count are done in SQL (`LIMIT`/`OFFSET`, `COUNT(*)`) for `/volumes`, `/snapshots`, `/jobs` and the MCP list tools, instead of loading the table and slicing in Rust. `offset` is capped at 1,000,000 (a larger value is a 400 / `invalid_params`); `limit + offset` can no longer overflow.
+- `/jobs` `X-Total-Count` (and MCP `list_jobs` `total`) is now the true total for the `state` filter, not a floor of `offset + limit`. The console pager can show the real total instead of `100+`.
+- MCP list tools return the effective `limit` (the default when only `offset` is given) instead of `null`.
+
 ### Fixed (atlas-native ublk)
 
 - A write to a ublk block volume on a cluster that is out of space now fails with `ENOSPC` (`BLK_STS_NOSPC`) after a 3 s grace, instead of `EIO` after the 60 s I/O timeout. Only a 503 the node marks `cluster_full` counts; reads and other 503s behave as before.
