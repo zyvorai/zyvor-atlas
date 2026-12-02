@@ -276,7 +276,8 @@ pub async fn recover_since(
     if interrupted > 0 {
         tracing::warn!("job recovery: reset {interrupted} interrupted running job(s) to failed");
     }
-    let pending = atlas_inventory::jobs::due_ids(pool, 10_000).await?;
+    let pending =
+        atlas_inventory::jobs::due_ids_created_before(pool, 10_000, started_at).await?;
     let n = pending.len();
     for id in pending {
         let _ = tx.send(id);
