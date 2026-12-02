@@ -226,13 +226,15 @@ pub(crate) struct VolumeQuery {
     tenant: Option<String>,
     backend: Option<String>,
     kind: Option<String>,
+    limit: Option<i64>,
+    offset: Option<i64>,
 }
 
 pub(crate) async fn list_volumes(
     State(s): State<AppState>,
     Extension(actor): Extension<Actor>,
     Query(mut q): Query<VolumeQuery>,
-) -> AppResult<Json<Value>> {
+) -> AppResult<axum::response::Response> {
     // Tenant isolation: a non-admin actor can only ever see their own tenant's volumes, even if
     // they pass a different `?tenant=` explicitly.
     if let Some(t) = crate::auth::tenant_scope(s.config.auth_required, &actor) {
@@ -251,7 +253,9 @@ pub(crate) async fn list_volumes(
     } else {
         atlas_inventory::list_volumes(&s.pool).await?
     };
-    Ok(Json(json!(vols)))
+    // `?limit=&offset=` page the list; `X-Total-Count` is the size before paging.
+    let page = super::util::Page { limit: q.limit, offset: q.offset };
+    super::util::paged_json(vols, &page)
 }
 
 /// `GET /volumes.csv[?state=&tenant=&backend=&kind=]` — the volume inventory as a downloadable CSV

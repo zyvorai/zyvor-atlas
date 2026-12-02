@@ -175,6 +175,8 @@ Filters: `?state=&tenant=&backend=&kind=` (kind in block|filesystem|object).
 ```
 `GET /volumes/{id}` returns `404 NOT_FOUND` when the id is unknown.
 
+**Paging.** `GET /volumes`, `/snapshots` and `/jobs` accept `?limit=` (1 to 1000) and `?offset=`, and set `X-Total-Count` to the size before paging. Without them the whole list is returned (`/jobs`: the newest 100; `/jobs` also takes `?state=`). Out-of-range values are `400`. On `/jobs` the total counts the rows fetched (`limit` + `offset` at most).
+
 ### `GET /api/atlas/v1/metrics/summary`
 Aggregate capacity across clusters (PDF §13.2 overview cards).
 ```json
