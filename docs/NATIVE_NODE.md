@@ -303,6 +303,28 @@ supervisor restart it or restart it by hand: the restart cannot be counted, and 
 for, while `data_dir` itself is full. Replicas stopped by another storage error answer as before
 (HTTP 500).
 
+#### How a stopped replica shows in the probes
+
+`/healthz` is the liveness probe and stays tied to the restart budget: it answers 503 only while a
+restart is wanted, that is, the replica is stopped **and** the restart could be counted in
+`restarts.json` and is within the 3-an-hour allowance. It deliberately does not fail for a stopped
+replica as such. On a disk that is still full, or bad for good, a restart cures nothing, and a
+liveness probe that failed anyway would loop the pod (each restart also drops the node's other
+work); a full `data_dir` cannot record the restart, so none is asked for. In that state the
+process stays up and the stop is shown instead, three ways:
+
+- `/readyz` answers 503 with the cause and the restart state, for example
+  `metadata replica (group 0) stopped [no_space]: ...; no restart is wanted: /healthz stays ok and
+  it stays stopped until the process is restarted`, or `...; a restart is wanted (/healthz fails)`.
+- `atlas_native_replica_stopped{node,group,reason}` = 1 for each stopped group. `reason` is
+  `no_space` (`ENOSPC`/`EDQUOT`) or `storage_error` (any other failed write or sync). It stays 1
+  whether or not a restart is wanted; alert on it together with
+  `atlas_native_failed_without_restart{component="metadata"}`.
+- `/v1/status` `failures[]` carries `reason` next to `component`, `error` and `restart_wanted`.
+
+To recover a replica that no longer asks for restarts: free the space (or fix the disk), then
+restart the process by hand (delete the pod); a manual restart uses none of the allowance.
+
 ### Preallocation
 
 Off by default; implemented, and its effect on a cluster has not been measured.
@@ -457,8 +479,8 @@ leading the group; resubmit them to the new leader. `GET /v1/transfers/{id}` rep
 | --- | --- | --- |
 | `GET /healthz` | no | 200 while the process is up and no restart is wanted; 503 after a storage failure that a restart should cure ([Failed data syncs](#failed-data-syncs)). Use it as the liveness probe. |
 | `GET /readyz` | no | 200 once every metadata group has a known leader (metadata role; a non-voter waiting to be added counts as ready) or the data node is serving; 503 otherwise, including after a fatal storage error, while a restart is wanted, and when no data device accepts writes. |
-| `GET /metrics` | no | Prometheus text: Raft/transport, engine (including `atlas_native_client_sessions` and `atlas_native_file_locks`), data node (including `atlas_native_data_device_failed`), storage failures (`atlas_native_restart_required`, `atlas_native_failed_without_restart`, `atlas_native_failure_restarts`, `atlas_native_metadata_failed`), `atlas_native_{repair,gc}_{runs,errors}_total`, `atlas_native_client_sessions_expired_total` and `atlas_native_cache_leases{group}` (cache leases this node holds out as a group leader). |
-| `GET /v1/status` | yes | Raft role/term/leader/indexes and voter flag (`metadata`, group 0; `metadata_groups` lists `{group, leader, ...}` for every group), `layout` (`extent_bytes`, `replicas`), per-data-node health, last repair result, data-node fence and failed devices, `failures` (components failed until a restart, and whether one is wanted), `restarts_counted`, `gpu_io` (a startup GPU/GDS capability probe, files only and unverified on real GPU hardware: [`NATIVE_GPU.md`](NATIVE_GPU.md)). |
+| `GET /metrics` | no | Prometheus text: Raft/transport, engine (including `atlas_native_client_sessions` and `atlas_native_file_locks`), data node (including `atlas_native_data_device_failed`), storage failures (`atlas_native_restart_required`, `atlas_native_failed_without_restart`, `atlas_native_failure_restarts`, `atlas_native_metadata_failed`, `atlas_native_replica_stopped`), `atlas_native_{repair,gc}_{runs,errors}_total`, `atlas_native_client_sessions_expired_total` and `atlas_native_cache_leases{group}` (cache leases this node holds out as a group leader). |
+| `GET /v1/status` | yes | Raft role/term/leader/indexes and voter flag (`metadata`, group 0; `metadata_groups` lists `{group, leader, ...}` for every group), `layout` (`extent_bytes`, `replicas`), per-data-node health, last repair result, data-node fence and failed devices, `failures` (components failed until a restart, their `reason`, and whether a restart is wanted), `restarts_counted`, `gpu_io` (a startup GPU/GDS capability probe, files only and unverified on real GPU hardware: [`NATIVE_GPU.md`](NATIVE_GPU.md)). |
 | `GET /v1/volumes` | yes | Volumes in the applied catalog. |
 | `POST /v1/volumes` | yes | `{"name": "...", "size_bytes": N, "id"?: "..."}` → 201 `{"id": "..."}`. An optional client-chosen `id` (1–64 of `[A-Za-z0-9-]`) makes the create idempotent: repeating it with the same parameters is a no-op, different parameters get 409. |
 | `DELETE /v1/volumes/{id}` | yes | 204. |

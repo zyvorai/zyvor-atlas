@@ -153,6 +153,8 @@ spec:
           # /healthz fails while a storage failure calls for a restart (at most 3 per component
           # per hour, docs/NATIVE_NODE.md "Failed data syncs"); /readyz also fails when the
           # metadata replica stopped or no data device accepts writes.
+          # A stopped replica whose restart allowance is spent keeps /healthz at 200 (no crash loop on a
+          # full disk); see atlas_native_replica_stopped and the /readyz body.
           startupProbe:
             httpGet: { path: /healthz, port: http }
             periodSeconds: 2

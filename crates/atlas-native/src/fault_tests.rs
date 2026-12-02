@@ -1749,10 +1749,70 @@ fn a_failed_metadata_log_fails_liveness_until_the_node_is_restarted() {
         m.contains("atlas_native_metadata_failed{node=\"n2\"} 1"),
         "{m}"
     );
+    assert!(
+        m.contains(
+            "atlas_native_replica_stopped{node=\"n2\",group=\"0\",reason=\"storage_error\"} 1"
+        ),
+        "{m}"
+    );
+    let (_, ready) = http(node.http_addr(), "GET", "/readyz", b"");
+    let ready = String::from_utf8(ready).unwrap();
+    assert!(
+        ready.contains("[storage_error]") && ready.contains("a restart is wanted"),
+        "{ready}"
+    );
+    let (_, status) = http(node.http_addr(), "GET", "/v1/status", b"");
+    let status = String::from_utf8(status).unwrap();
+    assert!(status.contains("\"reason\":\"storage_error\""), "{status}");
     assert_eq!(trio.supervise(), [2]);
     wait_for("writes after the restart", || trio.write(0, 2) == 204);
     trio.assert_block(0, 2);
     assert_eq!(health(trio.nodes[2].as_ref().unwrap()).0, 200);
+    let m = metrics(trio.nodes[2].as_ref().unwrap());
+    assert!(!m.contains("atlas_native_replica_stopped{"), "{m}");
+}
+
+/// A replica stopped on a full disk with no restart allowance left stays up (so a supervisor
+/// does not loop on it), and says why on /readyz, /metrics and /v1/status.
+#[test]
+fn a_replica_stopped_on_a_full_disk_without_restarts_left_is_visible_not_restarted() {
+    let trio = Trio::start([Box::new(DataSync), Box::new(DataSync), Box::new(DataSync)]);
+    trio.create_volume();
+    wait_for("the first write", || trio.write(0, 1) == 204);
+    let node = trio.nodes[2].as_ref().unwrap();
+    node.set_restart_policy(RestartPolicy {
+        max_restarts: 0,
+        ..RestartPolicy::default()
+    });
+    node.raft()
+        .with_node(|n| n.wal_mut().set_sync(Box::new(NoRoom)));
+    let block = Cell::new(1);
+    wait_for("the replica to stop", || {
+        trio.write(block.get(), 1);
+        block.set(1 + block.get() % 100);
+        trio.nodes[2].as_ref().unwrap().fatal_error().is_some()
+    });
+    let node = trio.nodes[2].as_ref().unwrap();
+    assert_eq!(health(node), (200, 503), "liveness holds, readiness fails");
+    assert!(node.restart_reason().is_none());
+    let (_, ready) = http(node.http_addr(), "GET", "/readyz", b"");
+    let ready = String::from_utf8(ready).unwrap();
+    assert!(
+        ready.contains("[no_space]") && ready.contains("no restart is wanted"),
+        "{ready}"
+    );
+    let m = metrics(node);
+    assert!(
+        m.contains("atlas_native_replica_stopped{node=\"n2\",group=\"0\",reason=\"no_space\"} 1"),
+        "{m}"
+    );
+    assert!(
+        m.contains("atlas_native_failed_without_restart{node=\"n2\",component=\"metadata\"} 1"),
+        "{m}"
+    );
+    let (_, status) = http(node.http_addr(), "GET", "/v1/status", b"");
+    let status = String::from_utf8(status).unwrap();
+    assert!(status.contains("\"reason\":\"no_space\""), "{status}");
 }
 
 fn inode(path: &Path) -> u64 {
