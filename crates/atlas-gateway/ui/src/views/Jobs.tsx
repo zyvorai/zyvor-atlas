@@ -1,12 +1,13 @@
 // Copyright (c) 2026 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 import { useState } from "react";
-import { useJobs } from "../api/hooks";
+import { useJobsPage } from "../api/hooks";
 import { useUi } from "../store/ui";
 import { Badge, Copyable, SlideOver, TerminalPane, colorizeJson } from "../ui/kit";
 import { ListPage } from "../ui/templates/ListPage";
 import { navCrumbs } from "../nav/routes";
 import { Table } from "../ui/Table";
+import { Pager, usePager } from "../ui/Pager";
 import { stateKind, timeAgo } from "../lib/format";
 import "./Jobs.css";
 
@@ -29,7 +30,10 @@ function Bar({ pct, state, label }: { pct: number; state: string; label: string 
 }
 
 export default function Jobs() {
-  const { data } = useJobs();
+  const { page, setOffset, setSize } = usePager();
+  const { data: paged } = useJobsPage(page);
+  const data = paged?.items;
+  // The gateway's /jobs total is a floor (rows fetched), so the pager treats it as approximate.
   const live = Object.values(useUi((s) => s.jobs));
   const [selId, setSelId] = useState<string | null>(null);
   const sel = (data || []).find((j) => j.id === selId) || null;
@@ -72,6 +76,20 @@ export default function Jobs() {
         soundings
         panelTitle="Recent jobs"
         rows={data}
+        pageTotal={paged?.total}
+        footer={
+          data && (
+            <Pager
+              {...page}
+              count={data.length}
+              total={paged?.total}
+              approx
+              noun="Jobs"
+              onOffset={setOffset}
+              onLimit={setSize}
+            />
+          )
+        }
         rowKey={(j) => j.id}
         onRow={(j) => setSelId(j.id)}
         empty="No jobs recorded yet."

@@ -42,6 +42,8 @@ export function Table<T>({
   panelTitle,
   panelExtra,
   searchText,
+  pageTotal,
+  footer,
 }: {
   cols: Col<T>[];
   rows: T[] | undefined;
@@ -64,6 +66,10 @@ export function Table<T>({
   panelExtra?: React.ReactNode;
   /** What the filter box matches a row against; defaults to every field of the row. */
   searchText?: (r: T) => string;
+  /** Rows the server holds in all, when `rows` is one page of them: the filter then says it only covers this page. */
+  pageTotal?: number;
+  /** Rendered under the rows, e.g. a Pager. */
+  footer?: React.ReactNode;
 }) {
   const [query, setQuery] = useState("");
   const [limit, setLimit] = useState(PAGE);
@@ -149,6 +155,9 @@ export function Table<T>({
               setLimit(PAGE);
             }}
           />
+          {pageTotal !== undefined && pageTotal > rows.length ? (
+            <span className="at-sub">Filters this page only ({rows.length} of {pageTotal} rows)</span>
+          ) : null}
           {q ? (
             <span className="at-sub" role="status">
               {matched.length} of {rows.length} match
@@ -267,7 +276,13 @@ export function Table<T>({
     );
   })();
 
-  if (!soundings) return body;
+  if (!soundings)
+    return (
+      <>
+        {body}
+        {footer}
+      </>
+    );
 
   return (
     <div className="at-panel">
@@ -284,6 +299,7 @@ export function Table<T>({
         </div>
       )}
       {body}
+      {footer}
     </div>
   );
 }
