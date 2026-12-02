@@ -43,7 +43,7 @@ use crate::{
         fetch_io_gpu, fetch_io_risk, io_agent_from_env, io_ai_unavailable, io_gpu_unavailable, io_unavailable, AdvisorMode,
         WhatIfRequest,
     },
-    routes::{dr, observability, volume_groups, volumes},
+    routes::{dr, observability, volume_groups},
     state::AppState,
 };
 
@@ -124,6 +124,63 @@ struct ListVolumesArgs {
     /// Optional volume kind filter (block|filesystem|object).
     #[serde(default)]
     kind: Option<String>,
+    /// Page size, 1-1000. With `limit` or `offset` the result is an object
+    /// `{total, limit, offset, items}`; without either it is the plain array.
+    #[serde(default)]
+    limit: Option<i64>,
+    /// Rows to skip before the page, >= 0.
+    #[serde(default)]
+    offset: Option<i64>,
+}
+
+/// Optional paging for the list tools that take no other arguments.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+struct PageArgs {
+    /// Page size, 1-1000. With `limit` or `offset` the result is an object
+    /// `{total, limit, offset, items}`; without either it is the plain array.
+    #[serde(default)]
+    limit: Option<i64>,
+    /// Rows to skip before the page, >= 0.
+    #[serde(default)]
+    offset: Option<i64>,
+}
+
+/// Optional state filter and paging for `list_jobs`.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+struct ListJobsArgs {
+    /// Only jobs in this state (queued, running, succeeded, failed, cancelled); omit for all.
+    #[serde(default)]
+    state: Option<String>,
+    /// Page size, 1-1000 (default: the newest 100 as a plain array). With `limit` or `offset` the
+    /// result is an object `{total, limit, offset, items}`.
+    #[serde(default)]
+    limit: Option<i64>,
+    /// Rows to skip before the page, >= 0.
+    #[serde(default)]
+    offset: Option<i64>,
+}
+
+/// Validate `limit`/`offset` with the REST rules (limit 1-1000, offset >= 0); a bad value is an
+/// `invalid_params` error, the MCP form of the REST 400.
+fn check_page(limit: Option<i64>, offset: Option<i64>) -> Result<(), McpError> {
+    crate::routes::util::paginate(Vec::<()>::new(), &crate::routes::util::Page { limit, offset })
+        .map(|_| ())
+        .map_err(|e| McpError::invalid_params(e.to_string(), None))
+}
+
+/// Page a JSON array. Without `limit`/`offset` the array is returned unchanged (so existing agents
+/// keep working); with either, `{total, limit, offset, items}` where `total` is the size before
+/// paging.
+fn paged_result(rows: Value, limit: Option<i64>, offset: Option<i64>) -> Result<Value, McpError> {
+    check_page(limit, offset)?;
+    let Value::Array(items) = rows else { return Ok(rows) };
+    if limit.is_none() && offset.is_none() {
+        return Ok(Value::Array(items));
+    }
+    let page = crate::routes::util::Page { limit, offset };
+    let (items, total) = crate::routes::util::paginate(items, &page)
+        .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+    Ok(json!({ "total": total, "limit": limit, "offset": offset.unwrap_or(0), "items": items }))
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -250,13 +307,16 @@ impl AtlasMcp {
 
     #[tool(
         description = "List storage volumes, optionally filtered by state/backend/kind. Scoped \
-                        to the caller's own tenant unless the caller has the admin role."
+                        to the caller's own tenant unless the caller has the admin role. Optional \
+                        `limit` (1-1000) and `offset` page the list and return \
+                        {total, limit, offset, items}."
     )]
     async fn list_volumes(
         &self,
         Parameters(args): Parameters<ListVolumesArgs>,
         context: RequestContext<RoleServer>,
     ) -> Result<ToolJson<Value>, McpError> {
+        check_page(args.limit, args.offset)?;
         let actor = actor_from(&context)?;
         let tenant = tenant_scope(self.state.config.auth_required, &actor);
         let volumes = atlas_inventory::list_volumes_filtered(
@@ -268,7 +328,7 @@ impl AtlasMcp {
         )
         .await
         .map_err(internal_error)?;
-        Ok(ToolJson(json!(volumes)))
+        Ok(ToolJson(paged_result(json!(volumes), args.limit, args.offset)?))
     }
 
     #[tool(description = "List alerts raised by the monitor worker, optionally filtered by state.")]
@@ -481,33 +541,61 @@ impl AtlasMcp {
 
     #[tool(
         description = "List volume snapshots, limited to the caller's tenant unless admin. Read-only. \
+                        Optional `limit` (1-1000) and `offset` page the list and return \
+                        {total, limit, offset, items}. \
                         Requires an operator-or-higher token (stricter than the REST route)."
     )]
     async fn list_snapshots(
         &self,
+        Parameters(args): Parameters<PageArgs>,
         context: RequestContext<RoleServer>,
     ) -> Result<ToolJson<Value>, McpError> {
+        check_page(args.limit, args.offset)?;
         let actor = actor_from(&context)?;
         require_role(self.state.config.auth_required, &actor, ROLE_OPERATOR)
             .map_err(|e| McpError::invalid_request(e.to_string(), None))?;
-        let ToolJson(all) = rest(volumes::list_snapshots(State(self.state.clone())).await)?;
-        // The REST route lists every tenant's snapshots; a tenant-scoped agent sees only its own.
+        let all = atlas_inventory::snapshots::list_snapshots(&self.state.pool, None)
+            .await
+            .map_err(internal_error)?;
+        // Every tenant's snapshots are listed; a tenant-scoped agent sees only its own, and the
+        // total counts only what it may see.
         let scope = tenant_scope(self.state.config.auth_required, &actor);
-        Ok(ToolJson(ops::scope_by_tenant(all, scope)))
+        let scoped = ops::scope_by_tenant(json!(all), scope);
+        Ok(ToolJson(paged_result(scoped, args.limit, args.offset)?))
     }
 
     #[tool(
-        description = "List the most recent 100 jobs (state, kind, progress). Read-only. \
+        description = "List jobs newest first (state, kind, progress); by default the most recent 100 \
+                        as an array. Optional `state` filter, and `limit` (1-1000) / `offset` to page, \
+                        which return {total, limit, offset, items} (total counts the rows fetched, \
+                        at most offset+limit). Read-only. \
                         Requires an operator-or-higher token (stricter than the REST route)."
     )]
     async fn list_jobs(
         &self,
+        Parameters(args): Parameters<ListJobsArgs>,
         context: RequestContext<RoleServer>,
     ) -> Result<ToolJson<Value>, McpError> {
+        check_page(args.limit, args.offset)?;
         let actor = actor_from(&context)?;
         require_role(self.state.config.auth_required, &actor, ROLE_OPERATOR)
             .map_err(|e| McpError::invalid_request(e.to_string(), None))?;
-        rest(observability::list_jobs(State(self.state.clone())).await)
+        let want = args.limit.unwrap_or(100) + args.offset.unwrap_or(0);
+        let jobs = atlas_inventory::jobs::list_jobs_filtered(
+            &self.state.pool,
+            args.state.as_deref(),
+            want,
+        )
+        .await
+        .map_err(internal_error)?;
+        let rows = json!(jobs);
+        // Same rule as the REST route: without `limit` the newest 100 are the page.
+        let out = if args.limit.is_none() && args.offset.is_none() {
+            rows
+        } else {
+            paged_result(rows, Some(args.limit.unwrap_or(100)), args.offset)?
+        };
+        Ok(ToolJson(out))
     }
 
     #[tool(

@@ -19,6 +19,8 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 ### Added (list paging)
 
 - `GET /volumes`, `/snapshots` and `/jobs` take optional `limit` (1 to 1000) and `offset`, and answer with an `X-Total-Count` header. Without them the lists are returned whole as before (`/jobs` still the newest 100); `/jobs` also takes `state`. A bad `limit` or a negative `offset` is a 400. On `/jobs` the total is the number of rows fetched (`limit` + `offset` at most), not the table size.
+- `atlasctl volumes|snapshots|jobs` take `--limit` (1 to 1000) and `--offset` (`jobs` also `--state`), pass them as query parameters and print `showing N of TOTAL` (from `X-Total-Count`) on stderr, so stdout stays JSON. `atlas-client` gains `list_volumes_page`, `list_snapshots_page` and `list_jobs_page` (`ListPage`, `Paged { items, total }`); `list_volumes` is unchanged.
+- MCP `list_volumes`, `list_snapshots`, `list_jobs` and `list_buckets` take optional `limit`/`offset` (`list_jobs` also `state`) and, when either is given, return `{total, limit, offset, items}`; without them the plain array as before. Bad values are `invalid_params`. See `docs/MCP.md`.
 
 ### Fixed (console)
 

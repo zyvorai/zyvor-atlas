@@ -9,7 +9,7 @@ use std::sync::{
 use std::time::Duration;
 
 use atlas_api_types::{CreateVolumeRequest, Owner, VolumeKind};
-use atlas_client::{AtlasClient, ClientError};
+use atlas_client::{AtlasClient, ClientError, ListPage};
 use axum::{
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
@@ -161,4 +161,44 @@ async fn report_helpers_use_the_right_paths_and_queries() {
     let e = c.ceph_health_explain(&["OSD_DOWN", "SLOW_OPS"]).await.unwrap();
     assert_eq!(e["query"], "codes=OSD_DOWN,SLOW_OPS");
     assert!(c.ceph_health_explain(&[]).await.unwrap()["query"].is_null());
+}
+
+/// The paged list methods send `limit`/`offset`/`state`/`tenant` as query parameters and surface
+/// `X-Total-Count`; a bad value comes back as the gateway's 400.
+#[tokio::test]
+async fn paged_lists_send_params_and_read_the_total() {
+    use axum::extract::Query;
+    use std::collections::HashMap;
+
+    async fn echo(Query(q): Query<HashMap<String, String>>) -> axum::response::Response {
+        use axum::response::IntoResponse;
+        if q.get("limit").is_some_and(|l| l == "0" || l == "1001") {
+            return (StatusCode::BAD_REQUEST, Json(json!({ "error": "limit must be between 1 and 1000" })))
+                .into_response();
+        }
+        ([("x-total-count", "42")], Json(json!([{ "q": q }]))).into_response()
+    }
+    let app = Router::new()
+        .route("/api/atlas/v1/volumes", get(echo))
+        .route("/api/atlas/v1/snapshots", get(echo))
+        .route("/api/atlas/v1/jobs", get(echo));
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", l.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    let c = AtlasClient::new(&base, None);
+
+    let page = ListPage { limit: Some(5), offset: Some(10) };
+    let v = c.list_volumes_page(Some("t1"), &page).await.unwrap();
+    assert_eq!(v.total, Some(42));
+    assert_eq!(v.items[0]["q"], json!({ "limit": "5", "offset": "10", "tenant": "t1" }));
+    let s = c.list_snapshots_page(&ListPage::default()).await.unwrap();
+    assert_eq!(s.items[0]["q"], json!({}), "unset paging is not sent");
+    let j = c.list_jobs_page(Some("failed"), &page).await.unwrap();
+    assert_eq!(j.items[0]["q"], json!({ "limit": "5", "offset": "10", "state": "failed" }));
+
+    let bad = ListPage { limit: Some(0), offset: None };
+    assert!(matches!(
+        c.list_jobs_page(None, &bad).await,
+        Err(ClientError::Status { status: 400, .. })
+    ));
 }

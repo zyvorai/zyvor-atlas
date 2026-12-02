@@ -177,6 +177,8 @@ Filters: `?state=&tenant=&backend=&kind=` (kind in block|filesystem|object).
 
 **Paging.** `GET /volumes`, `/snapshots` and `/jobs` accept `?limit=` (1 to 1000) and `?offset=`, and set `X-Total-Count` to the size before paging. Without them the whole list is returned (`/jobs`: the newest 100; `/jobs` also takes `?state=`). Out-of-range values are `400`. On `/jobs` the total counts the rows fetched (`limit` + `offset` at most).
 
+From the CLI, `atlasctl volumes|snapshots|jobs` take `--limit` (1 to 1000) and `--offset` (`jobs` also `--state`); the list stays JSON on stdout and a `showing N of TOTAL` line from `X-Total-Count` goes to stderr, so pipes keep working. The Rust client (`atlas-client`) has `list_volumes_page`, `list_snapshots_page` and `list_jobs_page`, which take a `ListPage { limit, offset }` and return `Paged { items, total }`. The MCP tools `list_volumes`, `list_snapshots`, `list_jobs` and `list_buckets` accept the same `limit`/`offset` (`list_jobs` also `state`): without them the plain array comes back as before; with either, the result is `{total, limit, offset, items}`, where `total` is counted after tenant scoping. A bad value is an MCP `invalid_params` error, the counterpart of the REST 400. As on REST, `list_jobs`'s total counts the rows fetched.
+
 ### `GET /api/atlas/v1/metrics/summary`
 Aggregate capacity across clusters (PDF §13.2 overview cards).
 ```json

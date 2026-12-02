@@ -546,18 +546,23 @@ impl AtlasMcp {
     #[tool(
         description = "Object-storage buckets (backend, endpoint, state; the S3 secret is only a \
                         reference, never the keys), limited to the caller's tenant unless admin. \
+                        Optional `limit` (1-1000) and `offset` page the list and return \
+                        {total, limit, offset, items}. \
                         Read-only. Requires an operator-or-higher token."
     )]
     async fn list_buckets(
         &self,
+        Parameters(args): Parameters<super::PageArgs>,
         context: RequestContext<RoleServer>,
     ) -> Result<ToolJson<Value>, McpError> {
+        super::check_page(args.limit, args.offset)?;
         let actor = self.operator(&context)?;
         let rows = atlas_inventory::buckets::list_buckets(&self.state.pool)
             .await
             .map_err(internal_error)?;
         let scope = tenant_scope(self.state.config.auth_required, &actor);
-        Ok(ToolJson(bounded(scope_by_tenant(json!(rows), scope))?))
+        let scoped = scope_by_tenant(json!(rows), scope);
+        Ok(ToolJson(bounded(super::paged_result(scoped, args.limit, args.offset)?)?))
     }
 
     #[tool(

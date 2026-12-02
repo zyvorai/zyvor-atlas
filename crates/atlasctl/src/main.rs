@@ -51,8 +51,15 @@ enum Command {
     Pools,
     /// GET /api/atlas/v1/osds
     Osds,
-    /// GET /api/atlas/v1/volumes
-    Volumes,
+    /// GET /api/atlas/v1/volumes (--limit 1-1000 / --offset page it; a footer on stderr shows N of TOTAL)
+    Volumes {
+        /// Page size, 1-1000 (default: the whole list)
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=1000))]
+        limit: Option<u32>,
+        /// Rows to skip before the page
+        #[arg(long)]
+        offset: Option<u32>,
+    },
     /// GET /api/atlas/v1/storage-classes (live from Kubernetes)
     StorageClasses,
     /// GET /api/atlas/v1/metrics/summary
@@ -335,12 +342,30 @@ enum Command {
         #[arg(long, default_value_t = 0)]
         max_volumes: i64,
     },
-    /// GET /api/atlas/v1/jobs  (or a single job with an id)
-    Jobs { id: Option<String> },
+    /// GET /api/atlas/v1/jobs  (or a single job with an id); newest first, 100 by default
+    Jobs {
+        id: Option<String>,
+        /// Only jobs in this state (queued|running|succeeded|failed|cancelled)
+        #[arg(long)]
+        state: Option<String>,
+        /// Page size, 1-1000
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=1000))]
+        limit: Option<u32>,
+        /// Rows to skip before the page
+        #[arg(long)]
+        offset: Option<u32>,
+    },
     /// POST /api/atlas/v1/jobs/{id}/cancel — admin escape hatch for a wedged job (409 if terminal)
     CancelJob { id: String },
-    /// GET /api/atlas/v1/snapshots
-    Snapshots,
+    /// GET /api/atlas/v1/snapshots (--limit 1-1000 / --offset page it; a footer on stderr shows N of TOTAL)
+    Snapshots {
+        /// Page size, 1-1000 (default: the whole list)
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=1000))]
+        limit: Option<u32>,
+        /// Rows to skip before the page
+        #[arg(long)]
+        offset: Option<u32>,
+    },
     /// POST /api/atlas/v1/volumes — create a volume: a Ceph-backed PVC by default, or directly on
     /// another backend with `--backend` (e.g. `bkd_native`)
     CreateVolume {
@@ -833,7 +858,7 @@ async fn main() -> Result<()> {
         Command::Clusters => ("GET", "/api/atlas/v1/clusters".to_string(), None),
         Command::Pools => ("GET", "/api/atlas/v1/pools".to_string(), None),
         Command::Osds => ("GET", "/api/atlas/v1/osds".to_string(), None),
-        Command::Volumes => ("GET", "/api/atlas/v1/volumes".to_string(), None),
+        Command::Volumes { limit, offset } => ("GET", paged_path("/api/atlas/v1/volumes", None, *limit, *offset), None),
         Command::StorageClasses => ("GET", "/api/atlas/v1/storage-classes".to_string(), None),
         Command::Metrics => ("GET", "/api/atlas/v1/metrics/summary".to_string(), None),
         Command::Alerts { state } => (
@@ -1190,12 +1215,20 @@ async fn main() -> Result<()> {
             format!("/api/atlas/v1/tenants/{tenant_id}/quota"),
             Some(serde_json::json!({ "max_bytes": max_bytes, "max_volumes": max_volumes })),
         ),
-        Command::Jobs { id } => match id {
+        Command::Jobs { id, state, limit, offset } => match id {
             Some(id) => ("GET", format!("/api/atlas/v1/jobs/{id}"), None),
-            None => ("GET", "/api/atlas/v1/jobs".to_string(), None),
+            None => (
+                "GET",
+                paged_path("/api/atlas/v1/jobs", state.as_deref(), *limit, *offset),
+                None,
+            ),
         },
         Command::CancelJob { id } => ("POST", format!("/api/atlas/v1/jobs/{id}/cancel"), None),
-        Command::Snapshots => ("GET", "/api/atlas/v1/snapshots".to_string(), None),
+        Command::Snapshots { limit, offset } => (
+            "GET",
+            paged_path("/api/atlas/v1/snapshots", None, *limit, *offset),
+            None,
+        ),
         Command::CreateVolume {
             name,
             size_gib,
@@ -1573,18 +1606,43 @@ async fn main() -> Result<()> {
         .await
         .with_context(|| format!("request to {url}"))?;
     let status = resp.status();
+    let total = resp.headers().get("x-total-count").cloned();
     let body = resp.text().await.unwrap_or_default();
 
     // Pretty-print JSON when possible.
-    match serde_json::from_str::<serde_json::Value>(&body) {
-        Ok(v) => println!("{}", serde_json::to_string_pretty(&v)?),
+    let parsed = serde_json::from_str::<serde_json::Value>(&body);
+    match &parsed {
+        Ok(v) => println!("{}", serde_json::to_string_pretty(v)?),
         Err(_) => println!("{body}"),
+    }
+    // A paged list: say how much of it this is. On stderr, so stdout stays valid JSON for pipes.
+    if let (Ok(serde_json::Value::Array(items)), Some(total)) = (&parsed, total) {
+        if let Ok(total) = total.to_str() {
+            eprintln!("{}", showing_footer(items.len(), total));
+        }
     }
 
     if !status.is_success() {
         anyhow::bail!("request failed: HTTP {status}");
     }
     Ok(())
+}
+
+/// `path` with the optional `state`, `limit` and `offset` list parameters.
+fn paged_path(path: &str, state: Option<&str>, limit: Option<u32>, offset: Option<u32>) -> String {
+    with_query(
+        path,
+        &[
+            ("state", state.map(str::to_string)),
+            ("limit", limit.map(|v| v.to_string())),
+            ("offset", offset.map(|v| v.to_string())),
+        ],
+    )
+}
+
+/// The `showing N of TOTAL` line printed after a list that carried `X-Total-Count`.
+fn showing_footer(shown: usize, total: &str) -> String {
+    format!("showing {shown} of {total}")
 }
 
 /// Append the given query parameters that have a value (`?a=1&b=2`), none when all are absent.
@@ -1613,6 +1671,26 @@ fn read_json_file(path: &str) -> Result<serde_json::Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paged_path_and_footer() {
+        assert_eq!(paged_path("/p", None, None, None), "/p");
+        assert_eq!(
+            paged_path("/p", Some("failed"), Some(20), Some(40)),
+            "/p?state=failed&limit=20&offset=40"
+        );
+        assert_eq!(showing_footer(20, "137"), "showing 20 of 137");
+    }
+
+    #[test]
+    fn list_paging_flags_parse_and_limit_is_bounded() {
+        use clap::Parser;
+        let ok = Cli::try_parse_from(["atlasctl", "jobs", "--limit", "1000", "--offset", "3", "--state", "failed"]);
+        assert!(ok.is_ok());
+        for bad in [["atlasctl", "volumes", "--limit", "0"], ["atlasctl", "snapshots", "--limit", "1001"]] {
+            assert!(Cli::try_parse_from(bad).is_err(), "{bad:?}");
+        }
+    }
 
     #[test]
     fn with_query_keeps_only_given_params() {

@@ -1344,3 +1344,114 @@ async fn authenticated_mcp_initialize_has_no_challenge() {
     assert!(resp.status().is_success(), "{}", resp.status());
     assert!(resp.headers().get("www-authenticate").is_none());
 }
+
+/// `list_buckets`, `list_snapshots`, `list_jobs` and `list_volumes` take `limit`/`offset`: without
+/// them the plain array comes back, with them `{total, limit, offset, items}` (total after tenant
+/// scoping), and a bad value is the same validation error as the REST 400.
+#[tokio::test]
+async fn mcp_list_tools_page_with_a_total() {
+    use rmcp::model::CallToolRequestParams;
+    use serde_json::{json, Value};
+
+    let secret = "mcp-test-secret-at-least-32-bytes!!";
+    let (addr, pool) = spawn(true, secret).await;
+
+    for i in 0..3 {
+        atlas_inventory::buckets::insert_bucket(
+            &pool,
+            &format!("bkt_{i}"),
+            "acme",
+            &format!("bkt-{i}"),
+            "bkd_ceph_lab",
+            "default",
+            &format!("obc-{i}"),
+            "zyvor-bucket",
+        )
+        .await
+        .unwrap();
+        atlas_inventory::buckets::insert_bucket(
+            &pool,
+            &format!("bkt_g{i}"),
+            "globex",
+            &format!("bkt-g{i}"),
+            "bkd_ceph_lab",
+            "default",
+            &format!("obc-g{i}"),
+            "zyvor-bucket",
+        )
+        .await
+        .unwrap();
+        atlas_inventory::jobs::insert_job(
+            &pool,
+            &format!("job_{i}"),
+            "acme",
+            "volume.create",
+            "t",
+            &json!({}),
+            None,
+        )
+        .await
+        .unwrap();
+    }
+
+    let op = connect_as(addr, secret, "operator", "acme").await;
+    let call = |name: &'static str, args: Value| {
+        let op = &op;
+        async move {
+            let r = op
+                .call_tool(
+                    CallToolRequestParams::new(name)
+                        .with_arguments(args.as_object().unwrap().clone()),
+                )
+                .await;
+            r.map(|r| (r.is_error, text_of(&r)))
+        }
+    };
+
+    // No paging arguments: the unchanged plain array.
+    let (_, t) = call("list_buckets", json!({})).await.unwrap();
+    let all: Value = serde_json::from_str(&t).unwrap();
+    assert_eq!(all.as_array().unwrap().len(), 3, "{t}");
+
+    // Paged: the total counts only this tenant's rows.
+    let (err, t) = call("list_buckets", json!({ "limit": 2, "offset": 1 })).await.unwrap();
+    assert_ne!(err, Some(true), "{t}");
+    let v: Value = serde_json::from_str(&t).unwrap();
+    assert_eq!((v["total"].as_u64(), v["offset"].as_u64()), (Some(3), Some(1)), "{t}");
+    assert_eq!(v["items"].as_array().unwrap().len(), 2, "{t}");
+
+    let (_, t) = call("list_jobs", json!({ "limit": 2 })).await.unwrap();
+    let v: Value = serde_json::from_str(&t).unwrap();
+    assert_eq!(v["items"].as_array().unwrap().len(), 2, "{t}");
+    let (_, t) = call("list_jobs", json!({ "state": "pending", "limit": 10, "offset": 2 }))
+        .await
+        .unwrap();
+    let v: Value = serde_json::from_str(&t).unwrap();
+    assert_eq!(v["items"].as_array().unwrap().len(), 1, "{t}");
+    let (_, t) = call("list_jobs", json!({ "state": "failed" })).await.unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&t).unwrap(), json!([]), "{t}");
+
+    let (_, t) = call("list_snapshots", json!({ "limit": 5 })).await.unwrap();
+    let v: Value = serde_json::from_str(&t).unwrap();
+    assert_eq!(v["total"], json!(0), "{t}");
+    let (_, t) = call("list_volumes", json!({ "limit": 5 })).await.unwrap();
+    let v: Value = serde_json::from_str(&t).unwrap();
+    assert!(v["items"].is_array() && v["limit"] == json!(5), "{t}");
+
+    // Bad values are refused (invalid params), as REST answers 400.
+    for (tool, args) in [
+        ("list_buckets", json!({ "limit": 0 })),
+        ("list_buckets", json!({ "limit": 1001 })),
+        ("list_snapshots", json!({ "offset": -1 })),
+        ("list_jobs", json!({ "limit": 5000 })),
+        ("list_volumes", json!({ "limit": -3 })),
+    ] {
+        let r = call(tool, args.clone()).await;
+        let refused = match r {
+            Err(_) => true,
+            Ok((e, _)) => e == Some(true),
+        };
+        assert!(refused, "{tool} {args} must be refused");
+    }
+    op.cancel().await.unwrap();
+}
