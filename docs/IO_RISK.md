@@ -4,7 +4,7 @@
 
 `atlas_io::risk` turns RCA results (`atlas_io::rca`) plus an optional capacity signal into one
 `RiskLevel`. It is deterministic, read-only and makes no external calls. It is served by the
-`atlas-io-agent` HTTP API (below); it is not yet consumed by `atlasctl` or the gateway's Ops Advisor.
+`atlas-io-agent` HTTP API (below); the gateway's Ops Advisor reads it when `ATLAS_IO_AGENT_URL` is set and adds an informational `io_risk` block to `/ai/advisor` (it never changes `risk_score`; see [AI_ADVISOR.md](AI_ADVISOR.md)). `atlasctl io` has no `risk` subcommand yet.
 
 ## HTTP
 

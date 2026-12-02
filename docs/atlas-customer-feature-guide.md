@@ -251,7 +251,7 @@ _Move AI datasets, model weights, and RAG documents from cloud object stores int
 
 ## 10. Disaster Recovery
 
-_Cross-cluster RBD mirroring and failover scaffolding for a second Ceph site._
+_Cross-cluster RBD mirroring and failover between two Ceph sites, verified live on two Rook clusters._
 
 - **Cluster Peering** — Register and remove peer Ceph clusters as DR targets through the control plane. — _Catalog your DR relationships in one place._
   - **How:** REST `POST /api/atlas/v1/dr/peers` (bootstrap token via a k8s Secret ref) · `GET /dr/peers`.
@@ -260,7 +260,7 @@ _Cross-cluster RBD mirroring and failover scaffolding for a second Ceph site._
 - **Promote & Demote (Failover)** — Promote a mirror at the DR site or demote the primary to orchestrate failover. — _Flip sites when the primary goes down._
   - **How:** REST `POST /api/atlas/v1/dr/mirrors/{id}/promote` (secondary → primary) · `/demote` (the reverse).
 
-> Honest status: the DR control-plane catalog, API, and jobs are complete, but the underlying rbd mirror operations are not yet verified against a live second Ceph cluster — treat DR as scaffolding pending a two-site validation.
+> Honest status: DR is implemented and verified live between two Rook Ceph clusters (one-way snapshot mirroring and failover on 2026-10-04; two-way `rx-tx`, journal-mode and pool-mode mirroring, and clean failback on 2026-10-06). It also covers resync, RPO, a one-click `POST /dr/failover` runbook and local multi-image consistency groups (`/volume-groups`). Not covered: cross-site consistency-group mirroring (no released Ceph supports it). `dataplane_verified` in `GET /dr/status` stays false until an operator sets `ATLAS_DR_DATAPLANE_VERIFIED` after validating their own hardware. See `docs/DR.md`.
 
 ## 11. Storage Center Console
 
