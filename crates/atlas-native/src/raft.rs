@@ -123,6 +123,19 @@ impl RaftError {
             _ => false,
         }
     }
+
+    /// Whether this replica itself cannot serve (its storage failed or it is shutting down), so a
+    /// client should ask another node rather than treat the failure as final.
+    pub fn is_replica_unavailable(&self) -> bool {
+        matches!(
+            self,
+            Self::Io(_)
+                | Self::Wal(_)
+                | Self::StorageFailed(_)
+                | Self::OutOfSpace(_)
+                | Self::Shutdown
+        )
+    }
 }
 
 #[derive(Debug, Clone)]

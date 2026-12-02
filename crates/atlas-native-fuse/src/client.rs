@@ -435,6 +435,23 @@ mod tests {
     }
 
     #[test]
+    fn a_replica_stopped_by_a_storage_error_fails_over_to_the_next_node() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let stopped = node("503 Service Unavailable", r#"{"code":"unavailable"}"#);
+        let healthy = node("200 OK", "{}");
+        let client = Client::new(ClientConfig {
+            retry_for: Duration::from_secs(5),
+            ..ClientConfig::new(vec![stopped, healthy])
+        })
+        .unwrap();
+        let b = client
+            .request(Method::POST, "/x", Body::Empty, Retry::Idempotent)
+            .unwrap();
+        assert_eq!(b, b"{}");
+        assert_eq!(client.preferred(), 1);
+    }
+
+    #[test]
     fn a_cluster_without_room_is_not_waited_on_for_the_whole_retry_window() {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let full = node(

@@ -26,6 +26,10 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 - `atlasctl volumes|snapshots|jobs` take `--limit` (1 to 1000) and `--offset` (`jobs` also `--state`), pass them as query parameters and print `showing N of TOTAL` (from `X-Total-Count`) on stderr, so stdout stays JSON. `atlas-client` gains `list_volumes_page`, `list_snapshots_page` and `list_jobs_page` (`ListPage`, `Paged { items, total }`); `list_volumes` is unchanged.
 - MCP `list_volumes`, `list_snapshots`, `list_jobs` and `list_buckets` take optional `limit`/`offset` (`list_jobs` also `state`) and, when either is given, return `{total, limit, offset, items}`; without them the plain array as before. Bad values are `invalid_params`. See `docs/MCP.md`.
 
+### Fixed (native)
+
+- A native metadata replica stopped by a non-space storage error (failed WAL write or sync, I/O error, shutdown) answers a retryable 503 `unavailable` instead of a final 500, so FUSE mounts fail over to another metadata node rather than returning `EIO`. Unit tests on the node's error mapping and the client's failover.
+
 ### Fixed (console)
 
 - The console no longer offers what the gateway refuses: Protection Status, Activity and Audit are hidden from viewers; volume and RBD image delete are shown to admins only; Expand and Schedule are shown only for volumes they work on (a native filesystem has no size to expand and no claim to schedule). Native filesystems show "No limit" instead of a size.
