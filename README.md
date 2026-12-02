@@ -64,7 +64,7 @@ Atlas speaks the [Model Context Protocol](https://modelcontextprotocol.io) so an
 
 Atlas Native is a distributed filesystem Atlas runs itself: striped, checksummed, copy-on-write extents with direct client reads and `io_uring` on raw devices; the namespace sharded across Raft groups; 3 replicas or Reed-Solomon k+m with a rebuild controller; cold extents tiered to S3; POSIX over FUSE, NFS, SMB, S3 and a Kubernetes CSI driver; quotas, POSIX ACLs and a single-node edge profile. [Native storage →](docs/NATIVE_STORAGE.md)
 
-When the data nodes are full, writes end in "no space left" and `df` reports the room that is really left ([full disks →](docs/NATIVE_FS.md#capacity-and-full-disks)). Opt-in settings let writes continue with fewer copies while nodes are down, spread new data by free space, and drain or rebalance data nodes; these are tested in process only ([metadata guide →](docs/NATIVE_METADATA.md)).
+When the data nodes are full, writes end in "no space left" after a few seconds, a full metadata disk on one node no longer turns into `EIO`, and `df` reports the room that is really left ([full disks →](docs/NATIVE_FS.md#capacity-and-full-disks)). Opt-in settings let writes continue with fewer copies while nodes are down, spread new data by free space, and drain or rebalance data nodes; these are tested in process only ([metadata guide →](docs/NATIVE_METADATA.md)).
 
 ## Fail over, fail back cleanly
 
