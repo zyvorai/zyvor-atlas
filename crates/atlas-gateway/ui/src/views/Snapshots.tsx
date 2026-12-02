@@ -4,7 +4,7 @@ import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useInvalidate, useSnapshotsPage } from "../api/hooks";
 import type { StorageSnapshot } from "../api/types";
-import { Badge, Button, FormModal } from "../ui/kit";
+import { Badge, Button, Copyable, FormModal } from "../ui/kit";
 import { ListPage } from "../ui/templates/ListPage";
 import { navCrumbs } from "../nav/routes";
 import { del } from "../ui/confirm";
@@ -17,14 +17,23 @@ import "./Snapshots.css";
 
 export default function Snapshots() {
   const nav = useNavigate();
-  const { page, setOffset, setSize } = usePager();
+  const { page, setOffset: setPageOffset, setSize: setPageSize } = usePager();
   const { data: paged, isError, error, refetch: reload } = useSnapshotsPage(page);
   const data = paged?.items;
-  useClampOffset(page.offset, page.limit, paged?.total, setOffset);
+  useClampOffset(page.offset, page.limit, paged?.total, setPageOffset);
   const inv = useInvalidate();
   const refetch = () => inv("snapshots", "volumes");
   const [modal, setModal] = useState<{ s: StorageSnapshot; kind: string } | null>(null);
   const [picked, setPicked] = useState<Set<string>>(new Set());
+  // A selection never outlives its page: "Delete selected" must only count rows that are on screen.
+  const setOffset = (n: number) => {
+    setPicked(new Set());
+    setPageOffset(n);
+  };
+  const setSize = (n: number) => {
+    setPicked(new Set());
+    setPageSize(n);
+  };
   const toggle = (k: string) =>
     setPicked((s) => {
       const n = new Set(s);
@@ -103,6 +112,7 @@ export default function Snapshots() {
           onToggle={toggle}
           onToggleAll={toggleAll}
           cols={[
+            { h: "ID", f: (s) => <Copyable text={s.id} label={`snapshot ID ${s.id}`} />, mono: true },
             { h: "Name", f: (s) => s.name, mono: true, sortKey: (s) => s.name },
             { h: "Volume", f: (s) => s.volume_id, mono: true, sortKey: (s) => s.volume_id },
             { h: "State", f: (s) => <Badge kind={stateKind(s.state)} dot>{s.state}</Badge>, sortKey: (s) => s.state },

@@ -25,6 +25,12 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 - The Kubernetes page no longer says "Failed to load" next to "check KUBECONFIG": it shows the gateway's error with a Retry button and what to configure. The gateway's "no Kubernetes cluster attached" write error now says to give the gateway a kubeconfig, and that atlas-native volumes need none.
 
 - Volumes, Snapshots and Jobs page through the gateway's `limit`/`offset` and `X-Total-Count`: a pager under the list (`1-100 of 1,243`, Prev/Next, 50/100/250 per page) appears once the total exceeds the page size. The page survives the 6 s refresh, Volumes returns to page 1 when a filter changes, and the "Filter rows" box says it only filters the loaded page when the total is larger. Jobs shows `100+` because the gateway's `/jobs` total is a floor. Against a gateway that sends no `X-Total-Count` the lists behave as before, with no pager.
+- Lists refresh when the browser window regains focus or the tab becomes visible again (only if the data is older than 3 s); the poll and the Refresh button are unchanged.
+- Wide tables show a fade on the edge with more to scroll and a "Scroll" hint on narrow screens; the scroll area is keyboard-focusable and named.
+- One shared "Couldn't load" state (the gateway's message plus Retry) replaces the mixed "the request errored" / "Try refreshing" wording, and Volumes now shows it too.
+- Resource ids and names can be copied from the Volumes drawer and the Snapshots, Backups, Schedules, RBD images and Buckets tables, with a "Copied" announcement for screen readers.
+- A notification stays while the pointer is over it or focus is inside it, then resumes with the time it had left.
+- Volumes and Snapshots clear their row selection when the page, page size or filter changes, so "Delete selected" only counts rows on screen.
 
 ### Added (list paging)
 

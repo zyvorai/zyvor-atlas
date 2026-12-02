@@ -5,7 +5,7 @@ import { Download, Plus, Upload } from "lucide-react";
 import { apiError, http, submitJob, toast } from "../api/client";
 import { useBackends, useBuckets, useInvalidate } from "../api/hooks";
 import type { StorageBucket } from "../api/types";
-import { Badge, Button, FormModal, SlideOver, type FormField } from "../ui/kit";
+import { Badge, Button, Copyable, FormModal, SlideOver, type FormField } from "../ui/kit";
 import { ListPage } from "../ui/templates/ListPage";
 import { navCrumbs } from "../nav/routes";
 import { del } from "../ui/confirm";
@@ -79,7 +79,7 @@ export default function Buckets() {
           onRetry={() => reload()}
           rowKey={(b) => b.id}
           cols={[
-            { h: "Name", f: (b) => b.bucket_name || b.name || b.id, mono: true },
+            { h: "Name", f: (b) => { const n = b.bucket_name || b.name || b.id; return <Copyable text={n} label={`bucket name ${n}`} />; }, mono: true },
             { h: "Backend", f: (b) => <Badge kind="info">{bucketBackend(b)}</Badge> },
             { h: "State", f: (b) => <Badge kind={b.state === "bound" ? "success" : "warning"} dot>{b.state}</Badge> },
             { h: "Namespace", f: (b) => b.namespace },

@@ -265,4 +265,26 @@ describe("Volumes paging", () => {
     expect(await screen.findByText("vol-2")).toBeInTheDocument();
     expect(screen.queryByRole("navigation", { name: "Volumes pages" })).not.toBeInTheDocument();
   });
+
+  it("drops the selection when the page changes", async () => {
+    serve();
+    renderView(<Volumes />);
+    await screen.findByText("1-100 of 120");
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select vol-0" }));
+    expect(screen.getByText("1 selected")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Next page" }));
+    await screen.findByText("101-120 of 120");
+    expect(screen.queryByText("1 selected")).not.toBeInTheDocument();
+  });
+
+  it("says why the list did not load, with a Retry", async () => {
+    const get = vi.spyOn(http, "get").mockImplementation(((u: string) =>
+      u.startsWith("/volumes?") ? Promise.reject(new Error("gateway down")) : Promise.resolve({ data: [] })) as never);
+    renderView(<Volumes />);
+    expect(await screen.findByText("gateway down")).toBeInTheDocument();
+    const before = get.mock.calls.length;
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await flushQueries();
+    expect(get.mock.calls.length).toBeGreaterThan(before);
+  });
 });

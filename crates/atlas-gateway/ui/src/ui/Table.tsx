@@ -1,8 +1,10 @@
 // Copyright (c) 2026 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 import React, { useEffect, useMemo, useState } from "react";
-import { AlertTriangle, ChevronDown, ChevronUp } from "lucide-react";
+import { ChevronDown, ChevronUp } from "lucide-react";
 import { Button, EmptyState, Spinner } from "./kit";
+import { LoadError } from "./LoadError";
+import { ScrollRegion } from "./ScrollRegion";
 
 /** A table longer than this gets a filter box; one longer than PAGE renders PAGE rows at a time. */
 export const FILTER_AT = 12;
@@ -107,18 +109,7 @@ export function Table<T>({
     if (!rows) {
       if (error || stuck) {
         return (
-          <div className="at-table-error" role="alert">
-            <AlertTriangle size={18} aria-hidden />
-            <span>Failed to load — the request errored.</span>
-            {errorDetail ? <span className="detail mono">{errorDetail}</span> : null}
-            {onRetry ? (
-              <Button size="sm" onClick={onRetry} className="mt-1">
-                Retry
-              </Button>
-            ) : (
-              <span>Try refreshing.</span>
-            )}
-          </div>
+          <LoadError message={errorDetail} onRetry={onRetry} />
         );
       }
       return soundings ? <div className="at-loading">Loading…</div> : <Spinner />;
@@ -169,15 +160,7 @@ export function Table<T>({
     return (
       <>
         {tools}
-        {/* A wide table scrolls sideways on narrow screens, so the scroller must take keyboard focus.
-            `relative` keeps the visually hidden "Actions" heading inside the scroller; without it the
-            absolutely positioned span widens whatever holds the table. */}
-      <div
-        className="relative overflow-x-auto"
-        role="region"
-        tabIndex={0}
-        aria-label={typeof panelTitle === "string" ? `${panelTitle} table` : "Data table"}
-      >
+        <ScrollRegion label={typeof panelTitle === "string" ? `${panelTitle} table` : "Data table"}>
         <table className={soundings ? "at-tbl" : "ztable"}>
           <thead>
             <tr>
@@ -260,7 +243,7 @@ export function Table<T>({
             })}
           </tbody>
         </table>
-      </div>
+        </ScrollRegion>
         {q && !matched.length ? <div className="at-tbl-more">No rows match “{query.trim()}”.</div> : null}
         {matched.length > shown.length ? (
           <div className="at-tbl-more">

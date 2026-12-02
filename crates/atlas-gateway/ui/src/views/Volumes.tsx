@@ -1,6 +1,6 @@
 // Copyright (c) 2026 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
-import { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { ChevronDown, ChevronUp, Download, Plus, RefreshCw, SlidersHorizontal } from "lucide-react";
 import { apiError, http, isUnauthorized, submit, submitJob, toast } from "../api/client";
@@ -11,8 +11,10 @@ import { fmtBytes, gib, stateKind } from "../lib/format";
 import { ADMIN_ONLY_DELETE, deleteNeedsAdmin, noSizeLimit, volumeActions } from "../lib/volumeActions";
 import { useUi } from "../store/ui";
 import { del } from "../ui/confirm";
-import { Badge, Button, FormModal, SlideOver, type FormField } from "../ui/kit";
+import { Badge, Button, Copyable, FormModal, SlideOver, type FormField } from "../ui/kit";
 import { ListPage } from "../ui/templates/ListPage";
+import { LoadError } from "../ui/LoadError";
+import { ScrollRegion } from "../ui/ScrollRegion";
 import { Pager, useClampOffset, usePager } from "../ui/Pager";
 import { useDismiss } from "../ui/useDismiss";
 import { navCrumbs } from "../nav/routes";
@@ -61,15 +63,17 @@ export default function Volumes() {
   const [filtersOpen, setFiltersOpen] = useState(false);
   const filtersRef = useDismiss<HTMLDivElement>(filtersOpen, () => setFiltersOpen(false));
   const secondaryCount = [kind, backend, tenant].filter(Boolean).length;
-  const { page, setOffset, setSize, reset } = usePager();
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const { page, setOffset: setPageOffset, setSize: setPageSize, reset } = usePager();
   // Filters are server-side, so a changed filter starts again at the first page.
   const filterKey = [state, tenant, backend, kind].join("|");
   const [seenFilters, setSeenFilters] = useState(filterKey);
   if (seenFilters !== filterKey) {
     setSeenFilters(filterKey);
     reset();
+    setPicked(new Set());
   }
-  const { data: paged } = useVolumesPage(page, {
+  const { data: paged, isError, error, refetch: reloadVolumes } = useVolumesPage(page, {
     state: state || undefined,
     tenant: tenant || undefined,
     backend: backend || undefined,
@@ -77,7 +81,7 @@ export default function Volumes() {
   });
   const vols = paged?.items;
   const total = paged?.total;
-  useClampOffset(page.offset, page.limit, total, setOffset);
+  useClampOffset(page.offset, page.limit, total, setPageOffset);
   const { data: backends } = useBackends();
   const roleLevel = useUi((s) => s.roleLevel);
   const native = (backends || []).some((b) => b.backend_type === "native" && !b.cordoned);
@@ -105,7 +109,15 @@ export default function Volumes() {
   const [sel, setSel] = useState<StorageVolume | null>(null);
   const [modal, setModal] = useState<{ v: StorageVolume; kind: string } | null>(null);
   const { data: buckets } = useBuckets();
-  const [picked, setPicked] = useState<Set<string>>(new Set());
+  // A selection never outlives its page: "Delete selected" must only count rows that are on screen.
+  const setOffset = (n: number) => {
+    setPicked(new Set());
+    setPageOffset(n);
+  };
+  const setSize = (n: number) => {
+    setPicked(new Set());
+    setPageSize(n);
+  };
   const [sort, setSort] = useState<{ key: string; dir: 1 | -1 }>({ key: "name", dir: 1 });
 
   const toggle = (k: string) =>
@@ -342,7 +354,11 @@ export default function Volumes() {
         </div>
 
         {!sorted ? (
-          <div className="at-loading">Loading volumes…</div>
+          isError ? (
+            <LoadError message={apiError(error)} onRetry={() => void reloadVolumes()} />
+          ) : (
+            <div className="at-loading">Loading volumes…</div>
+          )
         ) : !sorted.length ? (
           <EmptyState
             art="volume"
@@ -356,7 +372,7 @@ export default function Volumes() {
             )}
           </EmptyState>
         ) : (
-          <div className="overflow-x-auto">
+          <ScrollRegion label="Volumes table">
             <table className="at-tbl vl-table">
               <thead>
                 <tr>
@@ -456,7 +472,7 @@ export default function Volumes() {
                 })}
               </tbody>
             </table>
-          </div>
+          </ScrollRegion>
         )}
         {vols && (
           <Pager {...page} count={vols.length} total={total} noun="Volumes" onOffset={setOffset} onLimit={setSize} />
@@ -631,7 +647,7 @@ function VolumeDrawer({ vol, onClose, refetch }: { vol: StorageVolume | null; on
           />
         </div>
         <div className="grid grid-cols-2 gap-2">
-          <Kv k="ID" v={vol.id} mono />
+          <Kv k="ID" v={<Copyable text={vol.id} label={`volume ID ${vol.id}`} />} mono />
           <Kv k="Kind" v={vol.kind} />
           <Kv k="Size" v={noSizeLimit(vol) ? "No limit" : fmtBytes(vol.size_bytes)} />
           <Kv k="Used" v={vol.used_bytes != null ? fmtBytes(vol.used_bytes) : "—"} />
@@ -717,7 +733,7 @@ function VolumeDrawer({ vol, onClose, refetch }: { vol: StorageVolume | null; on
   );
 }
 
-function Kv({ k, v, mono }: { k: string; v: string; mono?: boolean }) {
+function Kv({ k, v, mono }: { k: string; v: React.ReactNode; mono?: boolean }) {
   return (
     <div>
       <div className="section-label">{k}</div>

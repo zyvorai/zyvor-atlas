@@ -4,7 +4,7 @@ import { useState } from "react";
 import { Plus } from "lucide-react";
 import { apiError, submit } from "../api/client";
 import { useBuckets, useInvalidate, useSchedules, useVolumes } from "../api/hooks";
-import { Badge, Button, FormModal } from "../ui/kit";
+import { Badge, Button, Copyable, FormModal } from "../ui/kit";
 import { ListPage } from "../ui/templates/ListPage";
 import { navCrumbs } from "../nav/routes";
 import { del } from "../ui/confirm";
@@ -58,7 +58,7 @@ export default function Schedules() {
           onRetry={() => reload()}
           rowKey={(s) => s.id}
           cols={[
-            { h: "ID", f: (s) => s.id, mono: true },
+            { h: "ID", f: (s) => <Copyable text={s.id} label={`schedule ID ${s.id}`} />, mono: true },
             { h: "Kind", f: (s) => <Badge kind={s.kind === "backup" ? "info" : "neutral"}>{s.kind}</Badge> },
             { h: "Volume", f: (s) => s.volume_id, mono: true },
             { h: "Every", f: (s) => `${s.interval_secs}s` },

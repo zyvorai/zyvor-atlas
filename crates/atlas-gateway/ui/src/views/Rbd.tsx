@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { Plus, RefreshCw } from "lucide-react";
 import { apiError, http, submit, submitJob } from "../api/client";
 import { useInvalidate, usePools, useRbdImages, useVolumes } from "../api/hooks";
-import { Button, FormModal, SlideOver } from "../ui/kit";
+import { Button, Copyable, FormModal, SlideOver } from "../ui/kit";
 import { ListPage } from "../ui/templates/ListPage";
 import { navCrumbs } from "../nav/routes";
 import { confirmThen, del } from "../ui/confirm";
@@ -102,7 +102,7 @@ export default function Rbd() {
           onRetry={() => refetchImages()}
           rowKey={(i) => i}
           cols={[
-            { h: "Image", f: (i) => i, mono: true },
+            { h: "Image", f: (i) => <Copyable text={i} label={`image name ${i}`} />, mono: true },
             {
               h: "Size",
               f: (i) => {
