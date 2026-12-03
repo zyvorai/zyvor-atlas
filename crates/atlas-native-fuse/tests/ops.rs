@@ -13,6 +13,7 @@ use std::{
 };
 
 use atlas_native::{
+    engine::NewNode,
     node::{DataNodeRole, DataNodeSpec, Listeners, MetadataRole, NativeNode, NodeConfig},
     DeltaConfig, NodeType, SetAttr, TlsIdentity, ROOT_INO,
 };
@@ -2461,4 +2462,87 @@ fn ending_write_back_reports_once_what_could_not_be_stored() {
             Err(libc::EDQUOT)
         );
     }
+}
+
+#[test]
+fn nodes_made_in_a_setgid_directory_take_its_group() {
+    let c = Cluster::start();
+    create_fs(&c, "sg");
+    let ops = mount(&c, "sg", OpsConfig::default());
+    let make = |parent: u64, name: &str, kind: NodeType, mode: u32| {
+        let target = (kind == NodeType::Symlink).then(|| "t".to_string());
+        ops.mknode(parent, name, kind, target, mode, 1000, 1000)
+            .unwrap()
+    };
+    let dir = make(ROOT_INO, "shared", NodeType::Dir, 0o775);
+    let before = make(dir.ino, "before", NodeType::File, 0o644);
+    let group = SetAttr {
+        gid: Some(3000),
+        mode: Some(0o2775),
+        ..SetAttr::default()
+    };
+    ops.setattr(dir.ino, group).unwrap();
+
+    for (name, kind) in [
+        ("file", NodeType::File),
+        ("fifo", NodeType::Fifo),
+        ("sock", NodeType::Socket),
+        ("link", NodeType::Symlink),
+        ("chr", NodeType::CharDevice),
+    ] {
+        let a = make(dir.ino, name, kind, 0o640);
+        assert_eq!((a.uid, a.gid), (1000, 3000), "{name}");
+        assert_eq!(a.mode & 0o7000, 0, "only directories become setgid: {name}");
+    }
+    let sub = make(dir.ino, "sub", NodeType::Dir, 0o750);
+    assert_eq!((sub.gid, sub.mode & 0o7777), (3000, 0o2750));
+    let deeper = make(sub.ino, "deeper", NodeType::Dir, 0o700);
+    assert_eq!((deeper.gid, deeper.mode & 0o7777), (3000, 0o2700));
+    // Another client of the filesystem sees what is stored.
+    let other = mount(&c, "sg", OpsConfig::default());
+    assert_eq!(other.getattr(deeper.ino).unwrap().gid, 3000);
+
+    // A directory without the bit gives nothing away, and rename and link keep a group.
+    let plain = make(ROOT_INO, "plain", NodeType::Dir, 0o775);
+    let own = make(plain.ino, "own", NodeType::Dir, 0o755);
+    assert_eq!((own.gid, own.mode & 0o7777), (1000, 0o755));
+    assert_eq!(before.gid, 1000);
+    ops.rename(dir.ino, "before", dir.ino, "renamed").unwrap();
+    assert_eq!(ops.lookup(dir.ino, "renamed").unwrap().gid, 1000);
+    ops.rename(plain.ino, "own", dir.ino, "moved").unwrap();
+    let moved = ops.lookup(dir.ino, "moved").unwrap();
+    assert_eq!((moved.gid, moved.mode & 0o7777), (1000, 0o755));
+    let file = ops.lookup(dir.ino, "file").unwrap();
+    assert_eq!(ops.link(file.ino, plain.ino, "hard").unwrap().gid, 3000);
+    assert_eq!(ops.link(before.ino, dir.ino, "hard").unwrap().gid, 1000);
+
+    // With a default ACL, which replaces the umask, the group and the bit are inherited too.
+    // user::rwx, group::r-x, other::---
+    let acl: Vec<u8> = [2u32.to_le_bytes().to_vec()]
+        .into_iter()
+        .chain([(1u16, 7u16), (4, 5), (0x20, 0)].map(|(tag, perm)| {
+            [
+                tag.to_le_bytes().to_vec(),
+                perm.to_le_bytes().to_vec(),
+                u32::MAX.to_le_bytes().to_vec(),
+            ]
+            .concat()
+        }))
+        .collect::<Vec<_>>()
+        .concat();
+    ops.setxattr(dir.ino, "system.posix_acl_default", &acl, false, false)
+        .unwrap();
+    let node = NewNode {
+        name: "with-acl".into(),
+        op_id: String::new(),
+        kind: NodeType::Dir,
+        target: None,
+        rdev: 0,
+        mode: 0o755,
+        create_mode: Some(0o777),
+        uid: 1000,
+        gid: 1000,
+    };
+    let a = ops.create(dir.ino, node).unwrap();
+    assert_eq!((a.gid, a.mode & 0o7777), (3000, 0o2750));
 }
