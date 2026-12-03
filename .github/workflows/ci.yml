@@ -150,6 +150,11 @@ jobs:
         run: |
           cargo clippy --locked -p atlas-native-ublk --features ublk --all-targets -- -D warnings
           cargo test --locked -p atlas-native-ublk --features ublk
+      # `libcufile` is dlopened, so this needs no NVIDIA library; the tests cover its absence.
+      - name: Clippy and tests, atlas-native --features cufile
+        run: |
+          cargo clippy --locked -p atlas-native --features cufile --all-targets -- -D warnings
+          cargo test --locked -p atlas-native --features cufile cufile
       - name: Clippy and tests, atlas-io --features bpf
         run: |
           cargo clippy --locked -p atlas-io --features bpf --all-targets -- -D warnings

@@ -81,7 +81,8 @@ unknown.
   `CUfileHandle_t` and buffer. They do not allocate a GPU buffer, register memory, or open a
   file. A negative return is `CuFileError::Io`. A zero-length buffer is refused
   (`CuFileError::Empty`) so it cannot be reported as a transfer. The caller must
-  `driver_open` first; the wrapper does not hide that.
+  `driver_open` first; the wrapper does not hide that. Both are `unsafe fn`: the handle and
+  buffer go to `libcufile` unchecked.
 - **Test call.** Once per process, `probe` calls `cuFileDriverOpen` when that symbol exists.
   `io_performed` is true only when the returned `CUfileOpError` is success (`0`). The probe then
   calls `cuFileDriverClose` if that symbol exists. This is not a read or write of a device
