@@ -510,7 +510,8 @@ leading the group; resubmit them to the new leader. `GET /v1/transfers/{id}` rep
 | `/v1/fs/...`, `/v1/fs-snapshots/...` | yes | Filesystems, inodes, file data and filesystem snapshots/clones: see `docs/NATIVE_FS.md`. |
 
 Errors are JSON `{"error": "...", "code": "...", "leader": ...}`; `code` is a stable machine-readable
-reason (`not_found`, `exists`, `invalid`, `read_only`, `not_leader`, `unavailable`, …). A mutation sent
+reason (`not_found`, `exists`, `invalid`, `read_only`, `not_leader`, `unavailable`, `no_space`,
+`no_replicas` — too few data nodes to place a write on, found before anything was proposed — …). A mutation sent
 to a follower returns **421** with the leader's node id in `leader` (null while unknown). Status codes: 400 bad request, 401 missing or
 invalid token, 403 `forbidden` (a [scoped token](#api-tokens) whose roles or limits do not cover
 the request), 404 unknown volume/snapshot/route (or no metadata role), 409 rejected by the state

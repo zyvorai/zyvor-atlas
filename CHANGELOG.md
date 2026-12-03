@@ -9,6 +9,12 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Fixed (atlas-native: `EIO` instead of `ENOSPC` on a full cluster)
+
+- With one metadata node down, every write to a full cluster failed with `EIO`: the FUSE client counted a refused connection as an attempt of unknown outcome. Only a request that was sent now counts; a lost or truncated reply and a timed-out proposal still make the call report `EIO`.
+- With every node up, some writes to a nearly full cluster failed with `EIO`: a write succeeding on a data node could clear the node's "full" mark while another write that the node had just refused, or had left out for being full, was still being judged, and the leader answered "insufficient healthy replicas". A node's back-off and its reason are now recorded together, and a write is judged by what its own placement found.
+- Too few data nodes to place a write on is now its own error code, `no_replicas` (HTTP 503, before anything is proposed), which the FUSE client no longer treats as an unknown outcome. Alone it is still retried and reported as `EIO`. Upgrade metadata nodes and clients; an older client treats the code like `unavailable`.
+
 ### Added (CI)
 
 - A `linux-features` job in `atlas-ci` compiles, lints and tests code behind Linux-only cargo features that no job built before: `atlas-native-fuse --features fuse` (the FUSE kernel adapter), the CSI node service's `live_mount` tests on real mounts (run with `sudo`), `atlas-native --features io-uring`, `atlas-native-ublk --features ublk`, and `atlas-io --features bpf`. The `rdma` feature is still not built in CI.

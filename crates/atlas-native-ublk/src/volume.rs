@@ -493,6 +493,7 @@ impl Volume {
                 Attempt::NoAnswer {
                     may_still_run,
                     error,
+                    ..
                 } => {
                     if may_still_run {
                         unanswered = Some(Instant::now());

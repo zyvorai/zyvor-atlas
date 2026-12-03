@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        Arc, Mutex, RwLock,
+        Arc, Mutex, MutexGuard, PoisonError, RwLock,
     },
     time::{Duration, Instant},
 };
@@ -427,21 +427,48 @@ impl std::fmt::Debug for Meta {
 #[derive(Debug, Default)]
 struct NodeHealth {
     failures: AtomicU64,
-    down_until: Mutex<Option<Instant>>,
+    /// Under one lock, so that a back-off is never seen with another write's reason.
+    backoff: Mutex<Backoff>,
     /// First failure since the node last answered; what the rebuild controller ages.
     down_since: Mutex<Option<Instant>>,
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+struct Backoff {
+    down_until: Option<Instant>,
     /// The last write it failed was for lack of space.
-    full: AtomicBool,
+    full: bool,
 }
 
 impl NodeHealth {
+    fn backoff(&self) -> MutexGuard<'_, Backoff> {
+        self.backoff.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn is_full(&self) -> bool {
-        self.full.load(Ordering::Relaxed)
+        self.backoff().full
     }
 
     fn set_full(&self, full: bool) {
-        self.full.store(full, Ordering::Relaxed);
+        self.backoff().full = full;
     }
+}
+
+/// What offering a node one replica of a write came to ([`NativeEngine::offer_replica`]).
+enum Offer {
+    Taken(ReplicaRef),
+    /// It was refused for lack of space, now or by the write that backed the node off.
+    NoRoom,
+    /// It failed or is backed off for another reason.
+    Unavailable,
+}
+
+/// The nodes one placement may write to, and those lacking room when it was made. A write that
+/// comes up short is judged by this and by what its own offers came to, not by what other
+/// writes have since found.
+struct Placement {
+    order: Vec<String>,
+    no_room: BTreeSet<String>,
 }
 
 #[derive(Debug)]
@@ -453,6 +480,32 @@ struct NodeRuntime {
     device_health: Vec<devices::DeviceHealth>,
     /// Round-robin cursor striping new replicas across `devices`.
     next_device: std::sync::atomic::AtomicUsize,
+}
+
+/// Records what the offer to `node_id` came to in `no_room`, and returns the replica if taken.
+fn note_offer(no_room: &mut BTreeSet<String>, node_id: &str, offer: Offer) -> Option<ReplicaRef> {
+    match offer {
+        Offer::Taken(replica) => return Some(replica),
+        Offer::NoRoom => no_room.insert(node_id.to_string()),
+        Offer::Unavailable => no_room.remove(node_id),
+    };
+    None
+}
+
+/// The error for a write that found `found` of the `needed` nodes, `counted` being those, with
+/// `no_room` those known to lack room: [`NativeError::NoSpace`] if they are all that is missing.
+fn short_of_replicas(
+    needed: usize,
+    found: usize,
+    counted: &[String],
+    no_room: &BTreeSet<String>,
+) -> NativeError {
+    let full = no_room.iter().filter(|n| !counted.contains(n)).count();
+    if full > 0 && found + full >= needed {
+        NativeError::NoSpace { needed, found }
+    } else {
+        NativeError::InsufficientReplicas { needed, found }
+    }
 }
 
 /// A node's health as the engine currently sees it.
@@ -1217,8 +1270,8 @@ impl NativeEngine {
             return self.place_shards(scheme, payload, raw_len, content, fence, alloc);
         }
         let chunk = payload;
-        let order = self.placement_order(chunk.len() as u64, |_| false);
-        let replicas = self.write_replicas(order, chunk, fence, alloc)?;
+        let placement = self.placement(chunk.len() as u64, |_| false);
+        let replicas = self.write_replicas(placement, chunk, fence, alloc)?;
         Ok(ExtentRef {
             id: Uuid::new_v4().to_string(),
             logical_offset: 0,
@@ -1238,15 +1291,16 @@ impl NativeEngine {
     /// all of them, or at least [`Self::write_floor`] when too few nodes take it.
     fn write_replicas(
         &self,
-        order: Vec<String>,
+        placement: Placement,
         chunk: &[u8],
         fence: u64,
         alloc: &inflight::Lease<'_>,
     ) -> Result<Vec<ReplicaRef>, NativeError> {
         let needed = self.cfg.placement.replicas;
         let floor = self.write_floor(fence)?;
+        let Placement { order, mut no_room } = placement;
         if order.len() < floor {
-            return Err(self.short_of_replicas(floor, order.len(), &order));
+            return Err(short_of_replicas(floor, order.len(), &order, &no_room));
         }
         // Write to the first `needed` nodes in parallel (each replica write is fsynced on its
         // node); a node that fails is replaced by the next eligible one in preference order.
@@ -1257,10 +1311,10 @@ impl NativeEngine {
             if batch.is_empty() {
                 break;
             }
-            let placed: Vec<Result<Option<ReplicaRef>, NativeError>> = std::thread::scope(|s| {
+            let placed: Vec<Result<Offer, NativeError>> = std::thread::scope(|s| {
                 let handles: Vec<_> = batch
                     .iter()
-                    .map(|node_id| s.spawn(|| self.place_replica(node_id, fence, chunk, alloc)))
+                    .map(|node_id| s.spawn(|| self.offer_replica(node_id, fence, chunk, alloc)))
                     .collect();
                 handles
                     .into_iter()
@@ -1270,33 +1324,16 @@ impl NativeEngine {
                     })
                     .collect()
             });
-            for r in placed {
-                if let Some(r) = r? {
-                    replicas.push(r);
-                }
+            for (node_id, offer) in batch.iter().zip(placed) {
+                replicas.extend(note_offer(&mut no_room, node_id, offer?));
             }
         }
         if replicas.len() < floor {
             alloc.recycle(&replicas, chunk.len() as u64);
             let placed: Vec<String> = replicas.iter().map(|r| r.node_id.clone()).collect();
-            return Err(self.short_of_replicas(floor, replicas.len(), &placed));
+            return Err(short_of_replicas(floor, replicas.len(), &placed, &no_room));
         }
         Ok(replicas)
-    }
-
-    /// The error for a write that found `found` of the `needed` nodes, `counted` being those:
-    /// [`NativeError::NoSpace`] if nodes out of room are all that is missing.
-    fn short_of_replicas(&self, needed: usize, found: usize, counted: &[String]) -> NativeError {
-        let full = self
-            .nodes
-            .iter()
-            .filter(|n| n.health.is_full() && !counted.contains(&n.spec.id))
-            .count();
-        if full > 0 && found + full >= needed {
-            NativeError::NoSpace { needed, found }
-        } else {
-            NativeError::InsufficientReplicas { needed, found }
-        }
     }
 
     /// Whether every device of a node takes writes of any length without padding them: only
@@ -1322,11 +1359,11 @@ impl NativeEngine {
         fence: u64,
         alloc: &inflight::Lease<'_>,
     ) -> Result<Option<ExtentRef>, NativeError> {
-        let order = self.placement_order(data.len() as u64, |n| !self.byte_granular(&n.id));
-        if order.len() < self.write_floor(fence)? {
+        let placement = self.placement(data.len() as u64, |n| !self.byte_granular(&n.id));
+        if placement.order.len() < self.write_floor(fence)? {
             return Ok(None);
         }
-        let replicas = self.write_replicas(order, data, fence, alloc)?;
+        let replicas = self.write_replicas(placement, data, fence, alloc)?;
         Ok(Some(ExtentRef {
             id: Uuid::new_v4().to_string(),
             logical_offset: 0,
@@ -1355,9 +1392,9 @@ impl NativeEngine {
     ) -> Result<ExtentRef, NativeError> {
         let enc = scheme.encode(chunk)?;
         let needed = scheme.shards();
-        let mut spare = self
-            .placement_order(enc.layout.shard_len as u64, |_| false)
-            .into_iter();
+        let Placement { order, mut no_room } =
+            self.placement(enc.layout.shard_len as u64, |_| false);
+        let mut spare = order.into_iter();
         let mut slots: Vec<Option<ReplicaRef>> = vec![None; needed];
         let mut pending = Vec::with_capacity(needed);
         for i in 0..needed {
@@ -1365,17 +1402,17 @@ impl NativeEngine {
                 Some(node) => pending.push((i, node)),
                 None => {
                     let chosen: Vec<String> = pending.iter().map(|(_, n)| n.clone()).collect();
-                    return Err(self.short_of_replicas(needed, i, &chosen));
+                    return Err(short_of_replicas(needed, i, &chosen, &no_room));
                 }
             }
         }
         while !pending.is_empty() {
-            let placed: Vec<Result<Option<ReplicaRef>, NativeError>> = std::thread::scope(|s| {
+            let placed: Vec<Result<Offer, NativeError>> = std::thread::scope(|s| {
                 let handles: Vec<_> = pending
                     .iter()
                     .map(|(i, node)| {
                         let shard = &enc.shards[*i];
-                        s.spawn(move || self.place_replica(node, fence, shard, alloc))
+                        s.spawn(move || self.offer_replica(node, fence, shard, alloc))
                     })
                     .collect();
                 handles
@@ -1388,8 +1425,8 @@ impl NativeEngine {
             });
             // Every shard written is noted before giving up, so that all of them are taken back.
             let mut missing = Vec::new();
-            for ((i, _), r) in pending.iter().zip(placed) {
-                match r? {
+            for ((i, node), offer) in pending.iter().zip(placed) {
+                match note_offer(&mut no_room, node, offer?) {
                     Some(rep) => slots[*i] = Some(rep),
                     None => missing.push(*i),
                 }
@@ -1403,7 +1440,7 @@ impl NativeEngine {
                         alloc.recycle(&written, enc.layout.shard_len as u64);
                         let placed: Vec<String> =
                             written.iter().map(|r| r.node_id.clone()).collect();
-                        return Err(self.short_of_replicas(needed, placed.len(), &placed));
+                        return Err(short_of_replicas(needed, placed.len(), &placed, &no_room));
                     }
                 }
             }
@@ -2261,19 +2298,29 @@ impl NativeEngine {
     }
 
     fn is_up(&self, n: &NodeRuntime) -> bool {
-        n.spec.healthy
-            && n.health
-                .down_until
-                .lock()
-                .map(|d| d.is_none_or(|t| Instant::now() >= t))
-                .unwrap_or(false)
+        self.up_and_full(n).0
     }
 
+    /// Whether `n` is up, and whether its last failed write lacked room: one look at both.
+    fn up_and_full(&self, n: &NodeRuntime) -> (bool, bool) {
+        let b = *n.health.backoff();
+        let up = n.spec.healthy && b.down_until.is_none_or(|t| Instant::now() >= t);
+        (up, b.full)
+    }
+
+    /// Backs `n` off, leaving what is known of its room.
     fn mark_down(&self, n: &NodeRuntime) {
+        self.back_off_node(n, None);
+    }
+
+    /// Backs `n` off and, with `full`, records in the same step whether lack of room is why.
+    fn back_off_node(&self, n: &NodeRuntime, full: Option<bool>) {
         n.health.failures.fetch_add(1, Ordering::Relaxed);
         let now = Instant::now();
-        if let Ok(mut d) = n.health.down_until.lock() {
-            *d = Some(now + self.cfg.node_retry_after);
+        {
+            let mut b = n.health.backoff();
+            b.down_until = Some(now + self.cfg.node_retry_after);
+            b.full = full.unwrap_or(b.full);
         }
         if let Ok(mut d) = n.health.down_since.lock() {
             d.get_or_insert(now);
@@ -2281,9 +2328,15 @@ impl NativeEngine {
     }
 
     fn mark_up(&self, n: &NodeRuntime) {
-        if let Ok(mut d) = n.health.down_until.lock() {
+        n.health.backoff().down_until = None;
+        if let Ok(mut d) = n.health.down_since.lock() {
             *d = None;
         }
+    }
+
+    /// `n` took a write: it is up and has room.
+    fn wrote(&self, n: &NodeRuntime) {
+        *n.health.backoff() = Backoff::default();
         if let Ok(mut d) = n.health.down_since.lock() {
             *d = None;
         }
@@ -2293,12 +2346,26 @@ impl NativeEngine {
     /// first, distinct hosts when the policy requires them). A node is eligible while it is up
     /// and one of its devices is not backed off. Draining nodes come after all the others.
     fn placement_order(&self, len: u64, skip: impl Fn(&Node) -> bool) -> Vec<String> {
-        let (mut draining, specs): (Vec<Node>, Vec<Node>) = self
-            .nodes
-            .iter()
-            .filter(|n| self.is_up(n) && self.has_offered_device(n) && !skip(&n.spec))
-            .map(|n| n.spec.clone())
-            .partition(|n| self.draining(&n.id));
+        self.placement(len, skip).order
+    }
+
+    /// [`Self::placement_order`], with the nodes that lacked room as it was made.
+    fn placement(&self, len: u64, skip: impl Fn(&Node) -> bool) -> Placement {
+        let mut no_room = BTreeSet::new();
+        let mut eligible = Vec::new();
+        for n in &self.nodes {
+            // The node before its devices: a failing write backs the device off first.
+            let (up, full) = self.up_and_full(n);
+            let (offered, device_full) = self.offered_devices(n);
+            if full || (!offered && device_full) {
+                no_room.insert(n.spec.id.clone());
+            }
+            if up && offered && !skip(&n.spec) {
+                eligible.push(n.spec.clone());
+            }
+        }
+        let (mut draining, specs): (Vec<Node>, Vec<Node>) =
+            eligible.into_iter().partition(|n| self.draining(&n.id));
         // A key of its own for every extent placed.
         let key = Uuid::new_v4();
         let ordered = |specs: &[Node]| {
@@ -2323,7 +2390,7 @@ impl NativeEngine {
             }
             order.extend(ordered(&draining));
         }
-        order
+        Placement { order, no_room }
     }
 
     /// Writes one replica of `data` to a device of `node_id`, reusing free space when there is
@@ -2338,16 +2405,33 @@ impl NativeEngine {
         data: &[u8],
         alloc: &inflight::Lease<'_>,
     ) -> Result<Option<ReplicaRef>, NativeError> {
+        Ok(match self.offer_replica(node_id, fence, data, alloc)? {
+            Offer::Taken(replica) => Some(replica),
+            Offer::NoRoom | Offer::Unavailable => None,
+        })
+    }
+
+    /// [`Self::place_replica`], saying whether lack of room is why no device took the data.
+    fn offer_replica(
+        &self,
+        node_id: &str,
+        fence: u64,
+        data: &[u8],
+        alloc: &inflight::Lease<'_>,
+    ) -> Result<Offer, NativeError> {
         let node = self.node(node_id)?;
         let len = data.len() as u64;
+        let mut no_room = false;
         for device_index in self.device_order(node) {
             match self.device_usable(node, device_index) {
                 Ok(true) => {}
-                Ok(false) => continue,
+                Ok(false) => {
+                    no_room |= self.device_lacked_room(node, device_index);
+                    continue;
+                }
                 Err(_) => {
-                    node.health.set_full(false);
-                    self.mark_down(node);
-                    return Ok(None);
+                    self.back_off_node(node, Some(false));
+                    return Ok(Offer::Unavailable);
                 }
             }
             let free_off = alloc.take(node_id, device_index, len)?;
@@ -2358,9 +2442,8 @@ impl NativeEngine {
             };
             match written {
                 Ok(offset) => {
-                    node.health.set_full(false);
-                    self.mark_up(node);
-                    return Ok(Some(ReplicaRef {
+                    self.wrote(node);
+                    return Ok(Offer::Taken(ReplicaRef {
                         node_id: node_id.to_string(),
                         device_index,
                         offset,
@@ -2369,16 +2452,21 @@ impl NativeEngine {
                 Err(e @ NativeError::Fenced { .. }) => return Err(e),
                 Err(e) => {
                     self.telemetry.replica_write_failure();
-                    node.health.set_full(e.is_out_of_space());
                     if devices::node_unreachable(device.as_ref(), &e) {
-                        self.mark_down(node);
-                        return Ok(None);
+                        self.back_off_node(node, Some(false));
+                        return Ok(Offer::Unavailable);
                     }
-                    self.device_write_failed(node, device_index);
+                    let full = e.is_out_of_space();
+                    no_room |= full;
+                    self.device_write_failed(node, device_index, full);
                 }
             }
         }
-        Ok(None)
+        Ok(if no_room {
+            Offer::NoRoom
+        } else {
+            Offer::Unavailable
+        })
     }
 
     fn node(&self, node_id: &str) -> Result<&NodeRuntime, NativeError> {
