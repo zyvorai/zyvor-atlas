@@ -790,19 +790,39 @@ replication:
 ```
 
 `httpTls.client.existingSecret` wins over `certManager`; with neither, `helm template` fails
-naming the value. `/healthz`, `/readyz` and `/metrics` stay open, so the node probes and the
+naming the value, and so does `requireClientCert` without `httpTls.enabled` once a gateway is
+enabled. `/healthz`, `/readyz` and `/metrics` stay open, so the node probes and the
 ServiceMonitor need no change. The cluster's Raft/data TLS (`tls.*`) is separate and unchanged. If a
 mount also uses `--direct-reads`/`--direct-writes` against data nodes that use mTLS, its
 `--identity-file` must be valid for both listeners.
 
+The `ca.crt` of the `httpTls` Secret is both what the gateways trust for the server certificate
+and what the nodes verify client certificates against (put two CAs in it to separate them). The
+gateways dial each pod by name, so the server certificate needs a DNS SAN for every
+`<fullname>-<n>.<fullname>.<namespace>.svc.<clusterDomain>`, not only the API Service.
+
+**Renewing certificates.** Every gateway reads its client certificate when it starts, and the
+nodes read their server certificate and client CA when they start. Updating the Secret (including
+a cert-manager renewal) changes nothing in a running process, so restart the gateways after each
+renewal, before the old certificate expires. For CSI, a restarted controller and mounts made
+afterwards use the new files, but each existing mount keeps the old certificate until its
+consuming pod is restarted. Do not rely on a running gateway to show that its certificate is still
+good: a node refuses an expired certificate in a full TLS handshake, but accepts a resumed TLS
+session that was opened before the expiry. Gateways therefore keep working past it and then all
+fail at once when the nodes restart.
+
 Check it without a cluster: `scripts/helm-native-mtls-check.sh` renders the chart and asserts that
 every gateway gets the identity flags and Secret volume, that the cert-manager `Certificate` is
-rendered and that a missing client Secret is refused. The client side is unit-tested in process
+rendered and that the refused value combinations are refused. The client side is tested in process
 (`crates/atlas-native-fuse/tests/mtls.rs`: a node requiring client certificates accepts the
-two-file, combined and key-first identities and refuses none or a foreign CA). To check it live,
-install with `deploy/native/helm-live-check.sh`'s flags plus `s3.enabled` and
-`httpTls.client.existingSecret` on a throwaway PKI and `aws s3 ls` through the Service. That live
-run has not been done.
+two-file, combined and key-first identities and refuses none or a foreign CA). To check it on a
+cluster, install with `deploy/native/helm-live-check.sh`'s flags plus `s3.enabled` and
+`httpTls.client.existingSecret` on a throwaway PKI whose server certificate also names every pod
+(that script's own does not), and `aws s3 ls` through the Service. It has not been run on
+Kubernetes. It was run with the rendered arguments and mounts of the chart in plain podman
+containers: S3, SMB, CSI (controller and node publish) and replication to a second cluster worked
+with the identity and were refused without it; the NFS gateway mounted its export, but NFS-Ganesha
+does not start in a rootless container, so NFS clients were not tried.
 
 ## Smoke test
 

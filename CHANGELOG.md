@@ -9,6 +9,11 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Fixed (mTLS for the native gateways)
+
+- The `atlas-native` chart again refuses to render gateways with `httpTls.requireClientCert` but without `httpTls.enabled` (it rendered them over plain HTTP with no authentication by certificate), and refuses a `httpTls.client.certManager.issuerRef` without a `name`.
+- `docs/NATIVE_NODE.md` states the per-pod SANs the HTTPS certificate needs and that renewing a certificate requires restarting the gateways.
+
 ### Added (mTLS for the native gateways)
 
 - `httpTls.requireClientCert` now works with the NFS, SMB, S3, CSI and replication gateways in the `atlas-native` chart (it used to fail the render for each). New values `httpTls.client.existingSecret` (`tls.crt`/`tls.key`) and `httpTls.client.certManager.*` (a cert-manager `Certificate` with the `client auth` usage) feed every gateway; `replication.target.clientSecret` does the same for a target cluster that also requires client certificates. Without a client Secret or cert-manager the render fails naming the value.
