@@ -4,7 +4,9 @@
 
 ## Prerequisites
 
-- Rust (stable; the CI/Docker builds pin `1.88`, any recent stable works locally).
+- Rust: the toolchain is pinned in `rust-toolchain.toml`; rustup selects it automatically.
+- `protoc` (`protobuf-compiler`): the gRPC crates compile `.proto` files at build time.
+- Node.js and npm to build the console (`make run` runs `make ui` first; version in `crates/atlas-gateway/ui/.nvmrc`).
 - No database server needed — Atlas uses **SQLite** (file created automatically).
 - No Kubernetes/Ceph needed for the fake path.
 
@@ -19,6 +21,7 @@ cargo build --workspace          # or: make build
 ```bash
 make run
 # equivalent to:
+make ui
 ATLAS_CEPH_DRIVER_MODE=fake ATLAS_BIND_ADDR=127.0.0.1:5110 \
   cargo run -p atlas-gateway
 ```

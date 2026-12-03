@@ -9,6 +9,10 @@ the "apply these YAML files directly" step, not the Rook/Ceph prerequisites).
 
 ## Quickstart (fake driver, no Ceph needed)
 
+The default image is a locally built `localhost/atlas-gateway:dev` (`scripts/deploy-remote.sh` builds it).
+To use a published release image instead, add `-f deploy/helm/atlas/values-release.yaml --set image.tag=0.13.0`
+(the overlay itself still pins 0.5.0).
+
 ```bash
 helm install atlas ./deploy/helm/atlas \
   --create-namespace \

@@ -62,7 +62,8 @@ NodePort **30510**. Verifies `/health`, `/version`, and `/storage-classes`. Gate
 
 The script builds `localhost/atlas-gateway:dev` on the host (chart `appVersion` is `0.13.0`).
 Published images are separate: [`deploy/helm/atlas/values-release.yaml`](https://github.com/zyvorai/zyvor-atlas/blob/main/deploy/helm/atlas/values-release.yaml)
-pins `ghcr.io/zyvorai/atlas:0.13.0`, and the real-Ceph image is `ghcr.io/zyvorai/atlas-ceph:0.13.0`.
+still pins `ghcr.io/zyvorai/atlas:0.5.0`, so pass `--set image.tag=0.13.0` for the current version
+(`ghcr.io/zyvorai/atlas-ceph` is the real-Ceph image).
 Do not deploy the floating `:latest` tag. What that build is allowed to claim is
 [STATUS.md](../evaluate/status.md).
 
@@ -207,8 +208,8 @@ release the volume before the new one mounts it.
 - `deploy/k8s/atlas-gateway-ceph.yaml` → PVC `atlas-gateway-ceph-data` on **`zyvor-rbd-prod`**
   (dogfoods the platform's own Ceph).
 
-For multi-replica HA, switch `ATLAS_DATABASE_URL` to Postgres once the sqlx port lands (see
-[HA.md](../control-plane/ha.md)). Until then a `postgres://` URL is rejected at startup.
+For multi-replica HA, set `ATLAS_DATABASE_URL` to a `postgres://` URL (the query layer is on `sqlx::Any`; SQLite
+stays the default; see [HA.md](../control-plane/ha.md)).
 
 ## Day-2 durability & health
 

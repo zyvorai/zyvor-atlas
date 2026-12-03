@@ -25,7 +25,13 @@ client, and "Atlas gateway" below for how the gateway drives it.
   for them (and their TLS server name).
 - **Metadata replicas** form one Raft group (3 or 5 voters), or several sharing the same voters
   (`metadata.groups`), and all list the same `data_nodes`.
-  Only the leader accepts mutations; any replica serves reads from its applied state.
+  Only the leader accepts mutations. Block data reads (`GET .../data` on a volume or snapshot) are
+  answered by any replica after a read barrier, so they include every write completed before the
+  request; a replica that cannot reach a leader answers 503. `?stale=1` skips the barrier and
+  returns whatever the replica has applied, which can be arbitrarily old (a restarted replica starts
+  from its last checkpoint). The volume list (`GET /v1/volumes`) has no barrier. A leader may skip
+  the quorum round under a read lease (`docs/NATIVE_METADATA.md`, "Leader-lease reads"), which
+  relies on its monotonic clock not running much slow.
 
 A typical small cluster runs metadata and data roles on the same three hosts, or three metadata
 nodes plus N data nodes. `replicas` must not exceed the number of data nodes; with one spare data
@@ -71,7 +77,8 @@ data-node addresses are `host:port` and resolved on every connect, so DNS names 
 
 | Field | Default | Notes |
 | --- | --- | --- |
-| `api_token_file` | none | Bearer token required on every `/v1/*` request. Without it `/v1/*` is open: keep `http_listen` on localhost or a private network. |
+| `api_token_file` | none | The administrator's bearer token: with it, every `/v1/*` request needs it (or a scoped token), and its holder may call everything. With neither this nor `api_tokens_file`, `/v1/*` is open: keep `http_listen` on localhost or a private network. |
+| `api_tokens_file` | none | JSON list of named tokens limited to roles and to filesystems and volumes; see [API tokens](#api-tokens). |
 | `http_tls` | none | `{"cert", "key", "client_ca"?}`: serve the HTTP API over TLS. With `client_ca`, every `/v1/*` request must also present a client certificate signed by it (401 otherwise; a certificate from another CA fails the handshake), while `/healthz`, `/readyz` and `/metrics` stay open to probes and scrapers. |
 | `tls` | none | Mutual TLS for the Raft and data-node transports (not the HTTP endpoint). Node ids must then be DNS names present as SANs on each node's certificate. |
 | `max_request_bytes` | 64 MiB | Larger HTTP bodies and read lengths get 413. |
@@ -79,11 +86,19 @@ data-node addresses are `host:port` and resolved on every connect, so DNS names 
 | `metadata.replicas` | 3 | Between 1 and the number of `data_nodes`. |
 | `metadata.erasure` | unset | Reed-Solomon scheme `k+m` (e.g. `4+2`, `8+3`; k up to 32, m up to 8) for new extents; unset keeps replicating. Needs at least k+m data nodes; see [Erasure coding](#erasure-coding). |
 | `metadata.erasure_min_bytes` | 64 KiB | Smaller extents (file tails, small files) are still replicated. |
+| `metadata.concurrent_commits` | off | Writes of new or completely replaced extents commit concurrently ([Concurrent commits](./metadata.md#concurrent-commits-opt-in)). Acts on a group's leader; set it on every metadata node. Not measured. |
+| `metadata.atomic_truncate` | off | A truncate into an extent is one metadata command once every metadata node decodes it ([Atomic truncate](./filesystem.md#atomic-truncate-opt-in)). Acts on a group's leader; set it on every metadata node, after reading the [upgrade and downgrade rules](./filesystem.md#upgrading-and-downgrading): **older builds cannot replay a log that holds the command**. Not measured. |
+| `metadata.spread_placement` | off | Spread new data over all data nodes in proportion to `free_bytes` ([Spread placement](./metadata.md#spread-placement-opt-in)). Acts on a group's leader; set it on every metadata node. Not measured. |
+| `metadata.min_replicas` | unset | Commit writes with at least this many of `replicas` copies and add the rest later, so writes carry on with data nodes down ([Degraded writes](./metadata.md#degraded-writes-opt-in)). At least 2. Set it on every metadata node, after reading the upgrade rules: **older builds cannot replay a log that holds its commands**. Not measured. |
+| `metadata.drain_nodes` | `[]` | Ids of `data_nodes` to empty: their parts move to other nodes and new data goes elsewhere when it can ([Drain and rebalance](./metadata.md#drain-and-rebalance-opt-in), which says when a node is safe to remove). Set it on every metadata node. Not measured. |
+| `metadata.rebalance_threshold_percent` | unset | Move data from fuller data nodes to emptier ones while a node's stored bytes differ from its share (by `free_bytes`) by more than this percentage, 1 to 100 ([Drain and rebalance](./metadata.md#drain-and-rebalance-opt-in)). Set it on every metadata node. Not measured. |
 | `metadata.dedup` | `false` | Store identical extents once; see [`NATIVE_DATA_REDUCTION.md`](./data-reduction.md). |
 | `metadata.compression` | `false` | LZ4-compress new extents that shrink by at least 12.5%; see [`NATIVE_DATA_REDUCTION.md`](./data-reduction.md). |
 | `metadata.extent_bytes` | 4 MiB | Writes are split into extents of this size. |
+| `metadata.delta_writes` | off | Store small partial overwrites as deltas folded later (`{"enabled": true, ...}`); read [`NATIVE_DELTA_WRITES.md`](https://github.com/zyvorai/zyvor-atlas/blob/main/docs/NATIVE_DELTA_WRITES.md), including its upgrade rules, before enabling. |
 | `metadata.tick_ms` | 50 | Raft tick; elections take 10–20 ticks. |
 | `metadata.proposal_timeout_ms` | 5000 | Bounds leader readiness, each proposal and each data-node I/O. |
+| `metadata.parallel_log_sync` | off | Sync the Raft leader's log on its own thread, in parallel with replication ([Parallel leader log sync](./metadata.md#parallel-leader-log-sync-opt-in)). Per node. Not measured. |
 | `metadata.repair_interval_secs` | 300 | Time between the starts of two scrub passes of the leader's rebuild controller; 0 disables the controller (scrub and rebuild). See [Rebuild and scrub](#rebuild-and-scrub). |
 | `metadata.rebuild_delay_secs` | 60 | How long a data node must fail every request before its replicas and shards are rebuilt on other nodes. |
 | `metadata.rebuild_bytes_per_sec` | 256 MiB | Rebuild traffic cap (bytes read plus written per second, per group); 0 is unlimited. |
@@ -97,6 +112,7 @@ data-node addresses are `host:port` and resolved on every connect, so DNS names 
 | `data_nodes[].free_bytes` | 1 TiB | Placement capacity hint. |
 | `data_nodes[].devices` | 1 | How many devices that data node serves; new replicas are striped across them round-robin. |
 | `data_node.devices` | `[]` | `[{"path", "backend"?}]`, served in index order. Empty: one `file` device at `data_dir/data/nvme0.data`. |
+| `data_node.preallocate` | off | `{"enabled", "ahead_bytes"?, "step_bytes"?}`: zero `file` devices ahead of their appends (see "Preallocation" below). |
 
 ### Devices
 
@@ -132,6 +148,252 @@ Upgrade order: upgrade the data nodes first, then raise `data_nodes[].devices` o
 replicas. A client asking for device 1 or above first asks the data node how many devices it
 serves; an older data node doesn't understand the question, so the request fails instead of
 silently landing on device 0. Requests for device 0 are unchanged on the wire.
+
+### Failed data syncs
+
+A data node answers a write with success only once its data is durable. When that fails (the
+`fdatasync` of the `file` backend, or a write of the `aligned` or `io_uring` backend):
+
+- the device refuses every later write until the node's process is restarted. Linux reports a
+  writeback error to one caller only and then calls the pages clean, so a later success would prove
+  nothing;
+- writes in progress at the same time are not acknowledged either. Each write waits until every
+  sync that began before its own sync returned has returned, and fails if any of them failed:
+  one of those may be the caller that was told about this write's data. Syncs still run
+  concurrently; the cost is that a write's answer can wait for a slower, earlier sync;
+- reads go on, including everything written before the failure;
+- the node logs `atlas-native: device <path> failed, ...` once, reports
+  `atlas_native_data_device_failed{node,device}` = 1 on `/metrics`, lists the device under
+  `data_node.failed_devices` in `/v1/status`. When no device of the node accepts writes any more,
+  the node asks to be restarted (below).
+
+A device that cannot be opened at startup because of an I/O error (a dead disk, a filesystem
+remounted read-only, missing permissions, an open mode or system call the host refuses) does not
+stop the node: it takes its position as a failed device, so that the other devices and the metadata
+role run. Check `/readyz` and the metrics after changing `data_node.devices`. Other errors, such as
+a backend this build lacks, still stop the node from starting.
+
+#### What the cluster does meanwhile
+
+The engine on the metadata leader treats the devices of a node separately. A write that a device
+refuses goes to another device of the same node, within the same write; only when no device takes
+it, or the node cannot be reached, does it go to another node. What a write needs does not change:
+the full replica (or shard) count, each on a different node. A node with a single device is backed
+off as a whole, as before.
+
+The leader learns of a failed device from a refused write or from the rebuild controller's probe,
+and checks again before offering it another write, so a restarted node is used again without any
+step by hand. `GET /v1/status` (`data_nodes[].failed_devices`) and
+`atlas_native_node_failed_devices{node}` show what it knows.
+
+A device that has stayed failed for `rebuild_delay_secs` has its replicas and shards moved by the
+rebuild controller to devices that accept writes, on the same node or another one that holds no
+other part of the extent. `POST /v1/repair` does so at once. The old copy is dropped only by the
+same commit that records its replacement. With nowhere to go (single-device nodes and no spare
+node) the data stays where it is, still readable, counted in `degraded_extents`.
+
+#### Restarting, and its limit
+
+Only reopening the file ends the failed state. By default a data device asks for that only when
+no device of its node accepts writes: at once on a node with one device. A stopped metadata
+replica always asks. While a restart is wanted, `/healthz` answers 503
+(`restart required: ...`) and `atlas-native-node` exits non-zero within about a second, so that
+Kubernetes, systemd or another supervisor starts it again. **Run the node under a supervisor that
+restarts it**; without one it stays down.
+
+On a disk that is bad for good a restart cures nothing, so each component (`device<i>`, `metadata`)
+gets at most 3 restarts an hour. They are counted in `data_dir/restarts.json`, written before the
+restart is asked for. Past the limit, or when the count cannot be read or written, the process
+**stays up**: `/healthz` answers 200, the component stays failed, reads and the healthy devices go
+on, and `atlas_native_failed_without_restart{node,component}` = 1 says that someone has to act.
+`/readyz` answers 503 if the metadata replica is stopped or no data device accepts writes. A count
+that could not be written is tried again every 10 s.
+
+| Environment | Default | Meaning |
+| --- | --- | --- |
+| `ATLAS_NATIVE_FAILURE_RESTARTS` | 3 | Restarts per component per window; 0 asks for none. |
+| `ATLAS_NATIVE_FAILURE_WINDOW_SECS` | 3600 | The window. |
+| `ATLAS_NATIVE_DEVICE_FAILURE_RESTART` | `last` | When a failed data device asks for a restart: `last` (only when no device of the node accepts writes), `any` (as soon as it fails), `never`. |
+
+With `last`, a node with healthy devices keeps writing to them and is not restarted. **Nothing
+brings the failed device back by itself**, and neither probe shows it: `/healthz` and `/readyz`
+stay 200. Alert on `atlas_native_failed_without_restart{node,component}` (or
+`atlas_native_data_device_failed{node,device}`); `/v1/status` lists it under `failures` with
+`restart_wanted` false. The one way to reopen the device is to restart the node's process (delete
+the pod, restart the unit) when that is convenient, after fixing or replacing the disk if it is
+bad; this uses none of the restart allowance. Until then the node has that much less capacity, and
+after `rebuild_delay_secs` the rebuild controller moves the device's data to others.
+
+`any` gets a device back soonest, without an operator, but a restart also takes the node's healthy
+devices and its metadata replica away for as long as it takes. With as many data nodes as
+`replicas`, writes fail for that long. Restarts are not coordinated between nodes (a pod
+disruption budget does not hold back a liveness restart), so one event that leaves several nodes
+without a writable device restarts them together.
+
+Related metrics: `atlas_native_restart_required{node}`, `atlas_native_metadata_failed{node}`,
+`atlas_native_failure_restarts{node,component}` (restarts counted in the window, which survives
+the restart) and `atlas_native_failed_data_devices{node,group}` (devices the leader is moving data
+off). `/v1/status` has `failures` and `restarts_counted`.
+
+To recover a node that no longer asks for restarts: fix or replace the disk, delete
+`data_dir/restarts.json` to restore its allowance (or wait out the window), and restart the process.
+
+#### What a restart reads back
+
+A restart of the process does not clear the page cache: after a failed sync Linux can go on serving
+the new bytes from memory although the disk never got them. Only a reboot discards every such page.
+What the node does about it:
+
+| State | On open |
+| --- | --- |
+| Data devices (`file`, `aligned`) | Asks Linux to drop the file's cached pages (`posix_fadvise`), so reads come from the disk. `io_uring` uses `O_DIRECT`. Nothing refers to the ranges of unacknowledged writes in any case: a write is committed only after its sync, and every sync it could depend on, succeeded. |
+| Metadata log | Read as the cache has it and written to a new, synced file. A record whose sync failed can therefore come back and take effect: its outcome was unknown, as after a crash. If the cache has dropped it, the disk's content is read: a torn last line is discarded; damage further in stops the replica from opening. |
+| Term and vote, high-water marks | Written again (new file, synced) before the node acts on them. |
+| Fences | Written again before the node accepts a write under them: a new synced file, or in place in the reserve if the filesystem is full ([Full data disks](#full-data-disks)). |
+| Catalog store | Cached pages dropped before it is opened. |
+| Restart counts | If unreadable, no restart is asked for. |
+
+Limits:
+
+- `posix_fadvise` is advisory. Pages still mapped, dirty or under writeback stay, some
+  filesystems ignore it, and other systems than Linux have no equivalent here. Where that matters,
+  reboot the host before returning a failed disk to service.
+- A device is not remembered as bad: after a restart it takes writes again (including into space
+  freed by moving data off it) until it fails again, which counts another restart.
+- A disk that hangs instead of returning errors is not detected by any of this; requests time out
+  and the node is backed off.
+- A metadata replica whose disk is so bad that it cannot open stops the whole process from
+  starting, its data node included; the supervisor's own back-off is then the only limit. The other
+  voters keep the cluster going.
+- A data node too old to report failed devices is handled as before (backed off on a failed
+  write); upgrade data and metadata nodes to get the behaviour above.
+- With `repair_interval_secs` 0 there is no rebuild controller: nothing moves off a failed device
+  until `POST /v1/repair`.
+- With the `aligned` and `io_uring` backends any write error counts, `ENOSPC` included, because
+  it cannot be told apart from a failed sync: keep a file-backed device's filesystem from filling
+  up. Each restart of such a device also skips up to 256 MiB of unused space.
+
+`deploy/native/writeback-error-lab.sh` runs `tests/writeback_errors.rs` against real kernel
+writeback errors (a device-mapper target that fails chosen blocks; needs sudo on a lab host).
+
+### Full data disks
+
+A data node records the highest term it has accepted before it accepts a write under it, normally
+by replacing its `fence` file (`fence.g<n>` for further metadata groups). Beside each it keeps
+`fence.reserve`, 8 KiB written out while there is space. If replacing the file fails for lack of
+space (`ENOSPC` or `EDQUOT`; any other error is reported as before), the term is written into the
+reserve in place. So after a restart or a leader change on a full cluster, deleting files makes the
+freed ranges writable again. Appending new data still needs space.
+
+A data node that refuses a write for lack of space says so to the leader, counts it in
+`atlas_native_data_no_space_total` and logs it, at most once a minute. The leader reports a write
+that fails for that reason with code `no_space` (HTTP 503), which clients see as `ENOSPC`
+([`NATIVE_FS.md`](./filesystem.md), "Capacity and full disks"). Upgrade data and metadata nodes
+for both.
+
+Limits:
+
+- A copy-on-write filesystem (btrfs, ZFS) can need free space to overwrite a file, and a node
+  there may still refuse writes while full.
+- The reserve is made when the node has room for it: at start, or on the first write of a further
+  metadata group. A node whose disk is already full when it first runs a build with the reserve
+  needs space once.
+- Builds without the reserve read only the `fence` file. Before downgrading a data node whose disk
+  was full, free space and let it accept a write under a newer term (a leader change does it),
+  or it forgets the terms it recorded in the reserve and accepts writes from those deposed leaders.
+
+### Full metadata disks
+
+A metadata replica that finds no room for its log, term or catalog store (`ENOSPC` or `EDQUOT`)
+stops like any other failed one. Until the process restarts it answers requests that change
+something with code `no_space` and reads with `unavailable`, both HTTP 503, so clients ask the
+other nodes ([`NATIVE_FS.md`](./filesystem.md), "Capacity and full disks"). Free space, then let the
+supervisor restart it or restart it by hand: the restart cannot be counted, and so is not asked
+for, while `data_dir` itself is full. A replica stopped by another storage error (a failed WAL write or sync, a catalog
+store failure, shutdown) answers `unavailable` (HTTP 503) to reads and writes alike, so clients
+move on to another node; permanent WAL corruption (decode errors, an index regression) stays
+HTTP 500.
+
+#### How a stopped replica shows in the probes
+
+`/healthz` is the liveness probe and stays tied to the restart budget: it answers 503 only while a
+restart is wanted, that is, the replica is stopped **and** the restart could be counted in
+`restarts.json` and is within the 3-an-hour allowance. It deliberately does not fail for a stopped
+replica as such. On a disk that is still full, or bad for good, a restart cures nothing, and a
+liveness probe that failed anyway would loop the pod (each restart also drops the node's other
+work); a full `data_dir` cannot record the restart, so none is asked for. In that state the
+process stays up and the stop is shown instead, three ways:
+
+- `/readyz` answers 503 with the cause and the restart state, for example
+  `metadata replica (group 0) stopped [no_space]: ...; no restart is wanted: /healthz stays ok and
+  it stays stopped until the process is restarted`, or `...; a restart is wanted (/healthz fails)`.
+- `atlas_native_replica_stopped{node,group,reason}` = 1 for each stopped group. `reason` is
+  `no_space` (`ENOSPC`/`EDQUOT`) or `storage_error` (any other failed write or sync). It stays 1
+  whether or not a restart is wanted; alert on it together with
+  `atlas_native_failed_without_restart{component="metadata"}`.
+- `/v1/status` `failures[]` carries `reason` next to `component`, `error` and `restart_wanted`.
+
+To recover a replica that no longer asks for restarts: free the space (or fix the disk), then
+restart the process by hand (delete the pod); a manual restart uses none of the allowance.
+
+The gateway reads all three from every node and shows them together: `GET /api/atlas/v1/native/health`,
+`atlasctl native-health` and the Native cluster panel on the console Cluster page
+([API.md](../api-reference/index.md)). It reports the stopped group, its `reason` and whether a restart is wanted per
+node, plus leader and term per group, down data nodes and the rebuild backlog.
+
+### Preallocation
+
+Off by default; implemented, and its effect on a cluster has not been measured.
+
+```json
+"data_node": {
+  "listen": "10.0.0.1:7481",
+  "preallocate": { "enabled": true, "ahead_bytes": 67108864, "step_bytes": 1048576 }
+}
+```
+
+An append to a growing file makes the `fdatasync` that follows commit the file's new size and
+block allocation too. With this setting a background thread per device keeps `ahead_bytes`
+(default 64 MiB) of **written zeros** past the append position, `step_bytes` (default 1 MiB, a
+multiple of 4 KiB) at a time, syncing each step, so that appends overwrite blocks that exist.
+`fallocate` alone would leave unwritten extents, whose first write is a metadata change again.
+`file` devices only: the node refuses the setting with an `aligned` or `io_uring` device.
+
+What changes on disk and in reporting:
+
+- **No new on-disk state.** Recovery still rests on one rule: nothing at or beyond a device file's
+  length was ever handed out, so a reopened device appends from there. It holds after a crash at
+  any point of preparation, with the setting turned on or off, and for an older binary;
+- while the node runs, the file is longer than the space in use. `atlas_native_data_device_bytes`,
+  the engine's `atlas_native_device_bytes` and reads and overwrites go by the space in use; `du`
+  and `ls` see the prepared tail too;
+- a clean stop (`SIGTERM` or `SIGINT`, which the node catches only with the setting on) cuts each
+  file back to the space in use;
+- **any other stop loses the prepared tail**: up to `ahead_bytes + step_bytes` per device, each
+  time. It counts as used and is not reclaimed, because the end of the data cannot be told from
+  the bytes (data may end in zeros). After a failed sync the file is also left as it is.
+  Preparation starts at a device's first append, so restarts without writes lose nothing more.
+
+Costs: every appended byte is written twice (the zeros, then the data), the preparer's own syncs
+share the disk, a writer's `fdatasync` that overlaps a step also writes that step out, and each
+device keeps up to `ahead_bytes` more of the filesystem occupied.
+
+Writers do not wait for the preparer's syncs. An append that reaches into the range being zeroed
+waits until the zeros are written (not synced); when appends catch up, the preparer skips a step
+ahead of them. The preparer syncs through a file descriptor of its own, so it cannot take a
+writeback error away from a writer; a failed preparer sync fails the device exactly as in
+"Failed data syncs" above. A failed preparer write (a full filesystem, say) is logged, counted
+and retried after 10 s, and appends go on without prepared space.
+
+Metrics, present only with the setting on, labelled `node` and `device`:
+`atlas_native_data_prealloc_ahead_bytes`, `..._written_bytes_total`,
+`..._appends_total{prepared="true"|"false"}` (whether an append landed wholly in zeroed and synced
+space), `..._append_waits_total` and `..._failures_total`.
+
+`cargo test -p atlas-native --features prealloc-test` runs the existing tests with it on.
+`deploy/bench-vs-ceph/prealloc-probe.sh` checks the mechanism on the host's filesystem and probes
+the data writes; the `-prealloc` cases of `compare.sh` run the whole benchmark with it
+([`NATIVE_DELTA_REDESIGN.md`](https://github.com/zyvorai/zyvor-atlas/blob/main/docs/NATIVE_DELTA_REDESIGN.md), "Phase 4").
 
 ### Erasure coding
 
@@ -231,16 +493,16 @@ leading the group; resubmit them to the new leader. `GET /v1/transfers/{id}` rep
 
 | Method and path | Auth | Description |
 | --- | --- | --- |
-| `GET /healthz` | no | Process is up. |
-| `GET /readyz` | no | 200 once every metadata group has a known leader (metadata role; a non-voter waiting to be added counts as ready) or the data node is serving; 503 otherwise, including after a fatal storage error. |
-| `GET /metrics` | no | Prometheus text: Raft/transport, engine (including `atlas_native_client_sessions` and `atlas_native_file_locks`), data node, `atlas_native_{repair,gc}_{runs,errors}_total`, `atlas_native_client_sessions_expired_total` and `atlas_native_cache_leases{group}` (cache leases this node holds out as a group leader). |
-| `GET /v1/status` | yes | Raft role/term/leader/indexes and voter flag (`metadata`, group 0; `metadata_groups` lists `{group, leader, ...}` for every group), `layout` (`extent_bytes`, `replicas`), per-data-node health, last repair result, data-node fence, `gpu_io` (a startup GPU/GDS capability probe, files only and unverified on real GPU hardware: [`NATIVE_GPU.md`](https://github.com/zyvorai/zyvor-atlas/blob/main/docs/NATIVE_GPU.md)). |
+| `GET /healthz` | no | 200 while the process is up and no restart is wanted; 503 after a storage failure that a restart should cure ([Failed data syncs](#failed-data-syncs)). Use it as the liveness probe. |
+| `GET /readyz` | no | 200 once every metadata group has a known leader (metadata role; a non-voter waiting to be added counts as ready) or the data node is serving; 503 otherwise, including after a fatal storage error, while a restart is wanted, and when no data device accepts writes. |
+| `GET /metrics` | no | Prometheus text: Raft/transport, engine (including `atlas_native_client_sessions` and `atlas_native_file_locks`), data node (including `atlas_native_data_device_failed`), storage failures (`atlas_native_restart_required`, `atlas_native_failed_without_restart`, `atlas_native_failure_restarts`, `atlas_native_metadata_failed`, `atlas_native_replica_stopped`), `atlas_native_{repair,gc}_{runs,errors}_total`, `atlas_native_client_sessions_expired_total` and `atlas_native_cache_leases{group}` (cache leases this node holds out as a group leader). |
+| `GET /v1/status` | yes | Raft role/term/leader/indexes and voter flag (`metadata`, group 0; `metadata_groups` lists `{group, leader, ...}` for every group), `layout` (`extent_bytes`, `replicas`), per-data-node health, last repair result, data-node fence and failed devices, `failures` (components failed until a restart, their `reason`, and whether a restart is wanted), `restarts_counted`, `gpu_io` (a startup GPU/GDS capability probe, files only and unverified on real GPU hardware: [`NATIVE_GPU.md`](https://github.com/zyvorai/zyvor-atlas/blob/main/docs/NATIVE_GPU.md)). |
 | `GET /v1/volumes` | yes | Volumes in the applied catalog. |
 | `POST /v1/volumes` | yes | `{"name": "...", "size_bytes": N, "id"?: "..."}` → 201 `{"id": "..."}`. An optional client-chosen `id` (1–64 of `[A-Za-z0-9-]`) makes the create idempotent: repeating it with the same parameters is a no-op, different parameters get 409. |
 | `DELETE /v1/volumes/{id}` | yes | 204. |
 | `POST /v1/volumes/{id}/resize` | yes | `{"size_bytes": N}` → 200. Grow only; a smaller size gets 409 (it would drop written data). |
 | `PUT /v1/volumes/{id}/data?offset=N` | yes | Raw body written at any `offset` → 204. Extents sit on a fixed `extent_bytes` grid; a write covering part of an extent rewrites that extent with the old bytes merged in. |
-| `GET /v1/volumes/{id}/data?offset=N&len=M` | yes | Raw bytes from any range within the volume, across extents; never-written bytes read as zeros. `len` above `max_request_bytes` gets 413. |
+| `GET /v1/volumes/{id}/data?offset=N&len=M` | yes | Raw bytes from any range within the volume, across extents; never-written bytes read as zeros. `len` above `max_request_bytes` gets 413. Runs a read barrier first (503 without a reachable leader) unless `&stale=1`. |
 | `POST /v1/volumes/{id}/snapshots` | yes | `{"name": "...", "id"?: "..."}` → 201 `{"id": "..."}` (`id` as for volumes). |
 | `POST /v1/snapshots/{id}/clone` | yes | `{"name": "...", "size_bytes"?: N, "id"?: "..."}` → 201 `{"id": "..."}`: a new volume sharing the snapshot's extents (copy-on-write; it survives deleting the snapshot and its source). `size_bytes` defaults to the snapshot's size and may only be larger. |
 | `DELETE /v1/snapshots/{id}` | yes | 204. |
@@ -259,7 +521,8 @@ leading the group; resubmit them to the new leader. `GET /v1/transfers/{id}` rep
 Errors are JSON `{"error": "...", "code": "...", "leader": ...}`; `code` is a stable machine-readable
 reason (`not_found`, `exists`, `invalid`, `read_only`, `not_leader`, `unavailable`, …). A mutation sent
 to a follower returns **421** with the leader's node id in `leader` (null while unknown). Status codes: 400 bad request, 401 missing or
-invalid token, 404 unknown volume/snapshot/route (or no metadata role), 409 rejected by the state
+invalid token, 403 `forbidden` (a [scoped token](#api-tokens) whose roles or limits do not cover
+the request), 404 unknown volume/snapshot/route (or no metadata role), 409 rejected by the state
 machine, 413 body too large, 503 retryable (not enough data nodes, leadership changed, timeout).
 
 The HTTP server is deliberately small: HTTP/1.1 persistent connections (closed on
@@ -267,6 +530,109 @@ The HTTP server is deliberately small: HTTP/1.1 persistent connections (closed o
 `Content-Length` bodies only (chunked requests get 411), 16 KiB of headers, 30 s socket timeouts,
 optional TLS (`http_tls`). A small request on a reused connection costs about 60 µs locally; a new
 connection per request costs about 7 ms.
+
+## API tokens
+
+`api_token_file` holds one token that may do everything. `api_tokens_file` adds named tokens that
+may do less. Both can be set, either alone, or neither (open API).
+
+```json
+{"tokens": [
+  {"name": "gateway", "token_file": "gateway", "roles": ["lifecycle", "data"]},
+  {"name": "s3", "token_file": "s3", "roles": ["data"], "filesystems": ["team-share"]},
+  {"name": "auditor", "token_file": "auditor", "roles": ["read-only"]},
+  {"name": "officer", "token_file": "officer", "roles": ["retention-unlock"]}
+]}
+```
+
+`token_file` is relative to the list's directory unless absolute. A token is at least 16
+printable ASCII characters without spaces, and no two (the administrator's included) may be equal.
+Names are 1-64 of `A-Za-z0-9._-`. A bad list stops the node at startup; the error names the token
+and file, never a value.
+
+| Role | May call |
+| --- | --- |
+| `read-only` | `GET`s: status, members, listings, volume, snapshot and file data, filesystem metadata (content tags included), diffs, exports and transfers. Includes the changes list, `GET /v1/fs/{fs}/changes`. |
+| `data` | The data path of mounts, S3, NFS, SMB and `ublk`: everything under a filesystem's inodes (content tags included), rename and conditional rename (`rename-if`), sessions, locks, `statfs`, the changes list (`GET /v1/fs/{fs}/changes`), volume data (read and write), status and the volume and filesystem listings. |
+| `lifecycle` | Create, resize, delete, snapshot, clone and **lock** volumes, filesystems and snapshots; quotas; activity; reduction; listings. No file or volume data. The CSI controller's role. |
+| `replication` | What `atlas-native-replicate` calls on either side: filesystem listings, create filesystem, create and delete filesystem snapshots, diffs, file data reads, and `replica/apply`, `replica/inodes/*/data` and `replica/commit`. |
+| `admin` | Every route the node knows **except unlock**, including membership changes, repair, GC, tiering, export and import, locality pins, replica promote and demote. |
+| `retention-unlock` | `POST /v1/snapshots/{id}/unlock` and `POST /v1/fs-snapshots/{id}/unlock`, nothing else. No other role includes it. |
+
+A token may list several roles. `filesystems` and `volumes` limit a token whose roles are only
+`read-only` and `data` (a config error on any other): ids, or `["*"]` for all. A `data` token must
+name at least one of the two; once either is given, an omitted one means none. A limited token
+may use only the routes that name one of its filesystems (`<fs>@<snapshot>` counts as `<fs>`) or
+volumes, `GET /v1/status`, and the three listings, which are cut down to what it may see.
+Everything else, block snapshot data included, is refused.
+
+Scoped tokens are deny by default. The node has one table of method and path
+(`crates/atlas-native/src/node/authz.rs`); a request not in it is 403 for every scoped token,
+`admin` included, and a test fails when the router has a route the table lacks. Paths are matched
+exactly as the router reads them: no percent decoding or `..` handling, surrounding slashes
+ignored. The `api_token_file` token is not subject to the table.
+
+Refusals are written to stderr as `atlas-native-audit {json}` (event, token name, method, route
+pattern, object id, reason, status), as is every authorized unlock (`retention_unlock`), and
+counted in `atlas_native_api_denied_total{reason}`.
+
+### Limits
+
+- **HTTP API only.** The data-node and Raft transports have no roles. Whoever a data node accepts
+  (see [`NATIVE_METADATA.md`](./metadata.md)) can read any
+  extent, and without `grant_key_file` overwrite any, a locked snapshot's included. A limited
+  mount with direct reads or writes needs data-node access that is not limited to its filesystem.
+- **Ids that are not tied to a path.** A client session is not bound to a filesystem in the API: a
+  `data` token that learns the session id of another filesystem's mount can renew, close or reopen
+  that session through its own filesystem's routes. Likewise `direct-commit` or `direct-abort`
+  with another file's lease id ends that lease. Both ids are random UUIDs; a session id also shows
+  in its filesystem's lock listing.
+- **Change listings.** A node computes at most two `GET /v1/fs/{fs}/changes` listings at a time,
+  so a `data` or `read-only` token can occupy both slots and leave other callers to retry. A
+  token limited to a clone sees, in its listing, names that existed when the clone was made even
+  if they have since been removed.
+- **Retention.** Only the node's snapshot locks need `retention-unlock`. S3 object retention is
+  checked by the S3 gateway alone, so any token with `data` on that filesystem can delete the file
+  ([`WORM.md`](./worm.md)). A `lifecycle` token can set a very long lock that only an unlock
+  holder can clear, pinning capacity. The `api_token_file` token still clears locks.
+- **Coarse roles.** `lifecycle`, `replication` and `admin` cannot be limited to some objects.
+  `replication` reads every filesystem's data, deletes any unlocked filesystem snapshot and can
+  create ordinary filesystems. A CSI node plugin needs `data` on all filesystems, so one
+  compromised host reaches all file data. These are roles for components, not tenants or users.
+- **Static.** Lists and token files are read at startup: adding, rotating or revoking a token needs
+  a restart of every metadata node (and of the clients that hold it). Tokens do not expire. Every
+  metadata node needs the same list.
+- **Audit** is a log, not a durable record. At most 20 refusals a second of each kind (401, 403)
+  are written; the next line says how many were dropped. `retention_unlock` records that the call
+  was authorized, not that it succeeded.
+- Bearer tokens cross the network in clear without `http_tls`. `/healthz`, `/readyz` and
+  `/metrics` need no credential, as before.
+
+### In the Helm chart
+
+`scopedTokens.enabled=true` makes the nodes accept one token per component, from Secret
+`<fullname>-api-tokens` (generated, or `scopedTokens.existingSecret`), and with
+`useForComponents` (default) mounts each component's own:
+
+| Key | Roles | Limits |
+| --- | --- | --- |
+| `gateway` | `lifecycle`, `data` (and `retention-unlock` with `gateway.retentionUnlock`) | none |
+| `csi-controller` | `lifecycle` | none |
+| `csi-node` | `data` | all filesystems |
+| `s3`, `nfs`, `smb` | `data` | the filesystems of the buckets, exports or shares |
+| `replicate` | `replication` | none |
+
+`apiToken` stays, mounted by the nodes, as the administrator's. When turning this on for a running
+release, upgrade first with `useForComponents=false`, wait for the metadata pods to roll, then set
+it to `true`, so no component presents a token a node does not know yet. Restarting the CSI node
+plugin breaks its mounts ([`NATIVE_CSI.md`](./csi.md)). Changing a token's value in the
+Secret does not roll anything: restart the StatefulSet and the component.
+
+For replication into this cluster set `scopedTokens.acceptReplication=true` and give the source's
+`replication.target.tokenSecret`/`tokenKey` the `replicate` key. For the Atlas gateway set its
+chart's `native.tokenSecret` to a copy of this Secret and `native.tokenSecretKey=gateway`; its
+two-admin unlock then needs `gateway.retentionUnlock=true`, which also lets whoever holds that
+token unlock alone.
 
 ## Operations
 
@@ -277,9 +643,11 @@ connection per request costs about 7 ms.
   powered-off host) is detected by its Raft senders: a connection is replaced when the peer has
   answered none of our requests for `max(40 ticks, 1 s)` or has reconnected to us since (it
   restarted). Counted in `atlas_native_transport_stale_reconnects_total`.
-- **Failure**: a data node that fails I/O is backed off for 5 s and writes move to the next eligible
-  node; reads fall back to other replicas. Losing the metadata leader triggers an election
-  (typically well under a second with the default tick) and clients retry against the new leader.
+- **Failure**: a data node that cannot be reached, or whose only device fails, is backed off for
+  5 s and writes move to the next eligible node; on a node with several devices a failed one is
+  passed over for the others ([Failed data syncs](#failed-data-syncs)). Reads fall back to other
+  replicas. Losing the metadata leader triggers an election (typically well under a second with the
+  default tick) and clients retry against the new leader.
 - **Durability**: a follower fsyncs its log once per batch of AppendEntries, before acknowledging
   any of it; the leader writes proposals in parallel with replicating them and counts itself towards
   a quorum only for entries it has fsynced, so concurrent proposals share fsyncs (group commit). The
@@ -293,8 +661,10 @@ connection per request costs about 7 ms.
   cause needless elections (clients retry through them). On such disks raise `metadata.tick_ms`
   (e.g. 200 for 2–4 s elections).
 - **Restart**: all Raft state and data are crash-safe on disk, so stopping the process (any signal)
-  needs no graceful path. A fatal storage error inside the Raft replica (e.g. a failed fsync) makes
-  the process exit non-zero so its supervisor restarts it from disk.
+  needs no graceful path. After a storage error (a failed sync of the metadata replica's state, or
+  of the last data device that accepted writes) the process exits non-zero so its supervisor
+  restarts it from disk, a bounded number of times: see [Failed data syncs](#failed-data-syncs) and
+  [`NATIVE_METADATA.md`](./metadata.md#failed-writes-and-syncs).
 - **Logging**: startup prints the bound addresses to stderr; everything else is in `/metrics` and
   `/v1/status`.
 
@@ -305,7 +675,9 @@ The leader of each metadata group runs a rebuild controller:
 - **Finding lost nodes.** Every 5 s it probes each data node that isn't backed off. A node that
   has failed every request (probes, client I/O, repair) for `rebuild_delay_secs` counts as lost.
   A node that answers again within the delay, such as one that restarted, costs no rebuild.
-- **Rebuild.** Extents with replicas or shards on lost nodes are found from metadata alone, and
+- **Rebuild.** Extents with replicas or shards on lost nodes, or on devices that have refused
+  writes for `rebuild_delay_secs` ([Failed data syncs](#failed-data-syncs)), are found from
+  metadata alone, and
   rebuilt onto other nodes with the least spare redundancy first. A 4+2 extent that lost two
   shards goes before one that lost one, and a 3-replica extent down to one copy goes before one
   down to two. Parts on lost nodes are rebuilt without trying to read them. Extents that have
@@ -319,7 +691,7 @@ The leader of each metadata group runs a rebuild controller:
   `scrub_bytes_per_sec`). Client writes are held off only while a replacement is placed and
   committed, never for a whole pass.
 
-`/v1/status` reports `rebuild` for each group the node leads: `lost_nodes`, `degraded_extents`,
+`/v1/status` reports `rebuild` for each group the node leads: `lost_nodes`, `failed_devices`, `degraded_extents`,
 `at_risk_extents` (one more lost part from unreadable), `unrecoverable_extents`, `rebuilt` and
 `scrub` totals. `/metrics` has `atlas_native_lost_nodes`, `atlas_native_degraded_extents`,
 `atlas_native_at_risk_extents`, `atlas_native_unrebuildable_extents`,
@@ -383,7 +755,8 @@ node:
   extents survive rescheduling;
 - the API token from Secret `atlas-native-api`; ClusterIP Service `atlas-native-api:7480` for clients
   (mutations sent to a follower get 421 with the leader's pod name);
-- probes on `/healthz` (startup, liveness) and `/readyz` (readiness), a PDB of `maxUnavailable: 1`,
+- probes on `/healthz` (startup, liveness; fails while a storage failure calls for a restart) and
+  `/readyz` (readiness), a PDB of `maxUnavailable: 1`,
   non-root, read-only root filesystem, all capabilities dropped.
 
 `scripts/deploy-native-remote.sh <host> [user] [--verify-failover]` builds the image with podman on a
@@ -430,7 +803,9 @@ backend `bkd_native`, discovers it at startup and every `ATLAS_MONITOR_INTERVAL_
   bindings as for any volume); `DELETE /volumes/{id}`, `POST /volumes/{id}/expand`,
   `POST /volumes/{id}/snapshots`, `DELETE /snapshots/{id}` and `POST /snapshots/{id}/clone` /
   `restore` (a new volume from the snapshot, recorded as its dependent so the snapshot can't be
-  deleted without `force` while it exists) likewise go straight to the cluster;
+  deleted without `force` while it exists) likewise go straight to the cluster. A volume with
+  snapshots is not deleted (409): the cluster would keep them, but Atlas would no longer list
+  them. A snapshot under a retention lock therefore keeps its volume until the lock expires;
 - block data: `PUT /volumes/{id}/data?offset=N` (raw body) and
   `GET /volumes/{id}/data?offset=N&len=M` proxy to the node data API for atlas-native volumes
   (operator role and the volume's tenant; at most 4 MiB per request, larger bodies get 413;

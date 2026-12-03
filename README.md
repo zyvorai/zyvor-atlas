@@ -54,6 +54,8 @@
 
 Products call stable Atlas APIs, and the `StorageDriver` trait maps the intent to a backend. Drivers cover Ceph (RBD, CephFS, RGW), NFS, ZFS, Longhorn (its write path is unit-tested only, not yet run on a live cluster), macOS disks (APFS containers and volumes, external drives, a fleet of Macs through a read-only agent, guarded erase/add/delete/eject on external disks; [docs](docs/MACOS.md)) and Atlas Native; real drivers never fabricate data, and fake modes let you try Atlas without the hardware. Experimental drivers add SAN (iSCSI), cloud block volumes (real mode: AWS discovery) and WEKA ([status](docs/STATUS.md)). Around it: **DataBridge** cloud-to-edge database migration, **Day 2** operations (alerts, maintenance, upgrade preflight, quotas, audit export), and a read-only **Ops Advisor** that scores risk and plans capacity, also exposed as MCP tools. [Architecture →](docs/ARCHITECTURE.md)
 
+`/volumes`, `/snapshots` and `/jobs` page with `limit`/`offset` and an `X-Total-Count` header, in the console and `atlasctl` too. A volume that still has snapshots is no longer deleted: the answer is `409` naming them, so delete the snapshots first ([changelog](CHANGELOG.md)).
+
 ## Agent-ready operations
 
 Atlas speaks the [Model Context Protocol](https://modelcontextprotocol.io) so an AI agent can look at your storage the way an operator would, with the same roles and tenant limits as the REST API. The gateway's MCP endpoint (`/api/atlas/v1/mcp`) exposes 56 **read-only** tools: inventory, the Ops Advisor (risk, incidents, anomalies, what-if), eBPF-backed I/O risk, Ceph status, DR status and preflight, DataBridge, the audit trail, jobs and snapshots. The `atlas-io` node agent serves its own authenticated `/mcp` with 13 I/O and GPU tools. The gateway's own writes are opt-in (`ATLAS_MCP_WRITE_ENABLE=1`): `create_snapshot`, `ack_alert` and `silence_alert` (at most 24 h), plus three agent-workspace tools that reset or discard only a disposable clone the agent made itself, each two-phase with a single-use, five-minute confirmation token bound to the caller and arguments, and audited. Setting `ATLAS_DATA_URL` adds AI-data tools, four of them writes behind the same opt-in. A client on protocol 2026-07-28 that declares elicitation gets the plan as an `input_required` confirmation round instead; every other client keeps the token flow. Failover, delete, restore, disk wipe and token minting are never exposed. An admin can mint a **scoped agent token** limited to named tools: it works only on the MCP edge, never on REST, gRPC or `/metrics`, and denied calls are audited. With `ATLAS_MCP_IDP_ISSUER` set, the MCP endpoint (only) also accepts JWT access tokens from your identity provider, checked against its JWKS, issuer and audience; Atlas is a resource server, not an authorization server, and this has only been tested against an in-process fake IdP, never a real one. MCP can never trigger a call to an external LLM. [MCP guide →](docs/MCP.md) · [Ops Advisor →](docs/AI_ADVISOR.md) · [I/O risk →](docs/IO_RISK.md) · [Agent pack →](examples/agent)
@@ -64,7 +66,7 @@ Atlas speaks the [Model Context Protocol](https://modelcontextprotocol.io) so an
 
 Atlas Native is a distributed filesystem Atlas runs itself: striped, checksummed, copy-on-write extents with direct client reads and `io_uring` on raw devices; the namespace sharded across Raft groups; 3 replicas or Reed-Solomon k+m with a rebuild controller; cold extents tiered to S3; POSIX over FUSE, NFS, SMB, S3 and a Kubernetes CSI driver; quotas, POSIX ACLs and a single-node edge profile. [Native storage →](docs/NATIVE_STORAGE.md)
 
-When the data nodes are full, writes end in "no space left" after a few seconds, a full metadata disk on one node no longer turns into `EIO`, and `df` reports the room that is really left ([full disks →](docs/NATIVE_FS.md#capacity-and-full-disks)). Opt-in settings let writes continue with fewer copies while nodes are down, spread new data by free space, and drain or rebalance data nodes; these are tested in process only ([metadata guide →](docs/NATIVE_METADATA.md)).
+When the data nodes are full, writes end in "no space left" after a few seconds, a full metadata disk on one node no longer turns into `EIO`, and `df` reports the room that is really left ([full disks →](docs/NATIVE_FS.md#capacity-and-full-disks)). Opt-in settings let writes continue with fewer copies while nodes are down, spread new data by free space, and drain or rebalance data nodes; these are tested in process only ([metadata guide →](docs/NATIVE_METADATA.md)). A read-only cluster health view (`GET /native/health`, `atlasctl native-health`, an MCP tool and a console panel) shows node state, leaders, rebuild backlog and a stopped metadata replica ([native node →](docs/NATIVE_NODE.md)).
 
 ## Fail over, fail back cleanly
 
@@ -133,12 +135,21 @@ Full tour: [Gallery](https://zyvorai.github.io/zyvor-atlas/gallery). Screenshots
 
 ## Quickstart
 
+Building from source needs the Rust toolchain pinned in [`rust-toolchain.toml`](rust-toolchain.toml) (rustup picks it up), `protoc` (`protobuf-compiler`) and Node.js with npm for the console (version in [`.nvmrc`](crates/atlas-gateway/ui/.nvmrc)).
+
 ```bash
-make run          # gateway with a fake driver, no Ceph needed
-# Console: http://127.0.0.1:5110
+make run          # builds the console, then runs the gateway with a fake Ceph driver; no cluster needed
+# Console: http://127.0.0.1:5110  (plain HTTP on loopback; sign-in is not required unless ATLAS_AUTH_REQUIRED is on)
 ```
 
-Atlas Native on Kubernetes: `helm upgrade --install atlas-native deploy/helm/atlas-native -n atlas-native --create-namespace`, or add `-f deploy/helm/atlas-native/values-edge.yaml` for a one-pod edge site. More: [Getting started](docs/GETTING_STARTED.md) · [atlasctl reference](docs/ATLASCTL.md) · [Configuration reference](docs/CONFIGURATION.md) · [Deployment](docs/DEPLOYMENT.md) · [Native FS](docs/NATIVE_FS.md) · [Chart values](deploy/helm/atlas-native/README.md).
+Atlas Native on Kubernetes: the chart's default images (`ghcr.io/zyvorai/atlas-native-*`) cannot currently be pulled anonymously, so build them first ([`Dockerfile.native`](Dockerfile.native) for the node), make them available to your cluster, and point the chart at them:
+
+```bash
+helm upgrade --install atlas-native deploy/helm/atlas-native -n atlas-native --create-namespace \
+  --set image.repository=<your-registry>/atlas-native-node --set image.tag=<tag>
+```
+
+Add `-f deploy/helm/atlas-native/values-edge.yaml` for a one-pod edge site. For a k3s lab host, [`scripts/deploy-native-remote.sh`](scripts/deploy-native-remote.sh) builds, imports and deploys with the plain manifest. More: [Getting started](docs/GETTING_STARTED.md) · [atlasctl reference](docs/ATLASCTL.md) · [Configuration reference](docs/CONFIGURATION.md) · [Deployment](docs/DEPLOYMENT.md) · [Native FS](docs/NATIVE_FS.md) · [Chart values](deploy/helm/atlas-native/README.md).
 
 ## What it is, and is not
 

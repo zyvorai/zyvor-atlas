@@ -7,9 +7,12 @@ every pod is a Raft metadata voter and a data node serving its own PVC. Node ids
 peers are addressed by the headless Service's stable DNS names, and one generated config is
 shared by all pods (`${POD_NAME}` is expanded at startup).
 
+The default image (`ghcr.io/zyvorai/atlas-native-node`) cannot currently be pulled anonymously: build
+[`Dockerfile.native`](../../../Dockerfile.native), push or import it, and set it here.
+
 ```sh
 helm upgrade --install atlas-native deploy/helm/atlas-native -n atlas-native --create-namespace \
-  --set image.repository=ghcr.io/zyvorai/atlas-native-node --set image.tag=0.5.0
+  --set image.repository=<your-registry>/atlas-native-node --set image.tag=<tag>
 kubectl -n atlas-native get secret atlas-native-api -o jsonpath='{.data.token}' | base64 -d
 ```
 
