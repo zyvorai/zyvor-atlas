@@ -58,6 +58,18 @@ if err=$(helm template rel "$CHART" "${COMMON[@]}" --set httpTls.requireClientCe
 fi
 grep -q 'httpTls.client.existingSecret' <<<"$err" || fail "refusal does not name httpTls.client.existingSecret: $err"
 
+# An empty issuerRef and requireClientCert without HTTPS are refused too.
+if err=$(helm template rel "$CHART" "${COMMON[@]}" --set httpTls.requireClientCert=true \
+  --set httpTls.client.certManager.enabled=true 2>&1); then
+  fail "certManager without issuerRef rendered"
+fi
+grep -q 'httpTls.client.certManager.issuerRef.name' <<<"$err" || fail "unexpected refusal: $err"
+if err=$(helm template rel "$CHART" "${COMMON[@]}" --set httpTls.enabled=false \
+  --set httpTls.requireClientCert=true 2>&1); then
+  fail "requireClientCert without httpTls.enabled rendered with gateways"
+fi
+grep -q 'needs httpTls.enabled' <<<"$err" || fail "unexpected refusal: $err"
+
 # 4. Off by default: no identity anywhere, and the replication target client only on request.
 out=$(helm template rel "$CHART" "${COMMON[@]}" --set replication.target.clientSecret=)
 grep -q 'identity-file' <<<"$out" && fail "identity flags rendered without requireClientCert"

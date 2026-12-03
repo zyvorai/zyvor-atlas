@@ -221,7 +221,12 @@ secret: { secretName: {{ include "atlas-native.tokenSecret" $root }} }
 
 {{/* "true" when the node API requires a client certificate, so every gateway must present one. */}}
 {{- define "atlas-native.httpClientAuth" -}}
-{{- if and .Values.httpTls.enabled .Values.httpTls.requireClientCert -}}true{{- end -}}
+{{- if .Values.httpTls.requireClientCert -}}
+{{- if .Values.httpTls.enabled -}}true
+{{- else if or .Values.nfs.enabled .Values.smb.enabled .Values.s3.enabled .Values.csi.enabled .Values.replication.enabled -}}
+{{- fail "httpTls.requireClientCert needs httpTls.enabled: without it the node API is plain HTTP and asks the gateways for no certificate" -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 
 {{/*
