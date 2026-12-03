@@ -15,9 +15,9 @@ use atlas_native::{
 };
 use fuser::{
     AccessFlags, BsdFileFlags, Errno, FileAttr, FileHandle, FileType, Filesystem, FopenFlags,
-    Generation, INodeNo, InitFlags, KernelConfig, LockOwner, OpenAccMode, OpenFlags, RenameFlags,
-    ReplyAttr, ReplyCreate, ReplyData, ReplyDirectory, ReplyEmpty, ReplyEntry, ReplyLock,
-    ReplyOpen, ReplyStatfs, ReplyWrite, ReplyXattr, Request, TimeOrNow, WriteFlags,
+    Generation, INodeNo, InitFlags, KernelConfig, LockOwner, OpenAccMode, OpenFlags, Owner,
+    RenameFlags, ReplyAttr, ReplyCreate, ReplyData, ReplyDirectory, ReplyEmpty, ReplyEntry,
+    ReplyLock, ReplyOpen, ReplyStatfs, ReplyWrite, ReplyXattr, Request, TimeOrNow, WriteFlags,
 };
 
 use crate::{
@@ -170,7 +170,7 @@ fn may_keep_cache(flags: i32) -> bool {
 
 /// A node to create with the umask applied, and the mode before it for a parent with a default
 /// ACL (with `--acl` the kernel leaves masking to us: `FUSE_DONT_MASK`).
-fn new_node(req: &Request, n: &str, kind: NodeType, mode: u32, umask: u32) -> NewNode {
+fn new_node(owner: Owner, n: &str, kind: NodeType, mode: u32, umask: u32) -> NewNode {
     NewNode {
         name: n.into(),
         op_id: String::new(),
@@ -179,8 +179,8 @@ fn new_node(req: &Request, n: &str, kind: NodeType, mode: u32, umask: u32) -> Ne
         rdev: 0,
         mode: mode & !umask,
         create_mode: Some(mode),
-        uid: req.uid(),
-        gid: req.gid(),
+        uid: owner.uid,
+        gid: owner.gid,
     }
 }
 
@@ -377,6 +377,7 @@ impl Filesystem for AtlasFs {
         _chgtime: Option<SystemTime>,
         _bkuptime: Option<SystemTime>,
         _flags: Option<BsdFileFlags>,
+        _kill_suid_gid: bool,
         reply: ReplyAttr,
     ) {
         tri!(reply, self.mutate());
@@ -457,12 +458,13 @@ impl Filesystem for AtlasFs {
 
     fn mknod(
         &self,
-        req: &Request,
+        _req: &Request,
         parent: INodeNo,
         n: &OsStr,
         mode: u32,
         umask: u32,
         rdev: u32,
+        owner: Owner,
         reply: ReplyEntry,
     ) {
         tri!(reply, self.mutate());
@@ -483,26 +485,27 @@ impl Filesystem for AtlasFs {
             rdev: u64::from(rdev),
             mode: mode & !umask,
             create_mode: Some(mode),
-            uid: req.uid(),
-            gid: req.gid(),
+            uid: owner.uid,
+            gid: owner.gid,
         };
         self.entry(self.ops.create(parent.0, node), reply);
     }
 
     fn mkdir(
         &self,
-        req: &Request,
+        _req: &Request,
         parent: INodeNo,
         n: &OsStr,
         mode: u32,
         umask: u32,
+        owner: Owner,
         reply: ReplyEntry,
     ) {
         tri!(reply, self.mutate());
         let n = tri!(reply, name(n));
         let r = self
             .ops
-            .create(parent.0, new_node(req, n, NodeType::Dir, mode, umask));
+            .create(parent.0, new_node(owner, n, NodeType::Dir, mode, umask));
         self.entry(r, reply);
     }
 
@@ -524,7 +527,15 @@ impl Filesystem for AtlasFs {
         }
     }
 
-    fn symlink(&self, req: &Request, parent: INodeNo, n: &OsStr, target: &Path, reply: ReplyEntry) {
+    fn symlink(
+        &self,
+        _req: &Request,
+        parent: INodeNo,
+        n: &OsStr,
+        target: &Path,
+        owner: Owner,
+        reply: ReplyEntry,
+    ) {
         tri!(reply, self.mutate());
         let n = tri!(reply, name(n));
         let target = tri!(reply, target.to_str().ok_or(Errno::EINVAL));
@@ -534,8 +545,8 @@ impl Filesystem for AtlasFs {
             NodeType::Symlink,
             Some(target.to_string()),
             0o777,
-            req.uid(),
-            req.gid(),
+            owner.uid,
+            owner.gid,
         );
         self.entry(r, reply);
     }
@@ -548,6 +559,7 @@ impl Filesystem for AtlasFs {
         new_parent: INodeNo,
         new_name: &OsStr,
         flags: RenameFlags,
+        _owner: Option<Owner>,
         reply: ReplyEmpty,
     ) {
         tri!(reply, self.mutate());
@@ -575,7 +587,14 @@ impl Filesystem for AtlasFs {
         self.entry(self.ops.link(ino.0, new_parent.0, nn), reply);
     }
 
-    fn open(&self, _req: &Request, ino: INodeNo, flags: OpenFlags, reply: ReplyOpen) {
+    fn open(
+        &self,
+        _req: &Request,
+        ino: INodeNo,
+        flags: OpenFlags,
+        _kill_suid_gid: bool,
+        reply: ReplyOpen,
+    ) {
         if self.ops.read_only() && flags.acc_mode() != OpenAccMode::O_RDONLY {
             return reply.error(Errno::EROFS);
         }
@@ -593,19 +612,21 @@ impl Filesystem for AtlasFs {
 
     fn create(
         &self,
-        req: &Request,
+        _req: &Request,
         parent: INodeNo,
         n: &OsStr,
         mode: u32,
         umask: u32,
         flags: i32,
+        _kill_suid_gid: bool,
+        owner: Owner,
         reply: ReplyCreate,
     ) {
         tri!(reply, self.mutate());
         let n = tri!(reply, name(n));
         let created = self
             .ops
-            .create(parent.0, new_node(req, n, NodeType::File, mode, umask))
+            .create(parent.0, new_node(owner, n, NodeType::File, mode, umask))
             .and_then(|a| Ok((self.ops.open(a.ino, writable(flags))?, a)));
         match created {
             Ok((h, a)) => {
