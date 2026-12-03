@@ -13,6 +13,10 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 - A `linux-features` job in `atlas-ci` compiles, lints and tests code behind Linux-only cargo features that no job built before: `atlas-native-fuse --features fuse` (the FUSE kernel adapter), the CSI node service's `live_mount` tests on real mounts (run with `sudo`), `atlas-native --features io-uring`, `atlas-native-ublk --features ublk`, and `atlas-io --features bpf`. The `rdma` feature is still not built in CI.
 
+### Fixed (atlas-native setgid directories)
+
+- A node made in a setgid directory now gets the directory's group, and a new subdirectory is setgid too, as on Linux (before, it got the creator's group and subdirectories lost the bit, so shared group directories and Kubernetes `fsGroup` volumes drifted). The metadata leader decides it when proposing the create, so FUSE, NFS, SMB, S3 and the HTTP API behave alike and log apply is unchanged; upgrade the metadata nodes to get it. Existing nodes are not changed (`chgrp -R` and `chmod g+s` fix them). An API client that sends its own `gid` into a setgid directory now has it replaced. See `docs/NATIVE_FS.md`, "Model".
+
 ### Fixed (mTLS for the native gateways)
 
 - The `atlas-native` chart again refuses to render gateways with `httpTls.requireClientCert` but without `httpTls.enabled` (it rendered them over plain HTTP with no authentication by certificate), and refuses a `httpTls.client.certManager.issuerRef` without a `name`.

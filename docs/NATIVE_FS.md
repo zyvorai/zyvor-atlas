@@ -23,6 +23,12 @@ with `atlas-native-mount`; the Atlas gateway creates, snapshots and clones files
 - Hard links, `rename` (including over an existing entry, across directories, and refusing to move a
   directory into itself), `setattr` (mode, owner, size, times) and `truncate` follow POSIX. Shrinking
   a file drops the extents past the new end and trims the extent that straddles it.
+- **Setgid directories** work as on Linux: a node made in a directory with the setgid bit (by any
+  client: a FUSE mount and so NFS and SMB, the S3 gateway, or `POST …/entries`, whose `gid` is then
+  replaced) gets the directory's group, and a new subdirectory is setgid too. Hard links and renames
+  keep a node's group. The leader decides this when it proposes the create, so it takes effect once
+  the metadata nodes run a build that has it (nodes created before keep their group), and a
+  mixed-version cluster applies every create identically. Clients need no upgrade.
 - File data is written through the extent path the volumes use, on the filesystem's own grid
   (`extent_bytes`, chosen at create time): a write covering part of an extent rewrites that extent
   with the old bytes merged in; never-written ranges are holes and read as

@@ -21,6 +21,9 @@ use crate::{
 /// File extent grid for new filesystems: a 4 KiB write rewrites at most this much.
 pub const DEFAULT_FS_EXTENT_BYTES: u64 = 1 << 20;
 
+/// The set-group-ID bit of a mode.
+const S_ISGID: u32 = 0o2000;
+
 /// A step of a truncate into an extent, for tests that act between steps.
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -453,8 +456,36 @@ impl NativeEngine {
         })
     }
 
-    pub fn fs_mknode(&self, fs: &str, parent: u64, node: NewNode) -> Result<Attr, NativeError> {
+    /// Linux's rule for setgid directories (`inode_init_owner`): a node made in one gets the
+    /// directory's group, whatever its creator's, and a directory made there is setgid too.
+    /// The leader decides it here and the command carries the outcome, so applying the log is
+    /// unchanged and replicas on either side of an upgrade agree. Hard links and renames keep
+    /// a node's group.
+    fn inherit_setgid(&self, fs: &str, parent: u64, node: &mut NewNode) -> Result<(), NativeError> {
+        let found = self.with_catalog(|c| {
+            let p = c.fs_view(fs)?.inode(parent)?;
+            Ok::<_, MetaError>((p.is_dir() && p.mode & S_ISGID != 0).then_some(p.gid))
+        })?;
+        let group = match found {
+            Ok(group) => group,
+            // Left to the commit, which refuses the command, or on a replica that is behind
+            // and has not heard of the directory, says that it does not lead.
+            Err(MetaError::NotFound(_)) => None,
+            Err(e) => return Err(e.into()),
+        };
+        if let Some(gid) = group {
+            node.gid = gid;
+            if node.kind == NodeType::Dir {
+                node.mode |= S_ISGID;
+                node.create_mode = node.create_mode.map(|m| m | S_ISGID);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn fs_mknode(&self, fs: &str, parent: u64, mut node: NewNode) -> Result<Attr, NativeError> {
         writable(fs)?;
+        self.inherit_setgid(fs, parent, &mut node)?;
         let name = node.name.clone();
         self.fs_commit(FsOp::Mknode {
             fs: fs.into(),
