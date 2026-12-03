@@ -146,6 +146,36 @@ a no-op for a stuck snapshot.
 ### `GET /api/atlas/v1/clusters/{id}/capabilities`
 Returns the backend's capability flags for that cluster.
 
+### `GET /api/atlas/v1/native/health`
+Health and limits of the atlas-native cluster (any role, read-only). The gateway probes every
+configured node on its own (`/readyz`, `/v1/status`, `/metrics`; no failover, so a dead node
+shows as dead) and returns one report. `404` with "the atlas-native backend is not enabled" when
+the gateway runs without it; `502` if the probe itself fails.
+
+```json
+{ "status": "ok|degraded|critical|unknown", "summary": "...",
+  "layout": { "extent_bytes": 4194304, "replicas": 3 },
+  "nodes": [{ "node_id": "m3", "endpoint": "http://m3:7480", "state": "ready|not_ready|stopped|unreachable|unknown",
+              "roles": ["metadata"], "ready_detail": "...", "error": null, "restart_wanted": false,
+              "stopped_replicas": [{ "group": 0, "reason": "no_space|storage_error", "error": "...", "restart_wanted": false }] }],
+  "groups": [{ "group": 0, "leader": "m1", "term": 4, "leaderless": false, "leader_disagreement": false,
+               "nodes_reporting": 3, "voters_reporting": 3, "applied_index_spread": 0 }],
+  "data_nodes": [{ "id": "d1", "up": true, "draining": false, "failed_devices": [], "used_bytes": 1048576 }],
+  "capacity": { "reported": false, "total_bytes": null, "used_device_bytes": 1048576, "reusable_free_bytes": 8192, "note": "..." },
+  "rebuild": { "degraded_extents": 0, "at_risk_extents": 0, "unrebuildable_extents": 0, "lost_nodes": [], "failed_devices": [] },
+  "limits": { "inodes": 1000, "catalog_bytes_per_inode": 6144, "catalog_estimate_bytes": 6144000,
+              "volumes": 2, "snapshots": 0, "extents": 40, "filesystems_error": null },
+  "problems": [{ "severity": "critical|warning|info", "code": "replica_stopped", "message": "..." }] }
+```
+
+`status` is `critical` for a group without a leader, no majority of metadata nodes answering,
+a stopped replica, or unrebuildable extents; `degraded` for an unreachable minority, a node that
+is not ready, a down data node or failed device, or degraded extents. The node API reports no disk
+capacity or device count, so `capacity.total_bytes` is always `null` and the bytes shown are the
+device length the metadata engine tracks, not free disk space. `limits.inodes` is the sum over the
+filesystems the gateway can list (`null` with `filesystems_error` when listing fails). CLI:
+`atlasctl native-health`; MCP: `native_health` (operator).
+
 ### `GET /api/atlas/v1/nodes`
 Storage nodes (derived from distinct OSD hosts in the MVP): `[{ "host": "node01" }]`.
 
@@ -182,6 +212,10 @@ Filters: `?state=&tenant=&backend=&kind=` (kind in block|filesystem|object).
    "storage_class_name": null }]
 ```
 `GET /volumes/{id}` returns `404 NOT_FOUND` when the id is unknown.
+
+**Paging.** `GET /volumes`, `/snapshots` and `/jobs` accept `?limit=` (1 to 1000) and `?offset=`, and set `X-Total-Count` to the size before paging. Without them the whole list is returned (`/jobs`: the newest 100; `/jobs` also takes `?state=`). `limit` outside 1 to 1000 and `offset` outside 0 to 1,000,000 are `400`. `LIMIT`/`OFFSET` and the count run in SQL, so `X-Total-Count` is the true number of rows matching the filters (on `/jobs` also the `state` filter), not just the rows fetched. Lists are ordered with a unique tiebreak (`/volumes` by `name, id`; `/snapshots` and `/jobs` newest first, `created_at DESC, id`), so rows that share a timestamp or a name are neither repeated nor skipped across pages.
+
+From the CLI, `atlasctl volumes|snapshots|jobs` take `--limit` (1 to 1000) and `--offset` (`jobs` also `--state`); the list stays JSON on stdout and a `showing N of TOTAL` line from `X-Total-Count` goes to stderr, so pipes keep working. The Rust client (`atlas-client`) has `list_volumes_page`, `list_snapshots_page` and `list_jobs_page`, which take a `ListPage { limit, offset }` and return `Paged { items, total }`. The MCP tools `list_volumes`, `list_snapshots`, `list_jobs` and `list_buckets` accept the same `limit`/`offset` (`list_jobs` also `state`): without them the plain array comes back as before; with either, the result is `{total, limit, offset, items}`, where `total` is counted after tenant scoping. A bad value is an MCP `invalid_params` error, the counterpart of the REST 400. As on REST, `list_jobs`'s total is the true number of matching jobs. `limit` in the result is the effective page size: with only an `offset`, it is the default (100 for `list_jobs`, 1000 for the others).
 
 ### `GET /api/atlas/v1/metrics/summary`
 Aggregate capacity across clusters (PDF §13.2 overview cards).
@@ -252,6 +286,12 @@ Run the alert rules on demand (also runs every `ATLAS_MONITOR_INTERVAL_SECS`).
 - `POST /api/atlas/v1/dr/peers` · `GET /dr/peers` · `DELETE /dr/peers/{id}` — peer catalog (`secret_ref` only).
 - `POST /api/atlas/v1/volumes/{id}/mirror?mode=snapshot|journal&peer=<id>` · `DELETE .../mirror` — enable / disable (peer required).
 - `GET /api/atlas/v1/dr/mirrors` · `GET /dr/status` · `GET /dr/preflight` — catalog, posture, checklist.
+- `GET /api/atlas/v1/dr/readiness[?target_rpo_secs=&drill_max_age_days=]` — read-only readiness score and explicit gaps ([PLANNING.md](https://github.com/zyvorai/zyvor-atlas/blob/main/docs/PLANNING.md)).
+- `GET /api/atlas/v1/snapshots/hygiene`, `GET /api/atlas/v1/tenants/quota-headroom`, `GET /api/atlas/v1/schedules/coverage`,
+  `GET|POST /api/atlas/v1/ceph/health-explain` — read-only operations reports (operator): snapshot
+  hygiene findings, quota headroom per tenant, schedule coverage, Ceph health-check explainer.
+  See [REPORTS.md](https://github.com/zyvorai/zyvor-atlas/blob/main/docs/REPORTS.md).
+- `GET|POST /api/atlas/v1/capacity/forecast` — time-to-full per pool with trend and confidence; `POST /maintenance/scrub-plan` — dry-run scrub ordering ([PLANNING.md](https://github.com/zyvorai/zyvor-atlas/blob/main/docs/PLANNING.md)).
 - `GET /api/atlas/v1/dr/mirrors/{id}/status` — live `rbd mirror image status`, `promote_ready`, `promote_blocker`;
   journal mode adds `journal_peers_replayed` (read it on the demoted site).
 - `POST /api/atlas/v1/dr/mirrors/{id}/promote?force=0|1&peer_replayed=0|1` · `/demote` · `/resync` — failover with role guards;
@@ -307,7 +347,11 @@ CephFS shared/RWX volume (see also "CephFS shared volumes (RWX)" in ROADMAP.md):
 ```
 
 ### `DELETE /api/atlas/v1/volumes/{id}`
-Delete the PVC + inventory row (async job). `404` if the volume is unknown.
+Delete the PVC + inventory row (async job). `404` if the volume is unknown. An atlas-native volume
+is deleted at once (`200`, no job). Either is **refused with `409 CONFLICT`** while it has
+snapshots (gRPC: `FAILED_PRECONDITION`): delete those first (`force`/`confirm` do not override
+this). The snapshots would stay on the backend with no record left in Atlas. Discarding or
+resetting an agent workspace whose clone has snapshots is refused the same way.
 
 ### `POST /api/atlas/v1/volumes/{id}/expand`
 ```json
@@ -808,6 +852,7 @@ Thin REST client (`ATLAS_BASE_URL`, `ATLAS_TOKEN`). Full list: `atlasctl --help`
 ```bash
 # Meta / inventory
 atlasctl health | ready | version | backends | backends-summary | discover [backend]
+atlasctl native-health   # atlas-native node, group, data-node health and limits
 atlasctl clusters | pools | osds | volumes | storage-classes | metrics | alerts
 atlasctl ceph-status | ceph-osd-tree | ceph-osd-df | ceph-df | history | forecast | self-metrics
 atlasctl ceph-pools | create-ceph-pool NAME | delete-ceph-pool NAME [--force]

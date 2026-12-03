@@ -27,7 +27,7 @@ Transport is streamable HTTP. Per-tool detail and REST equivalents are in [API.m
 |---|---|
 | Inventory | `list_clusters`, `cluster_health`, `list_backends`, `list_pools`, `list_volumes` (tenant-scoped), `list_alerts`, `metrics_summary` |
 | Advisory | `ops_advisor`, `list_incidents`, `detect_anomalies`, `what_if_capacity` (always local mode: never calls an external LLM) |
-| I/O | `io_risk`, `io_ai` (from the node agent; `unavailable` when not configured/reachable, never healthy) |
+| I/O | `io_risk`, `io_ai`, `io_gpu` (from the node agent; `unavailable` when not configured/reachable, never healthy) |
 | DR | `dr_status`, `dr_preflight`, `list_dr_mirrors`, `dr_mirror_status`, `list_volume_groups` |
 | Work | `list_jobs`, `get_job`, `list_snapshots` (operator role, stricter than REST; limited to the caller's tenant unless admin) |
 | Ceph | `ceph_status`, `ceph_df`, `ceph_osd_tree` (summary: counts and the OSDs that are down or out), `ceph_nvme` (NVMe wear, media errors and spare from Ceph's device-health scrapes), `ceph_nvmeof` (Rook NVMe-oF gateways and their StorageClasses; needs a Kubernetes cluster), `ceph_osd_objectstore` (each OSD's object store and Ceph version), `ceph_sizing` (NVMe hosts against a CPU/RAM rule of thumb). Operator role; output capped at 256 KiB |
@@ -38,16 +38,18 @@ Transport is streamable HTTP. Per-tool detail and REST equivalents are in [API.m
 | Volumes | `get_volume`, `volume_protection` (by `id`) — operator, tenant-checked like the REST routes |
 | Storage records | `list_buckets` (S3 secret is a reference only), `list_backups` and `list_schedules` (optional `volume_id`; no download URLs) — operator, tenant-filtered; `list_osds` (cluster-wide like the other Ceph tools; OSD rows carry no tenant) |
 | Governance | `list_policies` (static catalogue), `list_audit` (operator; tenant-filtered; request and result bodies are not returned) |
-| Agent workspaces | `list_workspaces`, `get_workspace`: disposable clones of native volumes and filesystems for agent runs ([NATIVE_FS.md](../atlas-native/filesystem.md#agent-workspaces)); tenant-scoped like the REST routes |
+| Agent workspaces | `list_workspaces`, `get_workspace`: disposable clones of native volumes and filesystems for agent runs ([NATIVE_FS.md](../atlas-native/filesystem.md#agent-workspaces)); `workspace_changes`: the paths a filesystem workspace created, modified, deleted or renamed since its base snapshot, never file contents ([what changed](../atlas-native/filesystem.md#what-changed)); tenant-scoped like the REST routes |
 | AI data (atlas_data) | Only when `ATLAS_DATA_URL` is set: `data_artifact_list`, `data_artifact_get`, `data_artifact_revisions`, `data_job_ready`, `data_workspace_review`, `data_cost_report`, `data_cost_estimate`; guarded writes (with `ATLAS_MCP_WRITE_ENABLE=1`): `data_workspace_change`, `data_workspace_publish`, `data_workspace_discard`, `data_job_release`. See [AI data tools](#ai-data-tools-atlas_data) |
 | Guarded write | `create_snapshot`, `ack_alert`, `silence_alert`, and the workspace tools `create_workspace`, `reset_workspace`, `discard_workspace`, only when `ATLAS_MCP_WRITE_ENABLE=1` |
+
+**Paging.** `list_volumes`, `list_snapshots`, `list_jobs` and `list_buckets` take optional `limit` (1 to 1000) and `offset` (>= 0); `list_jobs` also takes `state`. Without them the result is the plain array (unchanged). With either, it is `{"total": N, "limit": L, "offset": O, "items": [...]}`; `total` is the size after tenant scoping and before paging (for `list_jobs`, the jobs matching `state`); the paging and the count are done in SQL. `limit` is the effective page size, never null: with only an `offset` it is the default (100 for `list_jobs`, 1000 for the others). `offset` is at most 1,000,000. Out-of-range values are an `invalid_params` error, matching the REST 400. See [API.md](../api-reference/index.md).
 
 Macs registered as backends (`bkd_macos*`, see [MACOS.md](./macos.md)) appear in `list_pools` and `list_volumes`
 like any other backend. Erase, add/delete volume and eject are REST only, never MCP tools.
 
 ## Node agent tools
 
-`io_health`, `io_histograms`, `io_workloads`, `io_rca`, `io_ai`, `io_risk`, `io_leases`, `io_heatmap` (columns for the last N minutes), `io_coverage` (BPF programs loaded and missing) and `io_native` (Atlas Native kernel maps; `unavailable` when they are not loaded, which is not healthy): read-only views of the
+`io_health`, `io_histograms`, `io_workloads`, `io_rca`, `io_ai`, `io_risk`, `gpu_status`, `gpu_correlation`, `gpu_health`, `io_leases`, `io_heatmap` (columns for the last N minutes), `io_coverage` (BPF programs loaded and missing) and `io_native` (Atlas Native kernel maps; `unavailable` when they are not loaded, which is not healthy): read-only views of the
 sensor ([IO_EBPF.md](./io-ebpf.md)). There is no tool that grants a write-freeze lease.
 
 ## Prompts and resources
@@ -247,7 +249,7 @@ its own bucket. The scope is enforced in one place (`call_tool`/`list_tools` in
 | `ATLAS_MCP_TOOL_CALLS_PER_MIN` | gateway | Calls per minute each token may make to any one tool, so a loop on one expensive tool cannot use up the whole `ATLAS_MCP_CALLS_PER_MIN` allowance. Calls over it are refused and audited as `mcp.tool.rate_limited` (with `scope: tool`). Only real tool names are counted. Unset or `0` is off. Shared through the database like `ATLAS_MCP_CALLS_PER_MIN`; read once at startup. |
 | `ATLAS_AGENT_WORKSPACE_BYTES` | gateway | Default budget on the bytes of workspaces one caller may hold at once: the sum of the `max_bytes` of every workspace they own in the tenant, checked at create. A token's own `workspace_bytes` overrides it. Unset or `0` is off. While a budget applies `max_bytes` (or `ATLAS_WORKSPACE_DEFAULT_MAX_BYTES`) must be set, since an uncapped workspace cannot be counted. |
 | `ATLAS_DATA_URL` / `ATLAS_DATA_TOKENS` / `ATLAS_DATA_TOKENS_FILE` / `ATLAS_DATA_TIMEOUT_SECS` | gateway | Enable and configure the `data_*` tools; see [AI data tools](#ai-data-tools-atlas_data). Unset URL: the tools do not exist. |
-| `ATLAS_IO_AGENT_URL` / `ATLAS_IO_AGENT_TOKEN` / `ATLAS_IO_AGENT_TIMEOUT_SECS` | gateway | Where `io_risk`, `io_ai` and the Ops Advisor's `io_risk` and `io_ai` blocks read the node agent from. |
+| `ATLAS_IO_AGENT_URL` / `ATLAS_IO_AGENT_TOKEN` / `ATLAS_IO_AGENT_TIMEOUT_SECS` | gateway | Where `io_risk`, `io_ai`, `io_gpu` and the Ops Advisor's `io_risk`, `io_ai` and `io_gpu` blocks read the node agent from. |
 | `ATLAS_IO_TOKEN` | agent | Bearer token for the agent API (health probes exempt) and its `/mcp`. |
 
 ## Guarded writes
@@ -303,7 +305,7 @@ the plan shows the source and the limits, and the token is bound to all of them.
 (the gateway discards expired workspaces) and never writes to the source. `reset_workspace` rolls a workspace back to the state it was
 created from, and `discard_workspace` deletes it with everything written to it. Both touch only the workspace's own clone and the snapshot
 Atlas took for it, and a non-admin caller may only reset or discard a workspace they created themselves (REST lets any operator of the
-tenant do it). The tools are not listed at all unless `ATLAS_MCP_WRITE_ENABLE=1`; `list_workspaces` and `get_workspace` are always listed.
+tenant do it). The tools are not listed at all unless `ATLAS_MCP_WRITE_ENABLE=1`; `list_workspaces`, `get_workspace` and `workspace_changes` are always listed. `workspace_changes` (`workspace_id`, optional `cursor` and `limit`, 200 per page and at most 1000) only reads; there is no tool that commits a workspace back to its source.
 Tenant quotas, per-tenant workspace limits and the TTL bounds are the REST handler's (`ATLAS_WORKSPACE_*`, see
 [NATIVE_FS.md](../atlas-native/filesystem.md#agent-workspaces)). A token scoped with `--tool` can call only the tools it lists. Tested over the fixture
 driver (`crates/atlas-gateway/tests/mcp_workspaces.rs`); not run with a real agent or on the lab.

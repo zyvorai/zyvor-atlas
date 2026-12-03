@@ -11,6 +11,10 @@ atlasctl [--base-url URL] [--token JWT] <command>
 Env: `ATLAS_BASE_URL` (default `http://127.0.0.1:5110`), `ATLAS_TOKEN`. Output is pretty-printed
 JSON; non-2xx exits non-zero. Run `atlasctl --help` / `atlasctl <cmd> --help` for flags.
 
+The full reference (every command, its REST call, global flags and exit codes) is
+[`docs/ATLASCTL.md`](../../docs/ATLASCTL.md); the list below is a selection. `volumes`, `snapshots` and
+`jobs` take `--limit` and `--offset`.
+
 ## Commands (grouped)
 
 **Meta / inventory** — `health`, `ready`, `version`, `backends`, `backends-summary`, `discover`,
