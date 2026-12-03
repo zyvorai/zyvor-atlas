@@ -44,12 +44,47 @@ describe("actionable native errors", () => {
     expect(apiError(err("Kubernetes unavailable", 503))).toMatch(/no Kubernetes cluster attached/);
     expect(apiError({ code: "ERR_NETWORK", message: "Network Error" })).toMatch(/Can't reach the gateway/);
   });
+  it("reads the gateway's own `unavailable:` prefix", () => {
+    expect(apiError(err("unavailable: Kubernetes unavailable", 503))).toMatch(/no Kubernetes cluster attached/);
+  });
+  it("does not blame a node for a 503 that waiting cannot fix", () => {
+    expect(apiError(err("unavailable: backend bkd_native is cordoned for maintenance", 503))).toMatch(/Uncordon it on the Maintenance page/);
+    expect(apiError(err("unavailable: OIDC login is not configured", 503))).toBe("unavailable: OIDC login is not configured");
+  });
+  it("warns that a change may have applied when no native endpoint answered", () => {
+    expect(apiError(err("unavailable: no atlas-native endpoint accepted POST /v1/volumes", 503))).toMatch(/may still have been applied/);
+  });
   it("remembers that Kubernetes is missing", () => {
     expect(kubeUnavailable()).toBe(false);
     noteWriteError(err("quota exceeded"));
     expect(kubeUnavailable()).toBe(false);
     noteWriteError(err("Kubernetes unavailable", 503));
     expect(kubeUnavailable()).toBe(true);
+  });
+});
+
+describe("failed job", () => {
+  it("remembers that Kubernetes is missing and says what to do", async () => {
+    vi.resetModules();
+    vi.useFakeTimers();
+    const client = await import("./client");
+    const { useUi: ui } = await import("../store/ui");
+    ui.setState({ token: "a.b.c" });
+    vi.spyOn(client.http, "get").mockResolvedValue({
+      data: { state: "failed", error: "no Kubernetes cluster is attached; cannot run the write path" },
+    } as never);
+    const seen: Toast[] = [];
+    const off = client.onToast((t) => seen.push(t));
+    expect(client.kubeUnavailable()).toBe(false);
+    client.watchJob("job_k", "expand");
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(client.kubeUnavailable()).toBe(true);
+    expect(seen.at(-1)?.msg).toMatch(/KUBECONFIG/);
+    off();
+    ui.setState({ token: "" });
+    await vi.runAllTimersAsync();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
   });
 });
 

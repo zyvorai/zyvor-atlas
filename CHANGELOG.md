@@ -17,8 +17,8 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ### Fixed (console UX)
 
-- Failed writes now explain themselves: out-of-space (`no_space`/`cluster_full`), `EIO`, 503/no-leader and an unreachable gateway each get a next step, and a refused write stays visible inside the form (not only in a fading toast).
-- Once a write is refused because the gateway has no Kubernetes cluster (the fake stack), Kubernetes-claim volume actions (snapshot, expand, schedule, delete) show disabled with the reason instead of failing on every click.
+- Failed writes now explain themselves: out-of-space (`no_space`/`cluster_full`), `EIO`, 503/no-leader and an unreachable gateway each get a next step, and a refused write stays visible inside the form (not only in a fading toast), scrolled into view and focused.
+- Once a write is refused, or its job fails, because the gateway has no Kubernetes cluster (the fake stack), Kubernetes-claim volume actions (snapshot, expand, schedule, delete) show disabled with the reason instead of failing on every click.
 - Clicking the nav link of the page you are already on (Volumes, Snapshots) refetches the list.
 
 ### Added (docs)
