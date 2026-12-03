@@ -80,26 +80,31 @@ export function apiError(e: unknown): string {
   if (anyE && !anyE.response && (anyE.code === "ERR_NETWORK" || /^network error$/i.test(raw))) {
     return "Can't reach the gateway. Check your connection or that the gateway is running, then try again.";
   }
-  return explainError(raw, anyE?.response?.status);
+  return explainError(raw);
 }
 
 /** Append what to do next to gateway messages that are accurate but give no way forward. */
-export function explainError(msg: string, status?: number): string {
+export function explainError(msg: string): string {
   const end = (s: string) => s.replace(/[.\s]+$/, "");
   if (/no kubernetes cluster (is )?attached/i.test(msg) && !/KUBECONFIG/.test(msg)) {
     return `${end(msg)}. Give the gateway a kubeconfig (KUBECONFIG, or run it in-cluster) to manage Kubernetes and Rook resources; atlas-native volumes need none.`;
   }
-  if (/^kubernetes unavailable$/i.test(end(msg))) {
+  if (/^(unavailable: )?kubernetes unavailable$/i.test(end(msg))) {
     return "This gateway has no Kubernetes cluster attached, so it can't change volumes that are Kubernetes claims. Give it a kubeconfig (KUBECONFIG, or run it in-cluster); atlas-native volumes need none.";
   }
   if (/no[_ ]space|cluster[_ ]full|ENOSPC|out of space/i.test(msg)) {
-    return `${end(msg)}. The native cluster is out of space: delete unused volumes or snapshots, or add capacity, then retry. Nothing was changed.`;
+    return `${end(msg)}. The native cluster is out of space: delete unused volumes or snapshots, or add capacity. Check the list before retrying.`;
   }
   if (/\bEIO\b|input\/output error/i.test(msg)) {
     return `${end(msg)}. A storage device or replica failed the write. Check the Native cluster panel for stopped replicas or failing disks before retrying; the operation may not have completed.`;
   }
-  if (status === 503 || /service unavailable|no leader|not ready|replica stopped/i.test(msg)) {
-    return `${end(msg)}. The service is temporarily unavailable (a node is restarting or has lost its leader). Wait a moment and retry; if it persists, see the Native cluster panel.`;
+  if (/cordoned for maintenance/i.test(msg)) {
+    return `${end(msg)}. Uncordon it on the Maintenance page, then retry.`;
+  }
+  // Only for messages that are about a native node. The gateway also answers 503 for settings that
+  // waiting cannot fix (a backend that is not enabled, OIDC or AI not configured).
+  if (/no atlas-native endpoint accepted|native node unreachable|no (metadata )?leader|replica stopped|status code 503/i.test(msg)) {
+    return `${end(msg)}. The service is temporarily unavailable (a node is restarting or has lost its leader). Wait a moment and retry; if it persists, see the Native cluster panel. A change may still have been applied: check the list before repeating it.`;
   }
   return msg;
 }
@@ -117,8 +122,12 @@ export function onKubeUnavailable(fn: () => void): () => void {
   };
 }
 export function noteWriteError(e: unknown) {
-  const raw = (e as { response?: { data?: { error?: { message?: string } } } })?.response?.data?.error?.message || "";
-  if (!kubeDown && (/^kubernetes unavailable/i.test(raw) || /no kubernetes cluster (is )?attached/i.test(raw))) {
+  noteWriteMessage((e as { response?: { data?: { error?: { message?: string } } } })?.response?.data?.error?.message || "");
+}
+/** The same, for the error text of a failed job: with no cluster, claim writes are accepted and then
+ *  fail as jobs. */
+function noteWriteMessage(raw: string) {
+  if (!kubeDown && (/^(unavailable: )?kubernetes unavailable/i.test(raw) || /no kubernetes cluster (is )?attached/i.test(raw))) {
     kubeDown = true;
     kubeSubs.forEach((f) => f());
   }
@@ -144,7 +153,8 @@ export function watchJob(jobId: string, label: string, onDone?: () => void) {
     if (settled) return;
     settled = true;
     useUi.getState().updateJob(jobId, { state, progress: state === "succeeded" ? 100 : undefined, error });
-    toast(state === "succeeded" ? `${label} ✓` : `${label} ✗ ${error || "failed"}`, state === "succeeded" ? "ok" : "err");
+    if (state !== "succeeded") noteWriteMessage(error || "");
+    toast(state === "succeeded" ? `${label} ✓` : `${label} ✗ ${explainError(error || "failed")}`, state === "succeeded" ? "ok" : "err");
     onDone?.();
     setTimeout(() => useUi.getState().clearDoneJobs(), 4000);
   };

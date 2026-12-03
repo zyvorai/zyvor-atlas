@@ -470,6 +470,12 @@ export function FormModal({
   const [busy, setBusy] = useState(false);
   // The toast fades; a failed submit also keeps its reason visible next to the form it came from.
   const [failure, setFailure] = useState<string | null>(null);
+  const failureRef = useRef<HTMLDivElement>(null);
+  // The submit button loses focus while it is busy, and a tall form is scrolled down to it: move to
+  // the reason, which brings it into view and puts keyboard focus back inside the dialog.
+  useEffect(() => {
+    if (failure) failureRef.current?.focus();
+  }, [failure]);
   const idBase = useId();
   useEffect(() => {
     onValuesChange?.(vals);
@@ -562,7 +568,7 @@ export function FormModal({
       }
     >
       {failure && (
-        <div className="at-form-error" role="alert">
+        <div className="at-form-error" role="alert" ref={failureRef} tabIndex={-1}>
           {failure}
         </div>
       )}
