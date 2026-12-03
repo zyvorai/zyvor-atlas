@@ -9,6 +9,10 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Fixed (gateway: databases from earlier releases refused to start)
+
+- The gateway did not start on a SQLite or Postgres database created by 0.5.0 to 0.13.4: `migration 1 was previously applied but has been modified`. Relicensing had changed the SPDX line in migration files, which `sqlx` checksums. A recorded checksum that equals a migration under a released licence line (`LicenseRef-Zyvor-Production-1.0` or `Apache-2.0`) is now accepted; any other difference is still refused. The database is not rewritten.
+
 ### Fixed (atlas-native: `EIO` instead of `ENOSPC` on a full cluster)
 
 - With one metadata node down, every write to a full cluster failed with `EIO`: the FUSE client counted a refused connection as an attempt of unknown outcome. Only a request that was sent now counts; a lost or truncated reply and a timed-out proposal still make the call report `EIO`.
