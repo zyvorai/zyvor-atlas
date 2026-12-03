@@ -637,7 +637,7 @@ impl StoreSnapshot {
         };
         let mut out = Vec::new();
         for row in t
-            .range::<(&str, u64, &str)>((lower, Bound::Excluded((fs, dir + 1, ""))))
+            .range((lower, Bound::Excluded((fs, dir + 1, ""))))
             .map_err(err)?
         {
             if out.len() >= limit {
