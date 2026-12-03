@@ -108,6 +108,13 @@
 .at-act.danger:hover {
   background: var(--a-fail-wash);
 }
+.at-act:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+.at-act:disabled:hover {
+  background: transparent;
+}
 
 .at-iconbtn {
   position: relative;
