@@ -11,7 +11,10 @@
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, OnceLock,
+    },
     time::{Duration, Instant},
 };
 
@@ -225,6 +228,8 @@ pub struct Ops {
     /// before that is not cached.
     recalled: Arc<Mutex<HashMap<u64, Instant>>>,
     dirty: Mutex<WriteBack>,
+    /// Set by [`Self::end_write_back`], and read under the `dirty` lock.
+    write_through: AtomicBool,
     /// Sends full runs in the background (with `writeback_parallel` > 0).
     pipeline: Option<Pipeline>,
     readahead: Arc<Mutex<TtlCache<u64, Window>>>,
@@ -369,6 +374,7 @@ impl Ops {
             names,
             recalled,
             dirty: Mutex::new(WriteBack::new(cfg.writeback_bytes)),
+            write_through: AtomicBool::new(false),
             readahead,
             last_read_end: Mutex::new(TtlCache::new(Duration::from_secs(10))),
             handles,
@@ -1335,6 +1341,10 @@ impl Ops {
         let end = offset + data.len() as u64;
         // Runs are queued under the lock, so runs of one inode queue in write order.
         let mut d = self.dirty.lock().map_err(|_| libc::EIO)?;
+        if self.write_through.load(Ordering::SeqCst) {
+            drop(d);
+            return self.send_through(ino, offset, data);
+        }
         // Sent in this call with nothing buffered before it, a run holds only this call's
         // bytes: its failure concerns this caller alone, and is returned, not recorded.
         let own = self.pipeline.is_none() && d.end(ino).is_none();
@@ -1417,6 +1427,31 @@ impl Ops {
         let from = self.handles.sync_start(ino)?;
         self.drain(ino)?;
         self.handles.report_sync(ino, from, None)
+    }
+
+    /// Ends write-back for the rest of this mount's life: sends what is buffered, waits for it
+    /// and for the runs in flight, and from now on commits every write before its call returns.
+    /// For a mount about to be left running where nothing can ask it to flush again (the CSI
+    /// node plugin, before it detaches a mount that is still in use).
+    ///
+    /// Fails if bytes could not be stored while it waited. They are dropped and reported to the
+    /// files' handles like any failed send, so a later call has nothing of them left to send.
+    /// Pages of shared mappings that the kernel has not written back yet are not here to send.
+    pub fn end_write_back(&self) -> Result<(), Errno> {
+        let mark = self.handles.mark()?;
+        // Before the lock: a write that takes it after the runs are taken sees the flag.
+        self.write_through.store(true, Ordering::SeqCst);
+        {
+            let mut d = self.dirty.lock().map_err(|_| libc::EIO)?;
+            for run in d.take_all() {
+                // Recorded by `dispatch`.
+                let _ = self.dispatch(run);
+            }
+        }
+        if let Some(p) = &self.pipeline {
+            p.wait_all()?;
+        }
+        self.handles.any_failed_since(mark)
     }
 
     /// Sends every buffered write and removes files parked by unlink-while-open (at unmount).

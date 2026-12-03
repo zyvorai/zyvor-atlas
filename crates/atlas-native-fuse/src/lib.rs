@@ -6,10 +6,12 @@
 //! feature adds the Linux kernel adapter. [`nfs`] configures the NFS gateway
 //! (`atlas-native-nfs`) that re-exports mounts through NFS-Ganesha, [`smb`] the SMB gateway
 //! (`atlas-native-smb`) that shares them through Samba. [`replicate`] sends a filesystem's
-//! snapshots to a replica on another cluster (`atlas-native-replicate`).
+//! snapshots to a replica on another cluster (`atlas-native-replicate`). [`control`] is how
+//! the process that started a mount asks it to flush.
 
 pub mod cache;
 pub mod client;
+pub mod control;
 pub mod direct_write;
 pub mod dirs;
 #[cfg(all(feature = "fuse", target_os = "linux"))]

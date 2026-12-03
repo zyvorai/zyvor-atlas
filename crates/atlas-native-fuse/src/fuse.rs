@@ -6,6 +6,10 @@
 use std::{
     ffi::OsStr,
     path::Path,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -70,7 +74,9 @@ fn statfs_counts(s: &FsStat) -> StatfsCounts {
 }
 
 pub struct AtlasFs {
-    pub ops: Ops,
+    pub ops: Arc<Ops>,
+    /// Set if buffered writes could not be stored by the time the filesystem was unmounted.
+    lost_at_unmount: Arc<AtomicBool>,
     dirs: DirStreams,
     posix_acl: bool,
     /// Drops the kernel's cached copy of files that lost buffered writes.
@@ -198,7 +204,8 @@ fn xattr_reply(reply: ReplyXattr, value: &[u8], size: u32) {
 impl AtlasFs {
     pub fn new(ops: Ops) -> Self {
         Self {
-            ops,
+            ops: Arc::new(ops),
+            lost_at_unmount: Arc::default(),
             dirs: DirStreams::default(),
             posix_acl: false,
             invalidator: None,
@@ -213,6 +220,11 @@ impl AtlasFs {
         self.ops.on_lost_writes(move |ino| lost.lost(ino));
         self.invalidator = Some(invalidator);
         self
+    }
+
+    /// Becomes true if the unmount leaves writes that could not be stored.
+    pub fn lost_at_unmount(&self) -> Arc<AtomicBool> {
+        self.lost_at_unmount.clone()
     }
 
     /// Replies to an fsync or close of `ino`.
@@ -296,6 +308,7 @@ impl Filesystem for AtlasFs {
 
     fn destroy(&mut self) {
         if let Err(e) = self.ops.flush_all() {
+            self.lost_at_unmount.store(true, Ordering::SeqCst);
             tracing::error!(errno = e, "buffered writes lost at unmount");
         }
         if let Some(s) = self.ops.keep_cache_stats() {

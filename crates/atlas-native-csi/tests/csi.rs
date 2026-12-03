@@ -488,6 +488,8 @@ fn node_service_validates_before_mounting() {
         mount_binary: "/nonexistent/atlas-native-mount".into(),
         mount_args: Vec::new(),
         mount_timeout: Duration::from_secs(1),
+        flush_wait: Duration::from_secs(5),
+        unpublish_grace: Duration::from_secs(5),
     });
     let rt = tokio::runtime::Runtime::new().unwrap();
     rt.spawn({
@@ -560,4 +562,298 @@ fn node_service_validates_before_mounting() {
         .block_on(node.node_publish_volume(publish(cap)))
         .unwrap_err();
     assert_eq!(err.code(), Code::InvalidArgument);
+}
+
+/// The node service with a real `atlas-native-mount` on a real mount point. Needs Linux, root
+/// and `/dev/fuse`: build the mount client with `--features fuse`, point
+/// `ATLAS_NATIVE_MOUNT_BIN` at it and run `cargo test -p atlas-native-csi live_mount --
+/// --ignored --test-threads=1`.
+#[cfg(target_os = "linux")]
+mod live {
+    use std::{
+        fs::{File, OpenOptions},
+        io::{Read, Write},
+        os::fd::AsRawFd,
+        path::Path,
+        time::Instant,
+    };
+
+    use atlas_native_csi::proto::NodeUnpublishVolumeRequest;
+    use tonic::Status;
+
+    use super::*;
+
+    struct Plugin {
+        c: Cluster,
+        rt: tokio::runtime::Runtime,
+        node: NodeClient<Channel>,
+        _stop: tokio::sync::oneshot::Sender<()>,
+        target: PathBuf,
+        volume: &'static str,
+    }
+
+    impl Plugin {
+        fn start(volume: &'static str, quota: Option<u64>) -> Self {
+            let c = Cluster::start();
+            let post = |path: &str, method: Method, body: serde_json::Value| {
+                c.client()
+                    .json(method, path, Body::Json(body), Retry::Idempotent)
+                    .unwrap();
+            };
+            post(
+                "/v1/fs",
+                Method::POST,
+                serde_json::json!({ "id": volume, "name": volume, "extent_bytes": 65536 }),
+            );
+            if let Some(max) = quota {
+                post(
+                    &format!("/v1/fs/{volume}/quota"),
+                    Method::PUT,
+                    serde_json::json!({ "max_bytes": max }),
+                );
+            }
+            let bin = std::env::var("ATLAS_NATIVE_MOUNT_BIN")
+                .expect("ATLAS_NATIVE_MOUNT_BIN: an atlas-native-mount built with --features fuse");
+            let node = NodeService::new(CsiNodeConfig {
+                node_id: "n1".into(),
+                mount_binary: bin.into(),
+                mount_args: vec![
+                    "--endpoint".into(),
+                    format!("http://{}", c.meta.http_addr()),
+                    "--token-file".into(),
+                    c.td.path().join("token").to_string_lossy().into_owned(),
+                ],
+                mount_timeout: Duration::from_secs(30),
+                flush_wait: Duration::from_secs(2),
+                unpublish_grace: Duration::from_secs(4),
+            });
+            let sock = c.td.path().join("node.sock");
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+            let served = sock.clone();
+            rt.spawn(async move {
+                serve(
+                    &served,
+                    IdentityService { controller: false },
+                    None,
+                    Some(node),
+                    async {
+                        let _ = stopped.await;
+                    },
+                )
+                .await
+                .unwrap()
+            });
+            while !sock.exists() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let node = NodeClient::new(rt.block_on(channel(sock)));
+            let target = c.td.path().join("pods/p1/mount");
+            let mut p = Self {
+                c,
+                rt,
+                node,
+                _stop: stop,
+                target,
+                volume,
+            };
+            p.publish().unwrap();
+            p
+        }
+
+        fn publish(&mut self) -> Result<(), Status> {
+            let req = NodePublishVolumeRequest {
+                volume_id: self.volume.into(),
+                target_path: self.target.to_string_lossy().into_owned(),
+                volume_capability: Some(mount_cap()),
+                ..Default::default()
+            };
+            self.rt.block_on(self.node.node_publish_volume(req))?;
+            Ok(())
+        }
+
+        fn unpublish(&mut self) -> Result<(), Status> {
+            let req = NodeUnpublishVolumeRequest {
+                volume_id: self.volume.into(),
+                target_path: self.target.to_string_lossy().into_owned(),
+            };
+            self.rt.block_on(self.node.node_unpublish_volume(req))?;
+            Ok(())
+        }
+
+        fn mounted(&self) -> bool {
+            atlas_native_csi::mountinfo::is_mount_point(&self.target).unwrap()
+        }
+
+        /// What another client of the cluster reads from `name`.
+        fn stored(&self, name: &str) -> Vec<u8> {
+            read_file(&self.c.ops(self.volume), name)
+        }
+
+        /// The mount processes serving this plugin's target.
+        fn clients(&self) -> Vec<i32> {
+            let target = self.target.to_string_lossy().into_owned();
+            std::fs::read_dir("/proc")
+                .unwrap()
+                .filter_map(|e| e.ok()?.file_name().to_str()?.parse::<i32>().ok())
+                .filter(|pid| {
+                    let line = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+                    line.split(|b| *b == 0).any(|a| a == target.as_bytes())
+                })
+                .collect()
+        }
+
+        fn wait_for_no_clients(&self) {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while !self.clients().is_empty() {
+                assert!(Instant::now() < deadline, "mount process still running");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
+
+    fn create_file(path: &Path) -> File {
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(path)
+            .unwrap()
+    }
+
+    #[test]
+    #[ignore = "needs root, /dev/fuse and ATLAS_NATIVE_MOUNT_BIN"]
+    fn live_mount_unpublish_keeps_the_writes_of_files_held_open() {
+        let mut p = Plugin::start("held", None);
+        let mut held = create_file(&p.target.join("held"));
+        held.write_all(&[1u8; 100_000]).unwrap();
+        // A shared mapping, whose page only the kernel holds until it is written back.
+        let mapped = create_file(&p.target.join("mapped"));
+        mapped.set_len(4096).unwrap();
+        mapped.sync_all().unwrap();
+        // SAFETY: a fresh shared mapping of a 4096-byte file, unmapped below.
+        let page = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                4096,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED,
+                mapped.as_raw_fd(),
+                0,
+            )
+        };
+        assert_ne!(page, libc::MAP_FAILED);
+        drop(mapped);
+        // SAFETY: within the mapping.
+        unsafe { std::ptr::write_bytes(page.cast::<u8>(), 7, 4096) };
+
+        let started = Instant::now();
+        p.unpublish().unwrap();
+        assert!(started.elapsed() < Duration::from_secs(8));
+        assert!(!p.mounted() && !p.target.exists());
+        assert_eq!(p.stored("held"), vec![1u8; 100_000]);
+        assert_eq!(p.stored("mapped"), vec![7u8; 4096]);
+
+        // The process lives as long as the files are open (it used to be killed after 10 s),
+        // and what is written now is stored when the call returns.
+        std::thread::sleep(Duration::from_secs(12));
+        held.write_all(&[2u8; 5000]).unwrap();
+        assert_eq!(p.stored("held").len(), 105_000);
+        // A new publish of the same target sees it.
+        p.publish().unwrap();
+        let mut seen = Vec::new();
+        File::open(p.target.join("held"))
+            .unwrap()
+            .read_to_end(&mut seen)
+            .unwrap();
+        assert_eq!(seen.len(), 105_000);
+        p.unpublish().unwrap();
+        held.sync_all().unwrap();
+        drop(held);
+        // SAFETY: the mapping made above.
+        assert_eq!(unsafe { libc::munmap(page, 4096) }, 0);
+        p.wait_for_no_clients();
+    }
+
+    #[test]
+    #[ignore = "needs root, /dev/fuse and ATLAS_NATIVE_MOUNT_BIN"]
+    fn live_mount_unpublish_reports_writes_that_cannot_be_stored() {
+        let mut p = Plugin::start("full", Some(65536));
+        let mut held = create_file(&p.target.join("big"));
+        held.write_all(&[3u8; 256 << 10]).unwrap();
+        let e = p.unpublish().unwrap_err();
+        assert!(e.message().contains("could not be stored"), "{e}");
+        assert!(p.mounted(), "left mounted for the retry");
+        p.unpublish().unwrap();
+        assert!(!p.mounted());
+        // The holder is told too.
+        assert_eq!(
+            held.sync_all().unwrap_err().raw_os_error(),
+            Some(libc::EDQUOT)
+        );
+        drop(held);
+        p.wait_for_no_clients();
+    }
+
+    #[test]
+    #[ignore = "needs root, /dev/fuse and ATLAS_NATIVE_MOUNT_BIN"]
+    fn live_mount_unpublish_waits_for_a_hung_client_without_killing_it() {
+        let mut p = Plugin::start("hung", None);
+        let mut held = create_file(&p.target.join("held"));
+        held.write_all(&[4u8; 100_000]).unwrap();
+        let pid = p.clients()[0];
+        // SAFETY: signalling the mount process this test's plugin started.
+        assert_eq!(unsafe { libc::kill(pid, libc::SIGSTOP) }, 0);
+        let first = p.unpublish().unwrap_err();
+        assert_eq!(first.code(), Code::Unavailable, "{first}");
+        assert!(p.mounted());
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while let Err(e) = p.unpublish() {
+            assert_eq!(e.code(), Code::Unavailable, "{e}");
+            assert!(Instant::now() < deadline, "the grace period never ended");
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        assert!(!p.mounted());
+        assert_eq!(p.clients(), [pid]);
+        // SAFETY: as above.
+        assert_eq!(unsafe { libc::kill(pid, libc::SIGCONT) }, 0);
+        held.sync_all().unwrap();
+        assert_eq!(p.stored("held"), vec![4u8; 100_000]);
+        drop(held);
+        p.wait_for_no_clients();
+    }
+
+    #[test]
+    #[ignore = "needs root, /dev/fuse and ATLAS_NATIVE_MOUNT_BIN"]
+    fn live_mount_republish_replaces_a_mount_whose_client_died() {
+        let mut p = Plugin::start("died", None);
+        std::fs::write(p.target.join("a"), b"kept").unwrap();
+        for wait_ms in [0, 100, 500, 1500] {
+            // Fills the kernel's attribute cache, which outlives the process.
+            std::fs::metadata(&p.target).unwrap();
+            for pid in p.clients() {
+                // SAFETY: signalling the mount process this test's plugin started.
+                assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+            }
+            std::thread::sleep(Duration::from_millis(wait_ms));
+            p.publish().unwrap();
+            let read = std::fs::read(p.target.join("a"));
+            assert_eq!(
+                read.unwrap(),
+                b"kept",
+                "published {wait_ms} ms after the kill"
+            );
+            assert_eq!(p.clients().len(), 1);
+        }
+        // Unpublishing a dead mount says once that its unstored writes are gone.
+        for pid in p.clients() {
+            // SAFETY: as above.
+            assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+        }
+        p.wait_for_no_clients();
+        assert!(p.unpublish().unwrap_err().message().contains("lost"));
+        p.unpublish().unwrap();
+        assert!(!p.mounted() && !p.target.exists());
+    }
 }

@@ -9,7 +9,7 @@ use std::{path::PathBuf, process::ExitCode, time::Duration};
 use atlas_native_csi::{
     controller::ControllerService,
     identity::IdentityService,
-    node::{NodeConfig, NodeService},
+    node::{NodeConfig, NodeService, FLUSH_WAIT},
     serve, socket_path,
 };
 use atlas_native_fuse::client::{read_identity_files, Client, ClientConfig};
@@ -53,6 +53,10 @@ struct Args {
     /// Seconds a publish waits for its mount to appear.
     #[arg(long, default_value_t = 30)]
     mount_timeout_secs: u64,
+    /// Seconds an unpublish of a volume still in use keeps failing while its mount client does
+    /// not confirm that its writes are stored, before the mount is detached anyway.
+    #[arg(long, default_value_t = 300)]
+    unpublish_grace_secs: u64,
 }
 
 fn read(path: &Option<PathBuf>, what: &str) -> Result<Option<Vec<u8>>, String> {
@@ -100,6 +104,8 @@ fn node(args: &Args) -> Result<NodeService, String> {
         mount_binary: args.mount_binary.clone(),
         mount_args,
         mount_timeout: Duration::from_secs(args.mount_timeout_secs),
+        flush_wait: FLUSH_WAIT,
+        unpublish_grace: Duration::from_secs(args.unpublish_grace_secs),
     }))
 }
 

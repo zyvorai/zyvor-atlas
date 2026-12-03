@@ -192,6 +192,17 @@ impl Handles {
         }
     }
 
+    /// Whether any file failed after `mark`, with the latest errno. Uses nothing up.
+    pub fn any_failed_since(&self, mark: u64) -> Result<(), Errno> {
+        let s = self.lock()?;
+        let latest = s
+            .files
+            .values()
+            .filter_map(|f| f.failure.filter(|f| f.seq > mark))
+            .max_by_key(|f| f.seq);
+        latest.map_or(Ok(()), |f| Err(f.errno))
+    }
+
     /// The file and fsync cursor of handle `id`, read before an fsync starts waiting: calls on
     /// one handle that overlap then all report the same failure.
     pub fn sync_from(&self, id: u64) -> Result<(u64, u64), Errno> {
