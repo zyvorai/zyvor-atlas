@@ -41,7 +41,7 @@ jobs:
             echo "_(No CHANGELOG.md [$version] section found.)_" > release-notes.md
           fi
 
-      - uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3
+      - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
         with:
           body_path: release-notes.md
           generate_release_notes: true
@@ -121,7 +121,7 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: (cd dist && zip -r "../atlas-ui-dist-${GITHUB_REF_NAME}.zip" .)
-      - uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3
+      - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
         with:
           files: crates/atlas-gateway/ui/atlas-ui-dist-*.zip
 
@@ -155,7 +155,7 @@ jobs:
         working-directory: assets
         run: cosign sign-blob --yes --bundle SHA256SUMS.txt.sigstore.json SHA256SUMS.txt
 
-      - uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3
+      - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
         with:
           files: |
             assets/SHA256SUMS.txt
