@@ -135,13 +135,12 @@ jobs:
           cargo clippy --locked -p atlas-native-fuse --features fuse --all-targets -- -D warnings
           cargo test --locked -p atlas-native-fuse --features fuse
       # Tests marked ignored because they need root and /dev/fuse: the CSI node service with a
-      # real mount client. Only the test binaries run under sudo, not cargo.
+      # real mount client. Only the test binaries run under sudo, not cargo. The variable is
+      # passed through `env` because this runner's sudo ignores `-E`.
       - name: Live FUSE mount tests of the CSI node service
-        env:
-          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo -E
         run: |
           cargo build --locked -p atlas-native-fuse --features fuse --bin atlas-native-mount
-          ATLAS_NATIVE_MOUNT_BIN="$PWD/target/debug/atlas-native-mount" \
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="sudo env ATLAS_NATIVE_MOUNT_BIN=$PWD/target/debug/atlas-native-mount" \
             cargo test --locked -p atlas-native-csi live_mount -- --ignored --test-threads=1
       - name: Clippy and tests, atlas-native --features io-uring
         run: |
