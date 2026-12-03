@@ -55,7 +55,7 @@ fn rsa_key(idx: usize) -> &'static TestKey {
         use rsa::pkcs1::EncodeRsaPrivateKey;
         use rsa::pkcs8::{EncodePublicKey, LineEnding};
         use rsa::traits::PublicKeyParts;
-        let private = rsa::RsaPrivateKey::new(&mut rand::rngs::OsRng, 2048).unwrap();
+        let private = rsa::RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 2048).unwrap();
         let public = private.to_public_key();
         let kid = format!("rsa-{idx}");
         // jsonwebtoken (rust_crypto, no `use_pem` in this workspace) takes PKCS#1 DER for RSA.
@@ -80,7 +80,7 @@ fn ec_key() -> &'static TestKey {
         use p256::elliptic_curve::sec1::ToSec1Point;
         use p256::elliptic_curve::Generate;
         use p256::pkcs8::{EncodePrivateKey, EncodePublicKey, LineEnding};
-        let secret = p256::SecretKey::generate_from_rng(&mut rand10::rng());
+        let secret = p256::SecretKey::generate_from_rng(&mut rand::rng());
         let point = secret.public_key().to_sec1_point(false);
         let der = secret.to_pkcs8_der().unwrap();
         TestKey {
