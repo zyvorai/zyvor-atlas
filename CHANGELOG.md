@@ -26,6 +26,15 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 - Once a write is refused, or its job fails, because the gateway has no Kubernetes cluster (the fake stack), Kubernetes-claim volume actions (snapshot, expand, schedule, delete) show disabled with the reason instead of failing on every click.
 - Clicking the nav link of the page you are already on (Volumes, Snapshots) refetches the list.
 
+### Fixed (atlas-native CSI: data loss at unpublish)
+
+- Unpublishing a volume with a file still open no longer kills the mount client after 10 s and loses what it had buffered (a 100,000-byte write with the file open came back empty). The node plugin never kills a client that has mounted: before detaching a volume in use it has the client store everything buffered and write through from then on (`atlas-native-mount --control-stdio`), returns, and leaves the process to exit when the last file closes.
+- Behaviour changes: unpublish of a volume in use now returns once its data is stored instead of waiting 10 s; it fails once (`Internal`) when writes could not be stored or the mount client had already died with a failure, and succeeds on the retry; it fails with `Unavailable` while the client does not answer, for at most `--unpublish-grace-secs` (new, default 300). `atlas-native-mount` exits non-zero after an unmount that leaves unstored or never-reported writes. Restarting the node plugin pod still ends its mount processes. See `docs/NATIVE_CSI.md`, "Unpublish and unstored writes".
+
+### Fixed (atlas-native CSI: republish after the mount client dies)
+
+- Publishing again shortly after the mount client died returned success without remounting (the kernel still answered `stat` from its attribute cache), so reads then failed with `ENOTCONN`. The plugin now checks its own child process and asks the mount past the cache. A mount whose cluster is unreachable is no longer treated as dead.
+
 ### Added (docs)
 
 - Two reference pages: `docs/ATLASCTL.md` (all 141 `atlasctl` commands with arguments, REST endpoints, global flags and exit codes) and `docs/CONFIGURATION.md` (all 201 `ATLAS_*` environment variables read by the gateway, agents and `atlasctl`, with defaults, secrets and fake/real driver modes). Linked from the README and `docs/README.md`.

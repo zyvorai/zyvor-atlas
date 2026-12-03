@@ -123,6 +123,11 @@ struct Args {
     /// cost of one ACL lookup per inode it hasn't cached.
     #[arg(long)]
     acl: bool,
+    /// Take commands from the process that started the mount on standard input and answer on
+    /// standard output (the CSI node plugin asks for a flush this way before it detaches a
+    /// mount that is still in use).
+    #[arg(long)]
+    control_stdio: bool,
 }
 
 fn read(path: &Option<PathBuf>, what: &str) -> Result<Option<Vec<u8>>, String> {
@@ -234,6 +239,8 @@ fn mount(args: &Args, ops: Ops) -> Result<(), String> {
     let fs = atlas_native_fuse::fuse::AtlasFs::new(ops)
         .with_posix_acl(args.acl)
         .with_invalidation(invalidator);
+    let lost = fs.lost_at_unmount();
+    let control = args.control_stdio.then(|| fs.ops.clone());
     let session =
         fuser::Session::new(fs, &args.mountpoint, &cfg).map_err(|e| format!("mount: {e}"))?;
     let kernel = session.notifier();
@@ -245,7 +252,22 @@ fn mount(args: &Args, ops: Ops) -> Result<(), String> {
             }
         })
         .map_err(|e| format!("invalidation thread: {e}"))?;
-    session.run().map_err(|e| format!("mount: {e}"))
+    if let Some(ops) = control {
+        std::thread::Builder::new()
+            .name("control".into())
+            .spawn(move || {
+                let (input, output) = (std::io::stdin().lock(), std::io::stdout());
+                if let Err(e) = atlas_native_fuse::control::serve(&ops, input, output) {
+                    tracing::warn!(error = %e, "the control channel failed");
+                }
+            })
+            .map_err(|e| format!("control thread: {e}"))?;
+    }
+    session.run().map_err(|e| format!("mount: {e}"))?;
+    if lost.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err("unmounted with writes that could not be stored; see the log".into());
+    }
+    Ok(())
 }
 
 #[cfg(not(all(feature = "fuse", target_os = "linux")))]

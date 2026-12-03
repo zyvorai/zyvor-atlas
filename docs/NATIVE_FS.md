@@ -412,7 +412,10 @@ writes continue at the new end.
 
 **Unmount and crashes.** Unmounting sends what is still buffered and logs an error for every file
 with a loss that no `fsync` reported (`lost writes were never reported to an fsync`); `umount`
-itself cannot return it. Each failed send of buffered bytes is also logged when it happens,
+itself cannot return it, but `atlas-native-mount` then exits with a failure status. A mount started
+with `--control-stdio` also takes a `flush` request on standard input, which stores what is
+buffered and switches the mount to write through for the rest of its life (the CSI node plugin
+uses it before detaching a volume still in use, [`NATIVE_CSI.md`](NATIVE_CSI.md)). Each failed send of buffered bytes is also logged when it happens,
 with inode, offset, length and errno. The record of failures lives in the mount process: after a
 restart or crash it is gone, together with any buffered bytes (open descriptors then fail with
 `ENOTCONN`). For files that no handle has open, at most 16384 unreported failures are kept; the

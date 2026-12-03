@@ -2418,3 +2418,47 @@ fn keep_cache_works_with_direct_reads() {
     assert_eq!(a.read(f, 0, data.len()).unwrap(), data);
     assert_eq!(a.direct_fallbacks(), 0);
 }
+
+#[test]
+fn ending_write_back_stores_what_is_buffered_and_writes_through_from_then_on() {
+    let c = Cluster::start();
+    for p in PARALLEL {
+        let fs = format!("end{p}");
+        create_fs(&c, &fs);
+        let ops = mount(&c, &fs, sending(p));
+        let f = new_file(&ops, "f");
+        let h = ops.open(f, true).unwrap();
+        let other = || {
+            let o = mount(&c, &fs, OpsConfig::default());
+            o.read(f, 0, 1 << 20).unwrap()
+        };
+        ops.handle_write(h, 0, &[1u8; 100_000], WriteMode::Buffered)
+            .unwrap();
+        assert!(other().is_empty(), "still buffered ({p})");
+        assert_eq!(ops.end_write_back(), Ok(()));
+        assert_eq!(other(), vec![1u8; 100_000], "{p}");
+        for mode in [WriteMode::Buffered, WriteMode::Mapped] {
+            let at = other().len() as u64;
+            ops.handle_write(h, at, &[2u8; 1000], mode).unwrap();
+            assert_eq!(other().len() as u64, at + 1000, "written through ({p})");
+        }
+    }
+}
+
+#[test]
+fn ending_write_back_reports_once_what_could_not_be_stored() {
+    let c = Cluster::start();
+    for p in PARALLEL {
+        let (ops, f, _) = lossy(&c, &format!("endlost{p}"), sending(p));
+        let h = ops.open(f, true).unwrap();
+        accept(&ops, h);
+        assert_eq!(ops.end_write_back(), Err(libc::EDQUOT), "{p}");
+        assert_eq!(ops.end_write_back(), Ok(()), "nothing left to send ({p})");
+        // The report to the handle is still due, and a refused write now fails in its call.
+        assert_eq!(ops.fsync(h), Err(libc::EDQUOT));
+        assert_eq!(
+            ops.handle_write(h, 0, &[3u8; 128 * KIB], WriteMode::Buffered),
+            Err(libc::EDQUOT)
+        );
+    }
+}
