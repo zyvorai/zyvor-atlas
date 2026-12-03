@@ -7,7 +7,7 @@ on:
     branches: [main]
   pull_request:
 
-# None of these three jobs push, comment, or upload releases — read-only checkout is enough.
+# None of these jobs push, comment, or upload releases — read-only checkout is enough.
 permissions:
   contents: read
 
@@ -110,6 +110,51 @@ jobs:
           set -euo pipefail
           cargo clippy -p atlas-gateway --features mcp --all-targets -- -D warnings
           cargo test -p atlas-gateway --features mcp --test mcp
+
+  # Code behind Linux-only cargo features, which no other job compiles: the FUSE kernel adapter
+  # (without it atlas-native-mount cannot mount), the io_uring device backend, the ublk server,
+  # the eBPF programs and their loader, and the RDMA transport.
+  linux-features:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@ce678459e9fc7500d337468f904b95f1b5c10b5e # 1.98.1
+        with:
+          components: clippy
+      # protoc for the CSI driver; fuse3 for fusermount3; clang + libbpf headers for `bpf`;
+      # libclang for bindgen (`ublk`, `rdma`); cmake and libibverbs for `rdma`.
+      - name: Install system packages
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler fuse3 clang libclang-dev libbpf-dev cmake pkg-config libibverbs-dev librdmacm-dev
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: linux-features
+      - name: Clippy and tests, atlas-native-fuse --features fuse
+        run: |
+          cargo clippy --locked -p atlas-native-fuse --features fuse --all-targets -- -D warnings
+          cargo test --locked -p atlas-native-fuse --features fuse
+      # Tests marked ignored because they need root and /dev/fuse: the CSI node service with a
+      # real mount client. Only the test binaries run under sudo, not cargo.
+      - name: Live FUSE mount tests of the CSI node service
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo -E
+        run: |
+          cargo build --locked -p atlas-native-fuse --features fuse --bin atlas-native-mount
+          ATLAS_NATIVE_MOUNT_BIN="$PWD/target/debug/atlas-native-mount" \
+            cargo test --locked -p atlas-native-csi live_mount -- --ignored --test-threads=1
+      - name: Clippy and tests, atlas-native --features io-uring
+        run: |
+          cargo clippy --locked -p atlas-native --features io-uring --all-targets -- -D warnings
+          cargo test --locked -p atlas-native --features io-uring uring
+      - name: Clippy and tests, atlas-native-ublk --features ublk
+        run: |
+          cargo clippy --locked -p atlas-native-ublk --features ublk --all-targets -- -D warnings
+          cargo test --locked -p atlas-native-ublk --features ublk
+      - name: Clippy and tests, atlas-io --features bpf
+        run: |
+          cargo clippy --locked -p atlas-io --features bpf --all-targets -- -D warnings
+          cargo test --locked -p atlas-io --features bpf
+      - name: Clippy, RDMA transport
+        run: cargo clippy --locked -p atlas-native-fuse --features fuse,rdma --all-targets -- -D warnings
 
   # Runs the full atlas-gateway integration suite (~200 tests, unchanged from build-test's run —
   # see crates/atlas-gateway/tests/common/mod.rs) a second time against a real Postgres instead of

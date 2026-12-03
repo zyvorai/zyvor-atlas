@@ -9,6 +9,10 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Added (CI)
+
+- A `linux-features` job in `atlas-ci` compiles, lints and tests code behind Linux-only cargo features that no job built before: `atlas-native-fuse --features fuse` (the FUSE kernel adapter), the CSI node service's `live_mount` tests on real mounts (run with `sudo`), `atlas-native --features io-uring`, `atlas-native-ublk --features ublk`, `atlas-io --features bpf`, and clippy of the RDMA transport.
+
 ### Fixed (mTLS for the native gateways)
 
 - The `atlas-native` chart again refuses to render gateways with `httpTls.requireClientCert` but without `httpTls.enabled` (it rendered them over plain HTTP with no authentication by certificate), and refuses a `httpTls.client.certManager.issuerRef` without a `name`.
