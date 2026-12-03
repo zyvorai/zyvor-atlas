@@ -21,6 +21,8 @@ pub(super) struct DeviceHealth(Mutex<State>);
 struct State {
     /// Not offered writes before this: a request to it failed.
     down_until: Option<Instant>,
+    /// The write that last backed it off lacked room.
+    no_room: bool,
     /// It reported that it refuses writes until its node restarts, and since when. Only its own
     /// later report clears this.
     failed_since: Option<Instant>,
@@ -32,7 +34,21 @@ impl DeviceHealth {
     }
 
     fn offered(&self) -> bool {
-        self.lock().down_until.is_none_or(|t| Instant::now() >= t)
+        self.lock().offered()
+    }
+}
+
+impl State {
+    fn offered(&self) -> bool {
+        self.down_until.is_none_or(|t| Instant::now() >= t)
+    }
+
+    /// Backs off for a reason other than a failed write. One still running keeps its reason.
+    fn back_off(&mut self, retry_after: Duration) {
+        if self.offered() {
+            self.no_room = false;
+        }
+        self.down_until = Some(Instant::now() + retry_after);
     }
 }
 
@@ -44,7 +60,25 @@ pub(super) fn node_unreachable(device: &dyn BlockStore, e: &NativeError) -> bool
 
 impl NativeEngine {
     pub(super) fn has_offered_device(&self, node: &NodeRuntime) -> bool {
-        node.device_health.iter().any(DeviceHealth::offered)
+        self.offered_devices(node).0
+    }
+
+    /// Whether any device of `node` is offered writes, and whether one that is not was backed
+    /// off for lack of room.
+    pub(super) fn offered_devices(&self, node: &NodeRuntime) -> (bool, bool) {
+        node.device_health
+            .iter()
+            .fold((false, false), |(any, full), d| {
+                let state = d.lock();
+                let offered = state.offered();
+                (any || offered, full || (!offered && state.no_room))
+            })
+    }
+
+    /// Whether device `i` of `node` is backed off for lack of room.
+    pub(super) fn device_lacked_room(&self, node: &NodeRuntime, i: usize) -> bool {
+        let state = node.device_health[i].lock();
+        !state.offered() && state.no_room
     }
 
     /// `node`'s device indexes in the order to try them for one write: round-robin.
@@ -79,7 +113,9 @@ impl NativeEngine {
     }
 
     fn back_off(&self, node: &NodeRuntime, i: usize) {
-        node.device_health[i].lock().down_until = Some(Instant::now() + self.cfg.node_retry_after);
+        node.device_health[i]
+            .lock()
+            .back_off(self.cfg.node_retry_after);
     }
 
     /// Asks device `i` whether it refuses writes until reopened, and records the answer.
@@ -88,7 +124,7 @@ impl NativeEngine {
             Ok(Some(cause)) => {
                 let newly = {
                     let mut state = node.device_health[i].lock();
-                    state.down_until = Some(Instant::now() + self.cfg.node_retry_after);
+                    state.back_off(self.cfg.node_retry_after);
                     let newly = state.failed_since.is_none();
                     state.failed_since.get_or_insert_with(Instant::now);
                     newly
@@ -133,16 +169,23 @@ impl NativeEngine {
         answered
     }
 
-    /// A write to device `i`, which its node answered, failed.
-    pub(super) fn device_write_failed(&self, node: &NodeRuntime, i: usize) {
-        self.back_off(node, i);
-        // The answer is recorded; an unanswered question leaves the back-off.
-        let _ = self.probe_device(node, i);
+    /// A write to device `i`, which its node answered, failed; `no_room` if for lack of space.
+    pub(super) fn device_write_failed(&self, node: &NodeRuntime, i: usize, no_room: bool) {
+        {
+            let mut state = node.device_health[i].lock();
+            state.back_off(self.cfg.node_retry_after);
+            state.no_room = no_room;
+        }
+        // All of this before the probe: another write succeeding meanwhile then clears the
+        // back-off and its reason together, never one of the two.
         if node.devices.len() == 1 {
-            self.mark_down(node);
+            self.back_off_node(node, Some(no_room));
         } else {
+            node.health.set_full(no_room);
             node.health.failures.fetch_add(1, Ordering::Relaxed);
         }
+        // The answer is recorded; an unanswered question leaves the back-off.
+        let _ = self.probe_device(node, i);
     }
 
     /// A read from device `i` failed. A node that cannot be reached, or whose only device this

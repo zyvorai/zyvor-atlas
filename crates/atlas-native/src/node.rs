@@ -1322,9 +1322,11 @@ fn error_response(e: NativeError) -> Response {
             (421, "not_leader", leader.clone())
         }
         (NativeError::Raft(RaftError::MembershipBusy), _) => (409, "busy", None),
+        // Too few nodes to place the data on, found before anything is proposed: unlike the
+        // `unavailable` below, the client knows this attempt changed nothing.
+        (NativeError::InsufficientReplicas { .. }, _) => (503, "no_replicas", None),
         (
-            NativeError::InsufficientReplicas { .. }
-            | NativeError::Fenced { .. }
+            NativeError::Fenced { .. }
             | NativeError::Raft(
                 RaftError::LeadershipLost { .. }
                 | RaftError::TermChanged { .. }
@@ -2495,6 +2497,24 @@ mod tests {
         }
         let bad = NativeError::Raft(RaftError::Inconsistent("x".into()));
         assert_eq!(refusal("POST", bad).status, 500);
+    }
+
+    /// Placement fails before anything is proposed, and says so: a client must not mistake it
+    /// for a proposal of unknown outcome.
+    #[test]
+    fn too_few_replicas_is_a_refusal_with_its_own_code() {
+        use super::{refusal, NativeError};
+        let answer = refusal(
+            "PUT",
+            NativeError::InsufficientReplicas {
+                needed: 3,
+                found: 2,
+            },
+        );
+        assert_eq!(answer.status, 503);
+        let body: serde_json::Value = serde_json::from_slice(&answer.body).unwrap();
+        assert_eq!(body["code"], "no_replicas");
+        assert_eq!(body["cluster_full"], false);
     }
 
     #[test]

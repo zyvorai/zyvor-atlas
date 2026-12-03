@@ -7,8 +7,9 @@
 use std::{
     io,
     sync::{
-        atomic::{AtomicU64, AtomicU8, Ordering},
-        Arc,
+        atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering},
+        mpsc::{channel, Receiver, Sender},
+        Arc, Mutex,
     },
     thread,
     time::Duration,
@@ -257,4 +258,190 @@ fn statfs_reports_the_room_on_the_data_nodes() {
     assert_eq!(available(&[0, 0, 0]), Some(0));
     // One node that cannot tell leaves the whole unknown.
     assert_eq!(available(&[900, 900, u64::MAX]), None);
+}
+
+/// Runs between a node's own steps, so that two writes interleave the same way every time.
+type Hook = Box<dyn FnOnce() + Send>;
+
+/// A device whose behaviour one test scripts by the first byte written: `HELD` writes wait to
+/// be let through and then succeed, and what [`Script::refuse`] names fails as a full device.
+#[derive(Debug)]
+struct Scripted {
+    inner: FileDevice,
+    script: Arc<Script>,
+}
+
+const HELD: u8 = b'H';
+
+#[derive(Default)]
+struct Script {
+    /// Writes of these first bytes are refused for lack of space.
+    refuse: Mutex<Vec<u8>>,
+    /// Every write fails, and not for lack of space.
+    broken: AtomicBool,
+    /// Told when a held write has arrived, and what it then waits for.
+    held: Mutex<Option<(Sender<()>, Receiver<()>)>>,
+    /// Run when the engine probes the device, as it does after a write to it failed.
+    on_probe: Mutex<Option<Hook>>,
+    /// Run before the next write.
+    on_write: Mutex<Option<Hook>>,
+}
+
+impl std::fmt::Debug for Script {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Script")
+    }
+}
+
+impl Scripted {
+    fn gate(&self, data: &[u8]) -> Result<(), NativeError> {
+        // The held write meets nothing else a test scripts.
+        if data.first() == Some(&HELD) {
+            let held = self.script.held.lock().unwrap().take();
+            if let Some((arrived, go)) = held {
+                arrived.send(()).unwrap();
+                go.recv_timeout(Duration::from_secs(10)).unwrap();
+            }
+            return Ok(());
+        }
+        let hook = self.script.on_write.lock().unwrap().take();
+        if let Some(hook) = hook {
+            hook();
+        }
+        if self.script.broken.load(Ordering::SeqCst) {
+            return Err(io::Error::other("broken").into());
+        }
+        let refused = data
+            .first()
+            .is_some_and(|b| self.script.refuse.lock().unwrap().contains(b));
+        if refused {
+            return Err(io::Error::from_raw_os_error(libc::ENOSPC).into());
+        }
+        Ok(())
+    }
+}
+
+impl BlockStore for Scripted {
+    fn append(&self, fence: u64, data: &[u8]) -> Result<u64, NativeError> {
+        self.gate(data)?;
+        BlockStore::append(&self.inner, fence, data)
+    }
+    fn write_at(&self, fence: u64, offset: u64, data: &[u8]) -> Result<(), NativeError> {
+        self.gate(data)?;
+        BlockStore::write_at(&self.inner, fence, offset, data)
+    }
+    fn read_exact_at(&self, offset: u64, len: usize) -> Result<Vec<u8>, NativeError> {
+        self.inner.read_exact_at(offset, len)
+    }
+    fn len(&self) -> Result<u64, NativeError> {
+        BlockStore::len(&self.inner)
+    }
+    fn probe(&self) -> Result<Option<String>, NativeError> {
+        let hook = self.script.on_probe.lock().unwrap().take();
+        if let Some(hook) = hook {
+            hook();
+        }
+        Ok(None)
+    }
+}
+
+struct ScriptedCluster {
+    engine: Arc<NativeEngine>,
+    scripts: Vec<Arc<Script>>,
+    volume: String,
+    _root: tempfile::TempDir,
+}
+
+impl ScriptedCluster {
+    /// `n` nodes, three replicas, and failed nodes stay backed off for the whole test.
+    fn new(n: usize) -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let scripts: Vec<Arc<Script>> = (0..n).map(|_| Arc::default()).collect();
+        let nodes = scripts
+            .iter()
+            .enumerate()
+            .map(|(i, script)| {
+                let device = Scripted {
+                    inner: FileDevice::open(root.path().join(format!("d{i}.data"))).unwrap(),
+                    script: script.clone(),
+                };
+                let node = Node {
+                    id: format!("n{i}"),
+                    failure_domain: FailureDomain {
+                        zone: "z".into(),
+                        rack: format!("r{i}"),
+                        host: format!("h{i}"),
+                    },
+                    free_bytes: 1 << 30,
+                    healthy: true,
+                };
+                (node, Arc::new(device) as Arc<dyn BlockStore>)
+            })
+            .collect();
+        let mut cfg = EngineConfig::new(root.path());
+        cfg.extent_bytes = EXTENT;
+        cfg.node_retry_after = LONG;
+        let engine = Arc::new(NativeEngine::open_with(cfg, nodes, MetaBackend::Local).unwrap());
+        let volume = engine.create_volume("v", 16 * EXTENT as u64).unwrap();
+        Self {
+            engine,
+            scripts,
+            volume,
+            _root: root,
+        }
+    }
+
+    fn write(&self, cell: usize, byte: u8) -> Result<(), NativeError> {
+        self.engine
+            .write(&self.volume, (cell * EXTENT) as u64, &vec![byte; EXTENT])
+    }
+
+    /// Starts a write that reaches node `i` and stays there until the returned hook runs, which
+    /// returns once the write has succeeded.
+    fn held_write(&self, i: usize) -> Hook {
+        let (arrived, has_arrived) = channel();
+        let (go, may_go) = channel();
+        *self.scripts[i].held.lock().unwrap() = Some((arrived, may_go));
+        let (engine, volume) = (self.engine.clone(), self.volume.clone());
+        let writer = thread::spawn(move || engine.write(&volume, 0, &vec![HELD; EXTENT]));
+        has_arrived.recv_timeout(Duration::from_secs(10)).unwrap();
+        Box::new(move || {
+            go.send(()).unwrap();
+            writer.join().unwrap().unwrap();
+        })
+    }
+}
+
+#[track_caller]
+fn assert_no_space(result: Result<(), NativeError>) {
+    assert!(
+        matches!(result, Err(NativeError::NoSpace { .. })),
+        "{result:?}"
+    );
+}
+
+/// Another write succeeds on the node between its refusing one for lack of space and the engine
+/// backing it off.
+#[test]
+fn a_write_refused_for_space_says_so_though_another_then_succeeds_on_the_node() {
+    let c = ScriptedCluster::new(3);
+    let release = c.held_write(0);
+    c.scripts[0].refuse.lock().unwrap().push(b'A');
+    *c.scripts[0].on_probe.lock().unwrap() = Some(release);
+    assert_no_space(c.write(1, b'A'));
+}
+
+/// A node left out of a placement because it was full takes an older write while that
+/// placement's other writes are under way.
+#[test]
+fn a_node_left_out_as_full_still_counts_when_it_recovers_during_the_write() {
+    let c = ScriptedCluster::new(4);
+    // Nodes are picked in id order: 0, 1, 2, and 3 as the spare.
+    let release = c.held_write(0);
+    c.scripts[0].refuse.lock().unwrap().push(b'A');
+    // Node 0 refuses this one, which the spare takes.
+    c.write(1, b'A').unwrap();
+    c.scripts[1].broken.store(true, Ordering::SeqCst);
+    *c.scripts[2].on_write.lock().unwrap() = Some(release);
+    assert_no_space(c.write(2, b'C'));
 }

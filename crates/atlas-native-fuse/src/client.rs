@@ -150,9 +150,14 @@ pub enum Attempt {
         /// The node says the cluster as a whole has no room (`cluster_full` in the body).
         cluster_full: bool,
     },
-    /// No complete answer. `may_still_run` means the request may have reached the node and no
-    /// status came back, so the node may still be acting on it.
-    NoAnswer { may_still_run: bool, error: Error },
+    /// No complete answer. `sent` is false only if the request never left (no connection could
+    /// be made), so it cannot have had any effect. `may_still_run` means the request may have
+    /// reached the node and no status came back, so the node may still be acting on it.
+    NoAnswer {
+        sent: bool,
+        may_still_run: bool,
+        error: Error,
+    },
 }
 
 pub struct Client {
@@ -272,9 +277,10 @@ impl Client {
                     self.prefer(i);
                     return Round::Done(bytes);
                 }
-                // The request may have reached the leader before the connection failed.
-                Attempt::NoAnswer { error, .. } => {
-                    *ambiguous = true;
+                // The request may have reached the leader before the connection failed. One
+                // that could not connect (a node that is down) reached nobody.
+                Attempt::NoAnswer { sent, error, .. } => {
+                    *ambiguous |= sent;
                     last = error;
                 }
                 Attempt::Refused {
@@ -284,9 +290,12 @@ impl Client {
                 } => match status {
                     StatusCode::MISDIRECTED_REQUEST => last = error,
                     StatusCode::SERVICE_UNAVAILABLE => {
-                        // `no_space` is a refusal before anything was proposed; any other
-                        // 503 (a proposal that timed out, leadership lost) may still commit.
-                        if !matches!(&error, Error::Api { code, .. } if code == "no_space") {
+                        // `no_space` and `no_replicas` are refusals before anything was
+                        // proposed; any other 503 (a proposal that timed out, leadership
+                        // lost) may still commit.
+                        if !matches!(&error, Error::Api { code, .. }
+                            if code == "no_space" || code == "no_replicas")
+                        {
                             *ambiguous = true;
                         }
                         // One node saying so decides the round, whatever the others said.
@@ -356,10 +365,12 @@ impl Client {
         let resp = match req.send() {
             Ok(r) => r,
             Err(e) => {
+                let sent = !e.is_connect() && !e.is_builder();
                 return Attempt::NoAnswer {
-                    may_still_run: !e.is_connect() && !e.is_builder(),
+                    sent,
+                    may_still_run: sent,
                     error: Error::Transport(format!("{url}: {e}")),
-                }
+                };
             }
         };
         let status = resp.status();
@@ -373,6 +384,7 @@ impl Client {
             },
             // The status arrived, so the node's handler had already returned.
             Err(e) => Attempt::NoAnswer {
+                sent: true,
                 may_still_run: false,
                 error: Error::Transport(format!("{url}: {e}")),
             },
@@ -601,6 +613,95 @@ mod tests {
             .request(Method::POST, "/x", Body::Empty, Retry::Idempotent)
             .unwrap_err();
         assert_eq!(e.errno(), libc::ENOSPC, "{e}");
+    }
+
+    const FULL: &str = r#"{"code":"no_space","cluster_full":true}"#;
+
+    /// The errno of a write to `endpoints` that gives up after the full-cluster grace.
+    fn write_errno(endpoints: Vec<String>) -> i32 {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let client = Client::new(ClientConfig {
+            retry_for: Duration::from_secs(20),
+            full_grace: Duration::from_millis(300),
+            ..ClientConfig::new(endpoints)
+        })
+        .unwrap();
+        client
+            .request(Method::PUT, "/x", Body::Empty, Retry::Idempotent)
+            .unwrap_err()
+            .errno()
+    }
+
+    /// An address nothing listens on: connections to it are refused.
+    fn stopped_node() -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        format!("http://{}", listener.local_addr().unwrap())
+    }
+
+    /// A node that reads each request, writes `answer` and closes the connection.
+    fn node_cut_off(answer: &'static str) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut request = Vec::new();
+                let mut chunk = [0u8; 1024];
+                while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match stream.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => request.extend_from_slice(&chunk[..n]),
+                    }
+                }
+                let _ = stream.write_all(answer.as_bytes());
+            }
+        });
+        url
+    }
+
+    #[test]
+    fn a_stopped_node_does_not_turn_a_full_cluster_into_eio() {
+        let full = node("503 Service Unavailable", FULL);
+        assert_eq!(write_errno(vec![stopped_node(), full]), libc::ENOSPC);
+    }
+
+    #[test]
+    fn too_few_replicas_is_a_definite_refusal() {
+        let short = node("503 Service Unavailable", r#"{"code":"no_replicas"}"#);
+        let full = node("503 Service Unavailable", FULL);
+        assert_eq!(write_errno(vec![short, full]), libc::ENOSPC);
+    }
+
+    #[test]
+    fn too_few_replicas_alone_is_eio() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let short = node("503 Service Unavailable", r#"{"code":"no_replicas"}"#);
+        let client = Client::new(ClientConfig {
+            retry_for: Duration::from_millis(200),
+            ..ClientConfig::new(vec![short])
+        })
+        .unwrap();
+        let e = client
+            .request(Method::PUT, "/x", Body::Empty, Retry::Idempotent)
+            .unwrap_err();
+        assert_eq!(e.errno(), libc::EIO, "{e}");
+    }
+
+    /// The node took the request and answered nothing: it may have applied it.
+    #[test]
+    fn an_unanswered_request_keeps_a_full_cluster_eio() {
+        let silent = node_cut_off("");
+        let full = node("503 Service Unavailable", FULL);
+        assert_eq!(write_errno(vec![silent, full]), libc::EIO);
+    }
+
+    /// The status arrived and the body did not: the handler is done, and may have applied it.
+    #[test]
+    fn a_truncated_answer_keeps_a_full_cluster_eio() {
+        let cut = node_cut_off("HTTP/1.1 200 OK\r\ncontent-length: 9\r\n\r\n{");
+        let full = node("503 Service Unavailable", FULL);
+        assert_eq!(write_errno(vec![cut, full]), libc::EIO);
     }
 
     #[test]
