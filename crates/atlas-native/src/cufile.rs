@@ -151,7 +151,13 @@ pub fn driver_close() -> Result<(), CuFileError> {
 
 /// `cuFileRead`. `handle` is a `CUfileHandle_t` the caller registered. The buffer is whatever
 /// cuFile expects (typically a registered device pointer); this wrapper does not allocate one.
-pub fn read(
+///
+/// # Safety
+///
+/// `handle` is passed to `libcufile` unchecked. When the library and symbol are present it must
+/// be a handle `cuFileHandleRegister` returned that has not been deregistered, and `buf` at
+/// `buf_offset` must be valid for `buf.len()` bytes of writes.
+pub unsafe fn read(
     handle: *mut c_void,
     buf: &mut [u8],
     file_offset: i64,
@@ -181,7 +187,12 @@ pub fn read(
 }
 
 /// `cuFileWrite`. Same handle and buffer rules as [`read`].
-pub fn write(
+///
+/// # Safety
+///
+/// As for [`read`], except that `buf` at `buf_offset` must be valid for `buf.len()` bytes of
+/// reads.
+pub unsafe fn write(
     handle: *mut c_void,
     buf: &[u8],
     file_offset: i64,
@@ -318,18 +329,20 @@ mod tests {
         assert!(p.io_error.unwrap().contains("not installed"));
         assert!(p.note.contains("no cuFile call"));
         let mut buf = [0u8; 4];
+        // SAFETY (all three calls): the library is absent, so each returns before the null
+        // handle or a buffer could reach cuFile.
         assert_eq!(
-            read(std::ptr::null_mut(), &mut buf, 0, 0).unwrap_err(),
+            unsafe { read(std::ptr::null_mut(), &mut buf, 0, 0) }.unwrap_err(),
             CuFileError::LibraryAbsent
         );
         assert_eq!(
-            write(std::ptr::null_mut(), &buf, 0, 0).unwrap_err(),
+            unsafe { write(std::ptr::null_mut(), &buf, 0, 0) }.unwrap_err(),
             CuFileError::LibraryAbsent
         );
         assert_eq!(driver_open().unwrap_err(), CuFileError::LibraryAbsent);
         assert_eq!(driver_close().unwrap_err(), CuFileError::LibraryAbsent);
         assert_eq!(
-            read(std::ptr::null_mut(), &mut [], 0, 0).unwrap_err(),
+            unsafe { read(std::ptr::null_mut(), &mut [], 0, 0) }.unwrap_err(),
             CuFileError::LibraryAbsent
         );
     }
