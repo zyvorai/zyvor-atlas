@@ -49,6 +49,7 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ### Fixed (native)
 
+- The API audit record (denied requests, retention unlock) is dropped when standard error cannot be written (a log file on a full disk) instead of panicking the request thread, which closed the connection without an answer.
 - The FUSE client's full-cluster grace no longer resets when another node in the same round answers a plain 503: one `cluster_full` answer decides the round, so a mixed round gives `ENOSPC` after 3 s instead of waiting the whole retry window. If an earlier attempt of the call had an unknown outcome, `ENOSPC` is reported as `EIO` instead.
 - A metadata replica answers a retryable 503 only for transient WAL faults (I/O, earlier failure); permanent WAL corruption stays HTTP 500.
 - A replica stopped by a non-space error is no longer reported as `no_space` when a later parallel log-sync error looks like ENOSPC: the first fatal error decides.

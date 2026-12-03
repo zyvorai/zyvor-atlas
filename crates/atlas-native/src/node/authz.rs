@@ -672,7 +672,7 @@ impl ApiAuth {
 }
 
 fn audit(line: &str) {
-    eprintln!("atlas-native-audit {line}");
+    crate::log_line!("atlas-native-audit {line}");
 }
 
 /// Whether scoped token `t` may call `route`; why not, otherwise.
