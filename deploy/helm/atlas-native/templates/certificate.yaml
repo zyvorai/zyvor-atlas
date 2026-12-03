@@ -41,6 +41,7 @@ spec:
   duration: {{ .Values.httpTls.client.certManager.duration }}
   renewBefore: {{ .Values.httpTls.client.certManager.renewBefore }}
   issuerRef:
-    {{- required "httpTls.client.certManager.issuerRef is required" .Values.httpTls.client.certManager.issuerRef | toYaml | nindent 4 }}
+    {{- $_ := required "httpTls.client.certManager.issuerRef.name is required" .Values.httpTls.client.certManager.issuerRef.name }}
+    {{- toYaml .Values.httpTls.client.certManager.issuerRef | nindent 4 }}
   usages: ["client auth"]
 {{- end }}
