@@ -6,6 +6,7 @@
 //! Connect/migrate mirrors `machina/controller/src/db/mod.rs` (WAL, `create_if_missing`,
 //! `sqlx::migrate!`). Read queries return `atlas-api-types` DTOs.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -14,7 +15,8 @@ use atlas_api_types::{
     StorageCluster, StorageHealth, StoragePool, StorageVolume, VolumeKind,
 };
 use sqlx::any::{install_default_drivers, AnyPoolOptions};
-use sqlx::{AnyPool, Row};
+use sqlx::migrate::{Migrate, Migration, Migrator};
+use sqlx::{AnyPool, AssertSqlSafe, Row, SqlSafeStr};
 
 pub mod advisor;
 pub mod alert_notifications;
@@ -99,14 +101,82 @@ pub async fn connect(database_url: &str) -> Result<AnyPool> {
 /// counterpart with the same number, translated per the mapping documented at the top of
 /// `migrations/0001_init.sql`.
 pub async fn migrate(pool: &AnyPool, database_url: &str) -> Result<()> {
-    if is_postgres_url(database_url) {
+    let embedded = if is_postgres_url(database_url) {
         sqlx::migrate!("../../migrations-postgres")
-            .run(pool)
-            .await?;
     } else {
-        sqlx::migrate!("../../migrations").run(pool).await?;
-    }
+        sqlx::migrate!("../../migrations")
+    };
+    accept_relicensed_checksums(pool, embedded)
+        .await
+        .run(pool)
+        .await?;
     Ok(())
+}
+
+/// The SPDX line every migration file carries today.
+const CURRENT_LICENSE_LINE: &str = "SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0";
+/// SPDX lines that published releases embedded in the same files.
+const RELEASED_LICENSE_LINES: [&str; 2] = [
+    "SPDX-License-Identifier: LicenseRef-Zyvor-Production-1.0",
+    "SPDX-License-Identifier: Apache-2.0",
+];
+/// The last migration that was ever shipped under one of [`RELEASED_LICENSE_LINES`].
+const LAST_RELICENSED_VERSION: i64 = 42;
+
+/// sqlx checksums a whole migration file, comments included, so changing the licence header made
+/// every database created by an earlier release refuse to start. Where a database records exactly
+/// the checksum of a released header variant of a migration, expect that checksum instead. Any
+/// other difference still fails. The database is not rewritten, so the release that created it
+/// can still open it as long as no newer migration has been applied.
+async fn accept_relicensed_checksums(pool: &AnyPool, embedded: Migrator) -> Migrator {
+    // Fails on a new database, which has no migration table and nothing to reconcile. A real
+    // database fault is reported by the migration run that follows.
+    let applied: HashMap<i64, Vec<u8>> = match pool.acquire().await {
+        Ok(mut conn) => match conn.list_applied_migrations("_sqlx_migrations").await {
+            Ok(rows) => rows
+                .into_iter()
+                .map(|m| (m.version, m.checksum.into_owned()))
+                .collect(),
+            Err(_) => return embedded,
+        },
+        Err(_) => return embedded,
+    };
+    let migrations = embedded
+        .iter()
+        .cloned()
+        .map(|mut migration| {
+            if let Some(stored) = applied.get(&migration.version) {
+                if released_checksum(&migration, stored) {
+                    migration.checksum = stored.clone().into();
+                }
+            }
+            migration
+        })
+        .collect();
+    Migrator::with_migrations(migrations)
+}
+
+/// Whether `stored` is the checksum of `migration` as an earlier release shipped it.
+fn released_checksum(migration: &Migration, stored: &[u8]) -> bool {
+    if migration.version > LAST_RELICENSED_VERSION {
+        return false;
+    }
+    RELEASED_LICENSE_LINES.iter().any(|line| {
+        let sql = migration
+            .sql
+            .as_str()
+            .replacen(CURRENT_LICENSE_LINE, line, 1);
+        // Only file contents already compiled into this binary, with the licence line swapped
+        // for a constant; the string is hashed, never executed.
+        let variant = Migration::new(
+            migration.version,
+            migration.description.clone(),
+            migration.migration_type,
+            AssertSqlSafe(sql).into_sql_str(),
+            migration.no_tx,
+        );
+        *variant.checksum == *stored
+    })
 }
 
 /// Format a UTC timestamp exactly the way `strftime('%Y-%m-%dT%H:%M:%fZ', ...)` did — RFC3339
