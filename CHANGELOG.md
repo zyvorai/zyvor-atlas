@@ -11,7 +11,7 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ### Added (CI)
 
-- A `linux-features` job in `atlas-ci` compiles, lints and tests code behind Linux-only cargo features that no job built before: `atlas-native-fuse --features fuse` (the FUSE kernel adapter), the CSI node service's `live_mount` tests on real mounts (run with `sudo`), `atlas-native --features io-uring`, `atlas-native-ublk --features ublk`, `atlas-io --features bpf`, and clippy of the RDMA transport.
+- A `linux-features` job in `atlas-ci` compiles, lints and tests code behind Linux-only cargo features that no job built before: `atlas-native-fuse --features fuse` (the FUSE kernel adapter), the CSI node service's `live_mount` tests on real mounts (run with `sudo`), `atlas-native --features io-uring`, `atlas-native-ublk --features ublk`, and `atlas-io --features bpf`. The `rdma` feature is still not built in CI.
 
 ### Fixed (mTLS for the native gateways)
 

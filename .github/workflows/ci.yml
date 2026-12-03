@@ -113,7 +113,9 @@ jobs:
 
   # Code behind Linux-only cargo features, which no other job compiles: the FUSE kernel adapter
   # (without it atlas-native-mount cannot mount), the io_uring device backend, the ublk server,
-  # the eBPF programs and their loader, and the RDMA transport.
+  # and the eBPF programs and their loader. Not `rdma`: the bindings ibverbs-sys generates do
+  # not compile with this runner's clang and libibverbs (`make native-features` checks it where
+  # they do).
   linux-features:
     runs-on: ubuntu-latest
     steps:
@@ -122,9 +124,9 @@ jobs:
         with:
           components: clippy
       # protoc for the CSI driver; fuse3 for fusermount3; clang + libbpf headers for `bpf`;
-      # libclang for bindgen (`ublk`, `rdma`); cmake and libibverbs for `rdma`.
+      # libclang for bindgen (`ublk`).
       - name: Install system packages
-        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler fuse3 clang libclang-dev libbpf-dev cmake pkg-config libibverbs-dev librdmacm-dev
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler fuse3 clang libclang-dev libbpf-dev pkg-config
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: linux-features
@@ -153,8 +155,6 @@ jobs:
         run: |
           cargo clippy --locked -p atlas-io --features bpf --all-targets -- -D warnings
           cargo test --locked -p atlas-io --features bpf
-      - name: Clippy, RDMA transport
-        run: cargo clippy --locked -p atlas-native-fuse --features fuse,rdma --all-targets -- -D warnings
 
   # Runs the full atlas-gateway integration suite (~200 tests, unchanged from build-test's run —
   # see crates/atlas-gateway/tests/common/mod.rs) a second time against a real Postgres instead of
