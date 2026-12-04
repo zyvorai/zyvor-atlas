@@ -82,6 +82,20 @@ fn is(e: &Error, code: &str) -> bool {
     matches!(e, Error::Api { code: c, .. } if c == code)
 }
 
+/// Drops session `id`, which expired, unless that was done already.
+fn forget(state: &Mutex<State>, lost: &AtomicUsize, id: &str) {
+    let Ok(mut s) = state.lock() else {
+        return;
+    };
+    if s.session.as_deref() != Some(id) {
+        return;
+    }
+    tracing::error!("lock session expired; its locks are lost");
+    lost.fetch_add(1, Ordering::Relaxed);
+    s.session = None;
+    s.held.clear();
+}
+
 impl Locks {
     /// `recall`: the session holds cache leases and gives them back through it.
     pub fn new(
@@ -113,6 +127,12 @@ impl Locks {
     /// The current session id, if one is open.
     pub fn session_id(&self) -> Option<String> {
         self.state.lock().ok().and_then(|s| s.session.clone())
+    }
+
+    /// The cluster no longer knows `session`: what it held is gone, and whatever next needs a
+    /// session opens a new one.
+    pub fn expired(&self, session: &str) {
+        forget(&self.state, &self.lost, session);
     }
 
     /// The open session, opening one (and starting its renewal) if needed.
@@ -177,16 +197,7 @@ impl Locks {
                 );
                 match renewed {
                     Ok(_) => {}
-                    Err(e) if is(&e, "no_session") => {
-                        tracing::error!("lock session expired; its locks are lost");
-                        lost.fetch_add(1, Ordering::Relaxed);
-                        if let Ok(mut s) = state.lock() {
-                            if s.session.as_deref() == Some(id.as_str()) {
-                                s.session = None;
-                                s.held.clear();
-                            }
-                        }
-                    }
+                    Err(e) if is(&e, "no_session") => forget(&state, &lost, &id),
                     Err(e) => tracing::warn!(error = %e, "lock session renewal failed"),
                 }
             }
@@ -358,13 +369,7 @@ impl Locks {
             Err(e) if is(&e, "locked") => Err(libc::EAGAIN),
             Err(e) if is(&e, "no_session") => {
                 // The lease ran out: what it held is gone. A new lock starts a new session.
-                self.lost.fetch_add(1, Ordering::Relaxed);
-                if let Ok(mut s) = self.state.lock() {
-                    if s.session.as_deref() == Some(session.as_str()) {
-                        s.session = None;
-                        s.held.clear();
-                    }
-                }
+                self.expired(&session);
                 if kind.is_some() {
                     self.try_setlk(ino, owner, start, end, kind, pid)
                 } else {

@@ -76,6 +76,15 @@ pub trait BlockStore: std::fmt::Debug + Send + Sync {
     /// Called before the process exits: a device that prepares ahead stops taking appends and
     /// gives the unused space back. Nothing for any other.
     fn seal(&self) {}
+    /// Makes the device at least `len` bytes long, durably, so that appends land past that and
+    /// writes below it are allowed. What is added reads as zeros; nothing present changes.
+    /// For a device that lost space being accepted back
+    /// ([`crate::engine::NativeEngine::rejoin_device`]).
+    fn extend(&self, _fence: u64, _len: u64) -> Result<(), NativeError> {
+        Err(NativeError::Invalid(
+            "this device cannot be lengthened".into(),
+        ))
+    }
 }
 
 /// Room left for appends.
@@ -140,6 +149,9 @@ impl BlockStore for FailedDevice {
     fn failure(&self) -> Option<String> {
         Some(self.cause.clone())
     }
+    fn extend(&self, _fence: u64, _len: u64) -> Result<(), NativeError> {
+        self.refuse()
+    }
 }
 
 /// Makes the data written to a file durable. [`DataSync`] is what devices and the metadata log
@@ -189,6 +201,9 @@ impl BlockStore for FileDevice {
     }
     fn seal(&self) {
         self.cut_to_used_length();
+    }
+    fn extend(&self, _fence: u64, len: u64) -> Result<(), NativeError> {
+        FileDevice::extend(self, len)
     }
 }
 
@@ -326,6 +341,22 @@ impl FileDevice {
             )));
         }
         self.positional.write_all_at(data, offset)?;
+        self.make_durable()
+    }
+
+    /// See [`BlockStore::extend`]. The new space is a hole but for its last byte.
+    pub fn extend(&self, len: u64) -> Result<(), NativeError> {
+        self.guard.check()?;
+        let used = self.len()?;
+        if len <= used {
+            return Ok(());
+        }
+        let more = len - used;
+        let off = self.tail.reserve(more)?;
+        if let Err(e) = self.positional.write_all_at(&[0], off + more - 1) {
+            self.tail.unreserve(off, more);
+            return Err(e.into());
+        }
         self.make_durable()
     }
 

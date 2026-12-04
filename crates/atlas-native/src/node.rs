@@ -1299,7 +1299,8 @@ fn error_response(e: NativeError) -> Response {
         (_, Some(MetaError::Precondition(_))) => (412, "precondition", None),
         // Retryable: the client asks again once the pending delta writes are folded.
         (_, Some(MetaError::Busy(_))) => (503, "unavailable", None),
-        (NativeError::Unknown(_), _) => (503, "unavailable", None),
+        // Nodes that hold the data did not answer: they may on the next request.
+        (NativeError::Unknown(_) | NativeError::Unreachable(_), _) => (503, "unavailable", None),
         (_, Some(m)) => (
             409,
             match m {
@@ -1707,6 +1708,9 @@ fn volume_route(sh: &NodeShared, req: &Request, segs: &[&str]) -> Response {
         ("POST", ["v1", "repair"]) => repair_all(sh).map(|st| Response::json(200, &json!(st))),
         ("POST", ["v1", "gc"]) => gc_all(sh).map(|st| Response::json(200, &json!(st))),
         ("POST", ["v1", "tier"]) => tier_all(sh).map(|st| Response::json(200, &json!(st))),
+        ("POST", ["v1", "data-nodes", node, "devices", index, "rejoin"]) => {
+            rejoin_device(sh, node, index)
+        }
         ("POST", ["v1", "snapshots", id, "export"]) => {
             let body = match body_json(req) {
                 Ok(b) => b,
@@ -1824,6 +1828,40 @@ fn repair_all(sh: &NodeShared) -> Result<RepairStats, NativeError> {
         *last = Some(st);
     }
     Ok(st)
+}
+
+/// Accepts back a device that lost space ([`NativeEngine::rejoin_device`]), in each group this
+/// node leads. It is lengthened past what any group's copy here refers to. Groups led elsewhere
+/// are listed, to be asked of their leaders.
+fn rejoin_device(sh: &NodeShared, node: &str, index: &str) -> Result<Response, NativeError> {
+    let index: usize = index
+        .parse()
+        .map_err(|_| NativeError::Invalid(format!("{index:?} is not a device index")))?;
+    let led = led_groups(sh)?;
+    let mut at_least = 0;
+    for g in &sh.groups {
+        at_least = at_least.max(g.engine.device_end(node, index)?);
+    }
+    let mut done = Vec::new();
+    for g in &led {
+        let r = g.engine.rejoin_device(node, index, at_least)?;
+        let mut v = json!(r);
+        v["group"] = json!(g.raft.group());
+        done.push(v);
+    }
+    let elsewhere: Vec<serde_json::Value> = sh
+        .groups
+        .iter()
+        .filter(|g| !led.iter().any(|l| l.raft.group() == g.raft.group()))
+        .map(|g| {
+            let leader = g.raft.status().ok().and_then(|s| s.leader);
+            json!({ "group": g.raft.group(), "leader": leader })
+        })
+        .collect();
+    Ok(Response::json(
+        200,
+        &json!({ "groups": done, "led_elsewhere": elsewhere }),
+    ))
 }
 
 /// One paced tiering pass over `e`, recorded as the last pass.
@@ -2463,6 +2501,7 @@ mod tests {
         use super::{error_response, MetaError, NativeError, RaftError};
         for e in [
             NativeError::Unknown("timed out".into()),
+            NativeError::Unreachable("x".into()),
             MetaError::Busy("x".into()).into(),
             RaftError::Rejected(MetaError::Busy("x".into())).into(),
         ] {

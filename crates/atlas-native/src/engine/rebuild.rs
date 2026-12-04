@@ -66,6 +66,13 @@ impl NativeEngine {
     /// refuse writes are known. Nodes answer in parallel; a dead one costs at most one I/O
     /// timeout per back-off window.
     pub fn probe_nodes(&self) {
+        // A leader also learns how long each device should be, so that one replaced while
+        // nothing is written is noticed too.
+        if let Ok(term) = self.write_fence() {
+            if let Err(e) = self.learn_space(term) {
+                crate::log_line!("atlas-native: could not read what the devices should hold: {e}");
+            }
+        }
         std::thread::scope(|s| {
             for n in self.nodes.iter().filter(|n| self.is_up(n)) {
                 s.spawn(move || {

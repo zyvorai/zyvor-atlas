@@ -114,6 +114,8 @@ struct PendingTarget {
     device_index: usize,
     /// `None`: an append.
     offset: Option<u64>,
+    /// Where an append cannot land below.
+    floor: u64,
 }
 
 #[derive(Debug)]
@@ -287,7 +289,7 @@ impl NativeEngine {
                     break;
                 }
                 let node = self.node(node_id)?;
-                let Some(device_index) = self.next_device(node) else {
+                let Some(device_index) = self.next_device(node, term) else {
                     continue;
                 };
                 let endpoint = node.devices[device_index]
@@ -313,6 +315,7 @@ impl NativeEngine {
                     node_id: node_id.clone(),
                     device_index,
                     offset: at,
+                    floor: self.space_floor(node, device_index),
                 });
                 targets.push(DirectTarget {
                     node_id: node_id.clone(),
@@ -457,6 +460,19 @@ impl NativeEngine {
                         if !proven {
                             return Err(NativeError::Invalid(format!(
                                 "append on {} has no valid receipt",
+                                r.node_id
+                            )));
+                        }
+                        let node = self.node(&r.node_id)?;
+                        if !self.appended(
+                            node,
+                            r.device_index,
+                            t.floor,
+                            r.offset,
+                            pending.extent_bytes,
+                        ) {
+                            return Err(NativeError::Invalid(format!(
+                                "append on {} landed in space already in use: the device lost data",
                                 r.node_id
                             )));
                         }

@@ -267,6 +267,40 @@ Limits:
 `deploy/native/writeback-error-lab.sh` runs `tests/writeback_errors.rs` against real kernel
 writeback errors (a device-mapper target that fails chosen blocks; needs sudo on a lab host).
 
+### A replaced or wiped data disk
+
+A device never shrinks, so one that is shorter than what the catalog refers to on it (its replicas
+and free space) was replaced, wiped or cut short. The leader notices before its first write to the
+device in a term, on an append that lands in space already in use, or when it probes devices. It
+logs it, lists the device under `awaiting_rejoin` in the node's status, and writes nothing more to
+it. The other nodes take the writes if placement allows; with as many data nodes as replicas,
+writes fail (`no_replicas`) until a device is rejoined.
+
+It is not rejoined by itself: an empty directory is also what a disk that failed to mount looks
+like, with the data still on it. Check that first. If the old contents are gone, on the current
+leader:
+
+```
+POST /v1/data-nodes/{node}/devices/{index}/rejoin
+```
+
+The device is lengthened (sparsely) past everything referred to, offered writes again, and the
+extents with a part on it are checked and rebuilt from the other copies before the call returns.
+Nothing on it is trusted: added space reads as zeros and every copy is checked against its
+checksum. The reply has `groups` (per metadata group: `length_before`, `length`, `repair`;
+`repair.unrecoverable` counts extents with no good copy left) and `led_elsewhere`.
+
+Limits:
+
+- With several metadata groups, repeat the call on the leader of each group in `led_elsewhere`.
+  Each group knows only its own space: one with nothing on the device does not notice that it was
+  replaced, and its appends can make the device long enough again before another group looks.
+- Only the length is checked. A disk replaced by another one that is at least as long (an old
+  copy, say) is not noticed here; reads still reject whatever does not match its checksum, and
+  scrub repairs it.
+- Data nodes must be upgraded to be lengthened; the call fails against an older one.
+- Covered by tests on files in temporary directories only; no real disk has been replaced.
+
 ### Full data disks
 
 A data node records the highest term it has accepted before it accepts a write under it, normally
@@ -488,6 +522,7 @@ leading the group; resubmit them to the new leader. `GET /v1/transfers/{id}` rep
 | `GET /readyz` | no | 200 once every metadata group has a known leader (metadata role; a non-voter waiting to be added counts as ready) or the data node is serving; 503 otherwise, including after a fatal storage error, while a restart is wanted, and when no data device accepts writes. |
 | `GET /metrics` | no | Prometheus text: Raft/transport, engine (including `atlas_native_client_sessions` and `atlas_native_file_locks`), data node (including `atlas_native_data_device_failed`), storage failures (`atlas_native_restart_required`, `atlas_native_failed_without_restart`, `atlas_native_failure_restarts`, `atlas_native_metadata_failed`, `atlas_native_replica_stopped`), `atlas_native_{repair,gc}_{runs,errors}_total`, `atlas_native_client_sessions_expired_total` and `atlas_native_cache_leases{group}` (cache leases this node holds out as a group leader). |
 | `GET /v1/status` | yes | Raft role/term/leader/indexes and voter flag (`metadata`, group 0; `metadata_groups` lists `{group, leader, ...}` for every group), `layout` (`extent_bytes`, `replicas`), per-data-node health, last repair result, data-node fence and failed devices, `failures` (components failed until a restart, their `reason`, and whether a restart is wanted), `restarts_counted`, `gpu_io` (a startup GPU/GDS capability probe, files only and unverified on real GPU hardware: [`NATIVE_GPU.md`](NATIVE_GPU.md)). |
+| `POST /v1/data-nodes/{node}/devices/{index}/rejoin` | yes | Accept a replaced or wiped data device back, in the groups this node leads ([A replaced or wiped data disk](#a-replaced-or-wiped-data-disk)). Needs cluster-wide rights. |
 | `GET /v1/volumes` | yes | Volumes in the applied catalog. |
 | `POST /v1/volumes` | yes | `{"name": "...", "size_bytes": N, "id"?: "..."}` → 201 `{"id": "..."}`. An optional client-chosen `id` (1–64 of `[A-Za-z0-9-]`) makes the create idempotent: repeating it with the same parameters is a no-op, different parameters get 409. |
 | `DELETE /v1/volumes/{id}` | yes | 204. |

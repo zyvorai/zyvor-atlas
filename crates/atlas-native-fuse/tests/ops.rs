@@ -2546,3 +2546,34 @@ fn nodes_made_in_a_setgid_directory_take_its_group() {
     let a = ops.create(dir.ino, node).unwrap();
     assert_eq!((a.gid, a.mode & 0o7777), (3000, 0o2750));
 }
+
+/// The cluster forgot the session (it expired while the mount was cut off, say) and the renewal
+/// has not noticed yet: reads under cache leases carry on under a new one.
+#[test]
+fn a_leased_read_survives_the_session_running_out() {
+    let c = Cluster::start();
+    create_fs(&c, "gone");
+    let leased = OpsConfig {
+        cache_leases: true,
+        // No renewal during the test.
+        session_ttl: Duration::from_secs(300),
+        ..OpsConfig::default()
+    };
+    let a = mount(&c, "gone", leased);
+    let b = mount(&c, "gone", OpsConfig::default());
+    a.getattr(ROOT_INO).unwrap();
+    let session = a.lock_session().unwrap();
+    c.client()
+        .request(
+            Method::DELETE,
+            &format!("/v1/fs/gone/sessions/{session}"),
+            Body::Empty,
+            Retry::Idempotent,
+        )
+        .unwrap();
+    b.mknode(ROOT_INO, "f", NodeType::File, None, 0o644, 0, 0)
+        .unwrap();
+    assert_eq!(a.lookup(ROOT_INO, "f").unwrap().size, 0);
+    assert_ne!(a.lock_session().unwrap(), session);
+    assert_eq!(a.lock_sessions_lost(), 1);
+}

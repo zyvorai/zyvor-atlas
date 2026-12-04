@@ -57,6 +57,7 @@ mod leases;
 mod locality;
 mod rebuild;
 mod replica;
+mod space;
 mod tier;
 use delta::{CellView, Scope};
 
@@ -82,6 +83,7 @@ pub use leases::{now_ms, LockRequest, LockTable};
 pub use locality::{HostLocality, Locality, NodeLocality, PinReport};
 pub use rebuild::Degraded;
 pub use replica::{DiffInode, DiffPage, DEFAULT_DIFF_LIMIT};
+pub use space::Rejoin;
 pub use tier::{TierPolicy, TierStats};
 
 /// Extents fetched concurrently by one read.
@@ -221,6 +223,10 @@ pub enum NativeError {
     InsufficientReplicas { needed: usize, found: usize },
     #[error("checksum mismatch for extent {0}")]
     Checksum(String),
+    /// Too little of an extent could be read because nodes holding it did not answer. Nothing
+    /// says their copies are bad: asking again may succeed.
+    #[error("extent {0} cannot be read now: nodes holding it cannot be reached")]
+    Unreachable(String),
     #[error("lock poisoned: {0}")]
     Poisoned(&'static str),
     #[error("invalid request: {0}")]
@@ -515,8 +521,12 @@ pub struct NodeStatus {
     /// Configured healthy and not inside an I/O-failure back-off window.
     pub up: bool,
     pub failures: u64,
-    /// Devices known to refuse writes until the node restarts.
+    /// Devices known to take no writes: they refuse them until the node restarts, or are in
+    /// `awaiting_rejoin`.
     pub failed_devices: Vec<usize>,
+    /// Devices found shorter than what is stored on them (replaced, wiped or cut short),
+    /// which get no writes until rejoined ([`NativeEngine::rejoin_device`]).
+    pub awaiting_rejoin: Vec<usize>,
     /// Being emptied ([`EngineConfig::drain_nodes`]).
     pub draining: bool,
 }
@@ -583,6 +593,8 @@ pub struct NativeEngine {
     /// Leases clients hold to write data nodes directly, until they commit or expire.
     direct: direct::DirectWrites,
     capacity: capacity::Capacity,
+    /// Which devices are shorter than what is stored on them.
+    space: space::Space,
     /// One repair at a time, so two never write replacements for the same part.
     repair_lock: Mutex<()>,
     /// When each extent was last read (ms since the epoch), tracked only with an object store,
@@ -708,6 +720,7 @@ impl NativeEngine {
             delta: Default::default(),
             direct: Default::default(),
             capacity: Default::default(),
+            space: Default::default(),
             repair_lock: Mutex::new(()),
             reads: Mutex::new(Default::default()),
             opened_ms: now_ms(),
@@ -1668,6 +1681,7 @@ impl NativeEngine {
     /// only while a replacement is placed and committed, not for the whole scan.
     pub fn repair_once(&self) -> Result<RepairStats, NativeError> {
         let fence = self.write_fence()?;
+        self.learn_space(fence)?;
         self.probe_devices();
         let failed = self.failed_devices(Duration::ZERO);
         let _repair = self
@@ -1919,6 +1933,7 @@ impl NativeEngine {
                 up: self.is_up(n),
                 failures: n.health.failures.load(Ordering::Relaxed),
                 failed_devices: self.known_failed(n),
+                awaiting_rejoin: self.awaiting_rejoin(n),
                 draining: self.draining(&n.spec.id),
             })
             .collect()
@@ -2434,13 +2449,30 @@ impl NativeEngine {
                     return Ok(Offer::Unavailable);
                 }
             }
-            let free_off = alloc.take(node_id, device_index, len)?;
             let device = &node.devices[device_index];
+            match self.holds_space(node, device_index, fence) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(e) if devices::node_unreachable(device.as_ref(), &e) => {
+                    self.back_off_node(node, Some(false));
+                    return Ok(Offer::Unavailable);
+                }
+                Err(_) => continue,
+            }
+            let free_off = alloc.take(node_id, device_index, len)?;
+            let floor = self.space_floor(node, device_index);
             let written = match free_off {
                 Some(off) => device.write_at(fence, off, data).map(|()| off),
                 None => device.append(fence, data),
             };
             match written {
+                // An append below what is in use: the device lost data since it was looked at.
+                Ok(offset)
+                    if free_off.is_none()
+                        && !self.appended(node, device_index, floor, offset, len) =>
+                {
+                    self.telemetry.replica_write_failure();
+                }
                 Ok(offset) => {
                     self.wrote(node);
                     return Ok(Offer::Taken(ReplicaRef {
@@ -2709,11 +2741,12 @@ impl NativeEngine {
             }
         }
         let payload = match self.read_placed(ext) {
-            Err(NativeError::Checksum(id)) => {
-                let now = self.with_catalog(|c| c.extents.get(&id).map(|e| e.extent.clone()))?;
+            Err(e @ (NativeError::Checksum(_) | NativeError::Unreachable(_))) => {
+                let now =
+                    self.with_catalog(|c| c.extents.get(&ext.id).map(|e| e.extent.clone()))?;
                 match now {
                     Some(now) if now != *ext => self.read_placed(&now),
-                    _ => Err(NativeError::Checksum(id)),
+                    _ => Err(e),
                 }
             }
             r => r,
@@ -2769,6 +2802,8 @@ impl NativeEngine {
         // Backed-off nodes are tried last rather than skipped: they may be the only copy left.
         // So are devices that refuse writes, after the other replicas on nodes that are up.
         order.sort_by_key(|(r, n)| (!self.is_up(n), self.is_failed(n, r.device_index)));
+        // Whether some replica's node was not asked, or did not answer.
+        let mut unreached = order.len() < ext.replicas.len();
         let mut failed = false;
         for (r, node) in order {
             let Some(device) = node.devices.get(r.device_index) else {
@@ -2784,11 +2819,18 @@ impl NativeEngine {
                     return Ok(buf);
                 }
                 Ok(_) => self.telemetry.checksum_failure(),
-                Err(e) => self.read_failed(node, r.device_index, &e),
+                Err(e) => {
+                    unreached |= devices::node_unreachable(device.as_ref(), &e);
+                    self.read_failed(node, r.device_index, &e);
+                }
             }
             failed = true;
         }
-        Err(NativeError::Checksum(ext.id.clone()))
+        Err(if unreached {
+            NativeError::Unreachable(ext.id.clone())
+        } else {
+            NativeError::Checksum(ext.id.clone())
+        })
     }
 
     /// An erasure-coded extent from `data` of its shards, read in parallel: data shards on
@@ -2806,28 +2848,38 @@ impl NativeEngine {
         let mut shards: Vec<Option<Vec<u8>>> = vec![None; ec.shards()];
         let mut have = 0;
         let mut failed = false;
+        // Shards whose node was not asked, or did not answer.
+        let mut unreached = 0;
         while have < ec.data {
             let batch: Vec<usize> = order.by_ref().take(ec.data - have).collect();
             if batch.is_empty() {
-                return Err(NativeError::Checksum(ext.id.clone()));
+                // Enough shards if the nodes that did not answer did.
+                return Err(if have + unreached >= ec.data {
+                    NativeError::Unreachable(ext.id.clone())
+                } else {
+                    NativeError::Checksum(ext.id.clone())
+                });
             }
-            let got: Vec<Option<Vec<u8>>> = std::thread::scope(|s| {
+            let got: Vec<Result<Vec<u8>, bool>> = std::thread::scope(|s| {
                 let handles: Vec<_> = batch
                     .iter()
-                    .map(|i| s.spawn(move || self.read_shard(ext, ec, *i)))
+                    .map(|i| s.spawn(move || self.try_shard(ext, ec, *i)))
                     .collect();
                 handles
                     .into_iter()
-                    .map(|h| h.join().ok().flatten())
+                    .map(|h| h.join().unwrap_or(Err(false)))
                     .collect()
             });
             for (i, shard) in batch.into_iter().zip(got) {
                 match shard {
-                    Some(b) => {
+                    Ok(b) => {
                         shards[i] = Some(b);
                         have += 1;
                     }
-                    None => failed = true,
+                    Err(not_answered) => {
+                        failed = true;
+                        unreached += usize::from(not_answered);
+                    }
                 }
             }
         }
@@ -2847,24 +2899,32 @@ impl NativeEngine {
     /// Shard `i` of an erasure-coded extent, if its node is configured and healthy and the shard
     /// verifies.
     fn read_shard(&self, ext: &ExtentRef, ec: &EcLayout, i: usize) -> Option<Vec<u8>> {
-        let r = ext.replicas.get(i)?;
+        self.try_shard(ext, ec, i).ok()
+    }
+
+    /// [`Self::read_shard`], saying on failure whether the shard's node was not asked or did
+    /// not answer.
+    fn try_shard(&self, ext: &ExtentRef, ec: &EcLayout, i: usize) -> Result<Vec<u8>, bool> {
+        let r = ext.replicas.get(i).ok_or(false)?;
         let node = self
             .nodes
             .iter()
-            .find(|n| n.spec.id == r.node_id && n.spec.healthy)?;
-        let device = node.devices.get(r.device_index)?;
+            .find(|n| n.spec.id == r.node_id && n.spec.healthy)
+            .ok_or(true)?;
+        let device = node.devices.get(r.device_index).ok_or(false)?;
         match device.read_exact_at(r.offset, ec.shard_len) {
             Ok(buf) if ec.verify(i, &buf) => {
                 self.mark_up(node);
-                Some(buf)
+                Ok(buf)
             }
             Ok(_) => {
                 self.telemetry.checksum_failure();
-                None
+                Err(false)
             }
             Err(e) => {
+                let not_answered = devices::node_unreachable(device.as_ref(), &e);
                 self.read_failed(node, r.device_index, &e);
-                None
+                Err(not_answered)
             }
         }
     }

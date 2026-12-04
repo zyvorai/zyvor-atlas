@@ -36,6 +36,11 @@ impl DeviceHealth {
     fn offered(&self) -> bool {
         self.lock().offered()
     }
+
+    /// Forgets what was held against the device, for one accepted back.
+    pub(super) fn clear(&self) {
+        *self.lock() = State::default();
+    }
 }
 
 impl State {
@@ -106,10 +111,12 @@ impl NativeEngine {
         }
     }
 
-    /// The next device of `node` to offer a write, if any.
-    pub(super) fn next_device(&self, node: &NodeRuntime) -> Option<usize> {
-        self.device_order(node)
-            .find(|&i| matches!(self.device_usable(node, i), Ok(true)))
+    /// The next device of `node` to offer a write in `term`, if any.
+    pub(super) fn next_device(&self, node: &NodeRuntime, term: u64) -> Option<usize> {
+        self.device_order(node).find(|&i| {
+            matches!(self.device_usable(node, i), Ok(true))
+                && matches!(self.holds_space(node, i, term), Ok(true))
+        })
     }
 
     fn back_off(&self, node: &NodeRuntime, i: usize) {
@@ -139,7 +146,8 @@ impl NativeEngine {
             }
             Ok(None) => {
                 node.device_health[i].lock().failed_since = None;
-                Ok(false)
+                self.recheck_space(node, i)?;
+                Ok(self.space_lost_since(node, i).is_some())
             }
             Err(e) => {
                 // A node that cannot be reached is the node's state, not the device's.
@@ -221,10 +229,18 @@ impl NativeEngine {
         }
     }
 
-    pub(super) fn is_failed(&self, node: &NodeRuntime, i: usize) -> bool {
-        node.device_health
+    /// Since when device `i` of `node` has taken no writes and its parts want moving: it
+    /// refuses them, or it lost space and awaits being rejoined.
+    fn unwritable_since(&self, node: &NodeRuntime, i: usize) -> Option<Instant> {
+        let refusing = node
+            .device_health
             .get(i)
-            .is_some_and(|d| d.lock().failed_since.is_some())
+            .and_then(|d| d.lock().failed_since);
+        refusing.or_else(|| self.space_lost_since(node, i))
+    }
+
+    pub(super) fn is_failed(&self, node: &NodeRuntime, i: usize) -> bool {
+        self.unwritable_since(node, i).is_some()
     }
 
     pub(super) fn known_failed(&self, node: &NodeRuntime) -> Vec<usize> {
@@ -243,21 +259,19 @@ impl NativeEngine {
         });
     }
 
-    /// Devices known to have refused writes for at least `after`, as `(node id, index)`.
+    /// Devices known to have taken no writes for at least `after` (they refuse them, or lost
+    /// space), as `(node id, index)`.
     pub fn failed_devices(&self, after: Duration) -> BTreeSet<(String, usize)> {
         let now = Instant::now();
         self.nodes
             .iter()
             .flat_map(|n| {
-                n.device_health
-                    .iter()
-                    .enumerate()
-                    .filter(move |(_, d)| {
-                        d.lock()
-                            .failed_since
+                (0..n.devices.len())
+                    .filter(move |&i| {
+                        self.unwritable_since(n, i)
                             .is_some_and(|t| now.duration_since(t) >= after)
                     })
-                    .map(move |(i, _)| (n.spec.id.clone(), i))
+                    .map(move |i| (n.spec.id.clone(), i))
             })
             .collect()
     }

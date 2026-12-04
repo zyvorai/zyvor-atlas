@@ -488,13 +488,30 @@ impl Ops {
     /// until when the lease lasts (if one was granted).
     fn leased_get(&self, rest: &str) -> Result<(Attr, Instant, Option<Instant>), Errno> {
         let sep = if rest.contains('?') { '&' } else { '?' };
-        let sent = Instant::now();
-        let v = self.call(
-            Method::GET,
-            &format!("{rest}{sep}lease=1"),
-            Body::Empty,
-            Retry::Idempotent,
-        )?;
+        let rest = format!("{rest}{sep}lease=1");
+        let mut reopened = false;
+        let (v, sent) = loop {
+            let session = self.locks.session_id();
+            let sent = Instant::now();
+            let path = self.path(&rest);
+            match self
+                .client
+                .json(Method::GET, &path, Body::Empty, Retry::Idempotent)
+            {
+                Ok(v) => break (v, sent),
+                // The session ran out (this mount was cut off, or the cluster was without a
+                // leader to renew it with) before the renewal noticed: reading needs none of
+                // what it held, so ask again under a new one.
+                Err(Error::Api { ref code, .. }) if code == "no_session" && !reopened => {
+                    reopened = true;
+                    if let Some(s) = session {
+                        self.locks.expired(&s);
+                    }
+                    self.locks.session()?;
+                }
+                Err(e) => return Err(errno(e)),
+            }
+        };
         // Counted from the send, with a margin for clock rate differences.
         let until = v["lease_ms"]
             .as_u64()
