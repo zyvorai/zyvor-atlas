@@ -15,7 +15,11 @@ use serde_json::{json, Value};
 mod common;
 
 const SECRET: &str = "session-test-secret-at-least-32-bytes!!";
-const ADMIN_PW: &str = "Admin-pass-for-tests";
+
+/// A password made up at run time, so none is written into the source.
+fn new_password() -> String {
+    format!("{:032x}", rand::random::<u128>())
+}
 
 fn config(database_url: &str, admin_password: &str) -> Config {
     Config {
@@ -141,14 +145,15 @@ async fn grpc_health(state: AppState, token: &str) -> Result<(), tonic::Code> {
 #[tokio::test]
 async fn a_session_ends_when_its_account_changes() {
     let db = common::fresh_database_url("sessions").await;
-    let gw = spawn(&db, ADMIN_PW).await;
-    gw.create_user("dana", "first-password", "operator").await;
+    let gw = spawn(&db, &new_password()).await;
+    let (first, second) = (new_password(), new_password());
+    gw.create_user("dana", &first, "operator").await;
     // A service token that merely shares the user's name is not a console session.
     let (service, _, _) =
         atlas_gateway::auth::mint_token(SECRET, "dana", "viewer", "global", 600).unwrap();
 
     // Demotion.
-    let t = gw.session("dana", "first-password").await;
+    let t = gw.session("dana", &first).await;
     assert_eq!(gw.get(&t).await, 200);
     // An update that changes nothing leaves the session alone.
     gw.update_user("dana", json!({ "role": "operator", "disabled": false }))
@@ -163,28 +168,27 @@ async fn a_session_ends_when_its_account_changes() {
     );
 
     // Password change.
-    let t = gw.session("DANA", "first-password").await;
+    let t = gw.session("DANA", &first).await;
     assert_eq!(gw.get(&t).await, 200);
-    gw.update_user("dana", json!({ "password": "second-password" }))
-        .await;
+    gw.update_user("dana", json!({ "password": &second })).await;
     assert_eq!(gw.get(&t).await, 401, "password changed");
 
     // Disable, and enabling again does not bring the old session back.
-    let t = gw.session("dana", "second-password").await;
+    let t = gw.session("dana", &second).await;
     gw.update_user("dana", json!({ "disabled": true })).await;
     assert_eq!(gw.get(&t).await, 401, "disabled");
     gw.update_user("dana", json!({ "disabled": false })).await;
     assert_eq!(gw.get(&t).await, 401, "re-enabled");
 
     // Delete, and a new user of the same name does not inherit the session.
-    let t = gw.session("dana", "second-password").await;
+    let t = gw.session("dana", &second).await;
     assert_eq!(
         gw.admin(reqwest::Method::DELETE, "/auth/users/dana", json!({}))
             .await,
         200
     );
     assert_eq!(gw.get(&t).await, 401, "deleted");
-    gw.create_user("dana", "second-password", "viewer").await;
+    gw.create_user("dana", &second, "viewer").await;
     assert_eq!(gw.get(&t).await, 401, "recreated");
 
     assert_eq!(gw.get(&service).await, 200);
@@ -194,8 +198,9 @@ async fn a_session_ends_when_its_account_changes() {
 async fn upgrading_a_legacy_hash_signs_the_user_in() {
     use sha2::{Digest, Sha256};
     let db = common::fresh_database_url("sessions-legacy").await;
-    let gw = spawn(&db, ADMIN_PW).await;
-    let digest: String = Sha256::digest(b"salt:old-password")
+    let gw = spawn(&db, &new_password()).await;
+    let old = new_password();
+    let digest: String = Sha256::digest(format!("salt:{old}").as_bytes())
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
@@ -209,48 +214,51 @@ async fn upgrading_a_legacy_hash_signs_the_user_in() {
     )
     .await
     .unwrap();
-    let first = gw.session("lee", "old-password").await;
-    let second = gw.session("lee", "old-password").await;
-    assert_eq!(gw.get(&first).await, 200);
-    assert_eq!(gw.get(&second).await, 200);
+    let one = gw.session("lee", &old).await;
+    let two = gw.session("lee", &old).await;
+    assert_eq!(gw.get(&one).await, 200);
+    assert_eq!(gw.get(&two).await, 200);
 }
 
 #[tokio::test]
 async fn bootstrap_sessions_end_with_the_admin_password() {
     let db = common::fresh_database_url("sessions-boot").await;
-    let before = spawn(&db, ADMIN_PW).await;
-    let t = before.session("admin", ADMIN_PW).await;
+    let admin_pw = new_password();
+    let before = spawn(&db, &admin_pw).await;
+    let t = before.session("admin", &admin_pw).await;
     assert_eq!(before.get(&t).await, 200);
     // A restart with the same password keeps it; one with a new password does not.
-    assert_eq!(spawn(&db, ADMIN_PW).await.get(&t).await, 200);
-    let after = spawn(&db, "A-rotated-admin-password").await;
+    assert_eq!(spawn(&db, &admin_pw).await.get(&t).await, 200);
+    let after = spawn(&db, &new_password()).await;
     assert_eq!(after.get(&t).await, 401);
 }
 
 #[tokio::test]
 async fn failed_sign_ins_are_throttled_and_audited() {
     let db = common::fresh_database_url("sessions-throttle").await;
-    let gw = spawn(&db, ADMIN_PW).await;
-    gw.create_user("kim", "right-password", "viewer").await;
+    let admin_pw = new_password();
+    let gw = spawn(&db, &admin_pw).await;
+    let (right, wrong) = (new_password(), new_password());
+    gw.create_user("kim", &right, "viewer").await;
     common::within_one_minute(std::time::Duration::from_secs(30)).await;
 
     // Successful sign-ins do not use up the budget.
     for _ in 0..12 {
-        gw.session("kim", "right-password").await;
+        gw.session("kim", &right).await;
     }
     let mut statuses = Vec::new();
     for _ in 0..14 {
-        statuses.push(gw.login("kim", "wrong-password").await.0);
+        statuses.push(gw.login("kim", &wrong).await.0);
     }
     assert_eq!(statuses[..10], [401; 10]);
     assert_eq!(statuses[10..], [429; 4]);
     // Over the limit even the right password waits; another account does not.
-    assert_eq!(gw.login("kim", "right-password").await.0, 429);
-    assert_eq!(gw.login("admin", ADMIN_PW).await.0, 200);
+    assert_eq!(gw.login("kim", &right).await.0, 429);
+    assert_eq!(gw.login("admin", &admin_pw).await.0, 200);
     // Guessing across usernames runs into the per-address limit.
     let mut last = 0;
     for i in 0..60 {
-        last = gw.login(&format!("ghost{i}"), "wrong-password").await.0;
+        last = gw.login(&format!("ghost{i}"), &wrong).await.0;
     }
     assert_eq!(last, 429);
 
@@ -274,5 +282,5 @@ async fn failed_sign_ins_are_throttled_and_audited() {
     assert!(denied.len() <= 51, "{} rows", denied.len());
     let text = rows.to_string();
     assert!(text.contains("127.0.0.1"));
-    assert!(!text.contains("wrong-password") && !text.contains("right-password"));
+    assert!(!text.contains(&wrong) && !text.contains(&right));
 }
