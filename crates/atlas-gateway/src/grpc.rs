@@ -12,6 +12,7 @@ use tonic::{Request, Response, Status};
 
 use atlas_api_types::VolumeKind;
 
+use crate::auth::CallerKind;
 use crate::proto::atlas_storage_server::{AtlasStorage, AtlasStorageServer};
 use crate::proto::{
     Alert, Bucket, Cluster, CreateSnapshotRequest, CreateVolumeReply, CreateVolumeRequest,
@@ -35,6 +36,8 @@ pub struct GrpcActor {
     pub jti: String,
     /// The console session claim, checked on every call like the REST edge does.
     pub session: Option<String>,
+    /// The token's issuer claim, checked the same way.
+    pub issuer: Option<crate::auth::TokenIssuer>,
 }
 
 /// Build the tonic service with a JWT auth interceptor. When `auth_required` is false (dev), calls
@@ -54,14 +57,16 @@ pub fn service(
     AtlasStorageServer::with_interceptor(
         GrpcService { state },
         move |mut req: Request<()>| -> Result<Request<()>, Status> {
-            let actor = if !required {
-                GrpcActor {
+            let (actor, kind) = if !required {
+                let actor = GrpcActor {
                     id: "anonymous".into(),
                     role: "viewer".into(),
                     tenant_id: "global".into(),
                     jti: String::new(),
                     session: None,
-                }
+                    issuer: None,
+                };
+                (actor, CallerKind::Anonymous)
             } else {
                 let token = req
                     .metadata()
@@ -72,28 +77,40 @@ pub fn service(
                     return Err(Status::unauthenticated("missing bearer token"));
                 };
                 if bootstrap.as_deref().is_some_and(|boot| boot == token) {
-                    GrpcActor {
+                    let actor = GrpcActor {
                         id: "bootstrap".into(),
                         role: "admin".into(),
                         tenant_id: "global".into(),
                         jti: String::new(),
                         session: None,
-                    }
+                        issuer: None,
+                    };
+                    (actor, CallerKind::Bootstrap)
                 } else {
                     match crate::auth::decode_token(token, &secret, secret_previous.as_deref()) {
-                        // A scoped agent token is MCP-only (see `Claims::tools`).
-                        Ok(data) if !data.claims.tools.is_empty() => {
+                        // A scoped agent token is MCP-only (see `Claims::tools` and `Claims::scope`).
+                        Ok(data)
+                            if !data.claims.tools.is_empty() || data.claims.scope.is_some() =>
+                        {
                             return Err(Status::permission_denied(
                                 "this token is scoped to MCP tools and is not valid on gRPC",
                             ))
                         }
-                        Ok(data) => GrpcActor {
-                            id: data.claims.sub,
-                            role: data.claims.role,
-                            tenant_id: data.claims.tenant_id,
-                            jti: data.claims.jti,
-                            session: data.claims.session,
-                        },
+                        Ok(data) => {
+                            let kind = match data.claims.session {
+                                Some(_) => CallerKind::Console,
+                                None => CallerKind::Token,
+                            };
+                            let actor = GrpcActor {
+                                id: data.claims.sub,
+                                role: data.claims.role,
+                                tenant_id: data.claims.tenant_id,
+                                jti: data.claims.jti,
+                                session: data.claims.session,
+                                issuer: data.claims.issuer,
+                            };
+                            (actor, kind)
+                        }
                         Err(e) => {
                             return Err(Status::unauthenticated(format!("invalid token: {e}")))
                         }
@@ -102,7 +119,7 @@ pub fn service(
             };
             // Per-actor rate limit (mirrors the REST auth_middleware; disabled unless
             // ATLAS_RATE_LIMIT_RPM > 0), so the gRPC edge can't bypass the REST governance limit.
-            if !rate.allow(&actor.id) {
+            if !rate.allow(&kind.rate_key(&actor.id)) {
                 return Err(Status::resource_exhausted("rate limit exceeded"));
             }
             req.extensions_mut().insert(actor);
@@ -151,6 +168,18 @@ impl GrpcService {
                     tracing::warn!("grpc session check failed: {e:#}");
                     return Err(Status::unavailable(
                         "could not check the session, try again",
+                    ));
+                }
+            }
+        }
+        if let Some(issuer) = &ga.issuer {
+            match crate::session::issuer_is_current(&self.state, issuer).await {
+                Ok(true) => {}
+                Ok(false) => return Err(Status::unauthenticated(crate::session::ISSUER_ENDED)),
+                Err(e) => {
+                    tracing::warn!("grpc token issuer check failed: {e:#}");
+                    return Err(Status::unavailable(
+                        "could not check the token issuer, try again",
                     ));
                 }
             }

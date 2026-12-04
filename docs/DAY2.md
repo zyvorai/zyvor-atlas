@@ -54,6 +54,9 @@ Rules: cluster health, pool near-full (75/85%), OSD down, capacity forecast, OSD
 ## Governance (admin/operator)
 - **Token revocation** `POST /auth/tokens/{jti}/revoke` + `GET /auth/tokens/revoked` — kill a leaked
   token before its TTL. **Rate limiting** `ATLAS_RATE_LIMIT_RPM` (0=off) → 429.
+- **Offboarding an admin** (demote, disable or delete the console user) also ends the service tokens
+  minted from that user's sign-in. Re-issue the integrations' tokens first, as the bootstrap admin if
+  they should not depend on a person.
 - **Audit** `GET /audit.csv` export; `ATLAS_AUDIT_RETENTION_DAYS` prunes old rows. When
   `ATLAS_AUDIT_EXPORT_URL` is also set, rows are exported (batched JSON POST) to that sink — a
   SIEM webhook, Splunk HTTP Event Collector, Elastic/Fluent Bit HTTP input, anything that accepts

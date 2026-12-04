@@ -628,8 +628,14 @@ enum Command {
     VolumeGroupSnapshot { id: String, name: String },
     /// DELETE /api/atlas/v1/volume-groups/{id}/snapshots/{name}
     VolumeGroupSnapshotDelete { id: String, name: String },
-    /// POST /api/atlas/v1/volume-groups/{id}/snapshots/{name}/rollback — destructive
-    VolumeGroupRollback { id: String, name: String },
+    /// POST /api/atlas/v1/volume-groups/{id}/snapshots/{name}/rollback — destructive, needs `--yes`
+    VolumeGroupRollback {
+        id: String,
+        name: String,
+        /// Confirm discarding every member's writes since the snapshot.
+        #[arg(long)]
+        yes: bool,
+    },
     /// POST /api/atlas/v1/dr/mirrors/{id}/promote [--force] [--peer-replayed]
     DrPromote {
         id: String,
@@ -641,9 +647,12 @@ enum Command {
     },
     /// POST /api/atlas/v1/dr/mirrors/{id}/demote
     DrDemote { id: String },
-    /// POST /api/atlas/v1/dr/failover — confirm-gated failover runbook
+    /// POST /api/atlas/v1/dr/failover — failover runbook, needs `--yes`
     DrFailover {
         mirror_id: String,
+        /// Confirm the failover.
+        #[arg(long)]
+        yes: bool,
         #[arg(long)]
         force: bool,
         #[arg(long)]
@@ -1509,10 +1518,10 @@ async fn main() -> Result<()> {
             format!("/api/atlas/v1/volume-groups/{id}/snapshots/{name}"),
             None,
         ),
-        Command::VolumeGroupRollback { id, name } => (
+        Command::VolumeGroupRollback { id, name, yes } => (
             "POST",
             format!("/api/atlas/v1/volume-groups/{id}/snapshots/{name}/rollback"),
-            Some(serde_json::json!({ "confirm": true })),
+            Some(serde_json::json!({ "confirm": yes })),
         ),
         Command::DrPromote {
             id,
@@ -1532,13 +1541,14 @@ async fn main() -> Result<()> {
         ),
         Command::DrFailover {
             mirror_id,
+            yes,
             force,
             peer_replayed,
         } => (
             "POST",
             "/api/atlas/v1/dr/failover".to_string(),
             Some(serde_json::json!({
-                "mirror_id": mirror_id, "confirm": true, "force": force,
+                "mirror_id": mirror_id, "confirm": yes, "force": force,
                 "peer_replayed": peer_replayed
             })),
         ),
