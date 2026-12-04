@@ -105,6 +105,9 @@ impl K8sDriver {
     /// A driver for an API server reached without credentials (a local proxy, or a stand-in in
     /// tests).
     pub fn for_url(url: &str) -> Result<Self, K8sError> {
+        // Building the client needs a TLS provider. Binaries pick one at startup; this is for
+        // callers that have not, and does nothing if one is already installed.
+        let _ = rustls::crypto::ring::default_provider().install_default();
         let url = url
             .parse()
             .map_err(|e| K8sError::Init(format!("invalid API server URL: {e}")))?;
