@@ -279,6 +279,7 @@ fn mint(secret: &str, role: &str) -> String {
         scope: None,
         workspace_bytes: None,
         session: None,
+        issuer: None,
     };
     encode(
         &Header::default(),

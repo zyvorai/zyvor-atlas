@@ -16,8 +16,9 @@ make run
 cargo run -p atlasctl -- --base-url http://127.0.0.1:5110 health
 ```
 
-Default console login is `admin` with the gateway password for your deployment
-(`ATLAS_ADMIN_PASSWORD`, or the shipped lab default when auth is open).
+The console always shows its sign-in page: use `admin` / `Admin@321`, the development default, or on a
+deployment the gateway's `ATLAS_ADMIN_PASSWORD`. The API asks for a token only when
+`ATLAS_AUTH_REQUIRED` is on.
 
 ## Deploy to k3s
 

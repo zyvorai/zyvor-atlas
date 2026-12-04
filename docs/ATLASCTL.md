@@ -212,7 +212,7 @@ See [DR.md](DR.md). Planned failover and failback order, and why a non-forced pr
 | `atlasctl dr-set-pool-mirroring` | `<pool> <mode> (image or pool)` | PUT `/api/atlas/v1/dr/pools/{pool}/mirroring` with `{mode}` |
 | `atlasctl dr-promote` | `<id> [--force] [--peer-replayed]` | POST `/api/atlas/v1/dr/mirrors/{id}/promote?force=<bool>&peer_replayed=<bool>` (both always sent; `--peer-replayed` is for journal mode) |
 | `atlasctl dr-demote` | `<id>` | POST `/api/atlas/v1/dr/mirrors/{id}/demote` |
-| `atlasctl dr-failover` | `<mirror_id> [--force] [--peer-replayed]` | POST `/api/atlas/v1/dr/failover` with `confirm: true` always set |
+| `atlasctl dr-failover` | `<mirror_id> [--yes] [--force] [--peer-replayed]` | POST `/api/atlas/v1/dr/failover` with `confirm: <yes>` (refused without `--yes`) |
 | `atlasctl dr-set-rpo` | `<id> --rpo-seconds N (required)` | POST `/api/atlas/v1/dr/mirrors/{id}/rpo` |
 | `atlasctl volume-mirror-enable` | `<id> --peer P (required) [--mode snapshot\|...] (default snapshot)` | POST `/api/atlas/v1/volumes/{id}/mirror?mode=M&peer=P` |
 | `atlasctl volume-mirror-disable` | `<id>` | DELETE `/api/atlas/v1/volumes/{id}/mirror` |
@@ -229,7 +229,7 @@ Local multi-image `rbd group` snapshots for direct-RBD volumes; see [DR.md](DR.m
 | `atlasctl volume-group-delete` | `<id>` | DELETE `/api/atlas/v1/volume-groups/{id}` (member volumes stay) |
 | `atlasctl volume-group-snapshot` | `<id> <name>` | POST `/api/atlas/v1/volume-groups/{id}/snapshots` (crash-consistent, every member) |
 | `atlasctl volume-group-snapshot-delete` | `<id> <name>` | DELETE `/api/atlas/v1/volume-groups/{id}/snapshots/{name}` |
-| `atlasctl volume-group-rollback` | `<id> <name>` | POST `/api/atlas/v1/volume-groups/{id}/snapshots/{name}/rollback` with `confirm: true` always set (destructive) |
+| `atlasctl volume-group-rollback` | `<id> <name> [--yes]` | POST `/api/atlas/v1/volume-groups/{id}/snapshots/{name}/rollback` with `confirm: <yes>` (destructive; refused without `--yes`) |
 
 ## DataBridge
 

@@ -9,6 +9,14 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Fixed (gateway: sign-in follow-ups)
+
+- **Behaviour change:** service tokens minted from a console admin user's sign-in (and tokens minted with those) now end when that user is demoted, disabled or deleted. A password change leaves them. Tokens minted by the bootstrap admin, the bootstrap secret or SSO, and all tokens minted before this release, are unaffected (migration `0045`).
+- **Behaviour change:** an `ATLAS_RATE_LIMIT_RPM` that is not a whole number silently turned the limit off; the gateway now refuses to start. Blank is still off.
+- The request limit was counted by subject alone, so a service token with subject `admin` spent the console admin's budget. Console sign-ins, service tokens, identity-provider tokens and the bootstrap secret are now counted apart.
+- **Behaviour change:** `atlasctl dr-failover` and `volume-group-rollback` always confirmed. Both now need `--yes`.
+- The documentation site's `npm run typecheck` failed under TypeScript 7.
+
 ### Fixed (gateway: sign-in, sessions and the job engine)
 
 - A console password session now ends when its user is disabled, deleted, given another role or a new password (the bootstrap admin's when `ATLAS_ADMIN_PASSWORD` changes). Tokens issued before this release are not covered: they run out at their expiry, or rotate `ATLAS_JWT_SECRET`.

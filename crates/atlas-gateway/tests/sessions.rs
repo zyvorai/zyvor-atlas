@@ -38,7 +38,12 @@ struct Gateway {
 }
 
 async fn spawn(database_url: &str, admin_password: &str) -> Gateway {
-    let state = build_state(
+    spawn_limited(database_url, admin_password, 0).await
+}
+
+/// [`spawn`] with an API request limit of `rpm` a minute (0 = off).
+async fn spawn_limited(database_url: &str, admin_password: &str, rpm: u32) -> Gateway {
+    let mut state = build_state(
         config(database_url, admin_password),
         BuildOptions {
             enable_k8s: false,
@@ -48,6 +53,8 @@ async fn spawn(database_url: &str, admin_password: &str) -> Gateway {
     )
     .await
     .unwrap();
+    // Set here rather than through the environment, which the other tests in this file share.
+    state.rate = atlas_gateway::state::RateLimiter::new(rpm);
     let app = routes::router(state.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -192,6 +199,108 @@ async fn a_session_ends_when_its_account_changes() {
     assert_eq!(gw.get(&t).await, 401, "recreated");
 
     assert_eq!(gw.get(&service).await, 200);
+}
+
+/// Mint a service token as the holder of `token`.
+async fn issue(gw: &Gateway, token: &str, role: &str) -> (u16, Value) {
+    let r = gw
+        .http
+        .post(format!("{}/auth/tokens", gw.base))
+        .bearer_auth(token)
+        .json(&json!({ "subject": "veyron", "role": role, "ttl_secs": 600 }))
+        .send()
+        .await
+        .unwrap();
+    (r.status().as_u16(), r.json().await.unwrap())
+}
+
+async fn issued(gw: &Gateway, token: &str, role: &str) -> String {
+    let (status, body) = issue(gw, token, role).await;
+    assert_eq!(status, 201, "{body}");
+    body["token"].as_str().unwrap().to_string()
+}
+
+#[tokio::test]
+async fn tokens_a_console_admin_minted_end_with_the_admin_grant() {
+    let db = common::fresh_database_url("sessions-issuer").await;
+    let admin_pw = new_password();
+    let gw = spawn(&db, &admin_pw).await;
+    let (first, second) = (new_password(), new_password());
+    // Another admin stays, so that dana is never the last one.
+    gw.create_user("other", &new_password(), "admin").await;
+    gw.create_user("dana", &first, "admin").await;
+
+    let session = gw.session("Dana", &first).await;
+    let service = issued(&gw, &session, "operator").await;
+    // A token minted with a minted token stays tied to dana.
+    let admin_service = issued(&gw, &session, "admin").await;
+    let child = issued(&gw, &admin_service, "viewer").await;
+    // The bootstrap admin cannot be demoted: its tokens are not tied to anyone.
+    let boot = gw.session("admin", &admin_pw).await;
+    let (_, body) = issue(&gw, &boot, "viewer").await;
+    assert!(body["bound_to"].is_null(), "{body}");
+    let unbound = body["token"].as_str().unwrap().to_string();
+    let all = [&service, &admin_service, &child];
+
+    // A password change ends the session but leaves the integrations running.
+    gw.update_user("dana", json!({ "password": &second })).await;
+    assert_eq!(gw.get(&session).await, 401);
+    for t in all {
+        assert_eq!(gw.get(t).await, 200);
+        assert_eq!(grpc_health(gw.state.clone(), t).await, Ok(()));
+    }
+
+    // Demotion ends them, and promoting again does not bring them back.
+    gw.update_user("dana", json!({ "role": "operator" })).await;
+    for t in all {
+        assert_eq!(gw.get(t).await, 401, "demoted");
+        assert_eq!(
+            grpc_health(gw.state.clone(), t).await,
+            Err(tonic::Code::Unauthenticated)
+        );
+    }
+    gw.update_user("dana", json!({ "role": "admin" })).await;
+    for t in all {
+        assert_eq!(gw.get(t).await, 401, "promoted again");
+    }
+
+    // Disabling.
+    let t = issued(&gw, &gw.session("dana", &second).await, "viewer").await;
+    assert_eq!(gw.get(&t).await, 200);
+    gw.update_user("dana", json!({ "disabled": true })).await;
+    assert_eq!(gw.get(&t).await, 401, "disabled");
+    gw.update_user("dana", json!({ "disabled": false })).await;
+    assert_eq!(gw.get(&t).await, 401, "enabled again");
+
+    // Deletion, including a new admin of the same name.
+    let t = issued(&gw, &gw.session("dana", &second).await, "viewer").await;
+    assert_eq!(gw.get(&t).await, 200);
+    assert_eq!(
+        gw.admin(reqwest::Method::DELETE, "/auth/users/dana", json!({}))
+            .await,
+        200
+    );
+    assert_eq!(gw.get(&t).await, 401, "deleted");
+    gw.create_user("dana", &second, "admin").await;
+    assert_eq!(gw.get(&t).await, 401, "recreated");
+
+    assert_eq!(gw.get(&unbound).await, 200);
+}
+
+#[tokio::test]
+async fn a_service_token_does_not_spend_the_budget_of_a_user_of_the_same_name() {
+    let db = common::fresh_database_url("sessions-budget").await;
+    let admin_pw = new_password();
+    let gw = spawn_limited(&db, &admin_pw, 5).await;
+    let session = gw.session("admin", &admin_pw).await;
+    let (service, _, _) =
+        atlas_gateway::auth::mint_token(SECRET, "admin", "viewer", "global", 600).unwrap();
+    common::within_one_minute(std::time::Duration::from_secs(10)).await;
+    for _ in 0..5 {
+        assert_eq!(gw.get(&service).await, 200);
+    }
+    assert_eq!(gw.get(&service).await, 429);
+    assert_eq!(gw.get(&session).await, 200);
 }
 
 #[tokio::test]

@@ -107,6 +107,19 @@ pub async fn session_is_current(
     }))
 }
 
+/// The stamp of `username`'s admin grant, or `None` unless the user exists, is enabled and is an
+/// admin. Tokens the user mints carry it; it is replaced when the user is demoted or disabled (a
+/// deleted and recreated user gets a new one), so enabling or promoting again revives nothing.
+pub async fn admin_grant(pool: &AnyPool, username: &str) -> Result<Option<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT issuer_stamp FROM console_users \
+         WHERE lower(username) = lower($1) AND role = 'admin' AND disabled = 0",
+    )
+    .bind(username)
+    .fetch_optional(pool)
+    .await?)
+}
+
 /// Store a stronger hash of the same password. Sessions are left alone, and nothing happens if the
 /// password changed since `old_hash` was read.
 pub async fn rehash_password(
@@ -140,14 +153,16 @@ pub async fn create(
     created_by: &str,
 ) -> Result<ConsoleUser> {
     let res = sqlx::query(
-        "INSERT INTO console_users (username, password_hash, role, tenant_id, created_by, session_stamp) \
-         VALUES ($1, $2, $3, $4, $5, $6)",
+        "INSERT INTO console_users \
+         (username, password_hash, role, tenant_id, created_by, session_stamp, issuer_stamp) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
     )
     .bind(username)
     .bind(password_hash)
     .bind(role)
     .bind(tenant_id)
     .bind(created_by)
+    .bind(new_session_stamp())
     .bind(new_session_stamp())
     .execute(pool)
     .await;
@@ -180,13 +195,19 @@ pub async fn update(
     let ends_sessions = password_hash.is_some()
         || role.is_some_and(|r| r != existing.role)
         || disabled.is_some_and(|d| d != existing.disabled);
+    // Losing the standing to mint tokens also ends the tokens minted with it. A password change
+    // does not: it must be possible to rotate one without cutting off every integration.
+    let ends_issued = existing.role == "admin"
+        && !existing.disabled
+        && (role.is_some_and(|r| r != "admin") || disabled == Some(true));
     sqlx::query(
         "UPDATE console_users SET \
             role = COALESCE($1, role), \
             password_hash = COALESCE($2, password_hash), \
             disabled = COALESCE($3, disabled), \
             updated_at = $4, \
-            session_stamp = COALESCE($6, session_stamp) \
+            session_stamp = COALESCE($6, session_stamp), \
+            issuer_stamp = COALESCE($7, issuer_stamp) \
          WHERE lower(username) = lower($5)",
     )
     .bind(role)
@@ -195,6 +216,7 @@ pub async fn update(
     .bind(now_rfc3339(chrono::Utc::now()))
     .bind(username)
     .bind(ends_sessions.then(new_session_stamp))
+    .bind(ends_issued.then(new_session_stamp))
     .execute(pool)
     .await?;
     get(pool, username).await

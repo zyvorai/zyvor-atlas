@@ -643,8 +643,8 @@ of which path a session came from.
   `200` → `{ token, jti, subject, role, level, expires_at, ttl_secs }`. `ttl_secs` defaults to 24h,
   clamped to `[60, 7776000]`. A password session ends (`401`) as soon as its user is disabled,
   deleted, given another role or a new password; the bootstrap admin's sessions end when
-  `ATLAS_ADMIN_PASSWORD` changes. Tokens from `POST /auth/tokens` and SSO are not tied to a console
-  user: revoke them by `jti`. Failed attempts are audited (`auth.login`, status `denied`) and limited
+  `ATLAS_ADMIN_PASSWORD` changes. SSO tokens are not tied to a console user, nor are most tokens from
+  `POST /auth/tokens` (the exception is described there): revoke them by `jti`. Failed attempts are audited (`auth.login`, status `denied`) and limited
   per source address and username (`ATLAS_LOGIN_RATE_LIMIT_PER_MIN`, default 10 a minute, five times
   that per address across usernames); over the limit the answer is `429`.
 - **OIDC/SSO** (optional — only mounted when `ATLAS_OIDC_ISSUER_URL`/`_CLIENT_ID`/`_REDIRECT_URL`
@@ -670,6 +670,14 @@ Mint a scoped service-account JWT for a product (admin). The shared secret never
 is clamped to `[60, 7776000]` (90 days). The product sends the token as `Authorization: Bearer <jwt>`.
 The response `jti` identifies the token for revocation.
 
+**Tokens minted by a console admin user** (signed in with a password) are tied to that user, and so is
+anything minted with such a token; the response's `bound_to` names the user. They end (`401`) when the
+user is demoted, disabled or deleted, and stay ended if the user is promoted, enabled or recreated. A
+password change does not end them, so after a compromised password also revoke them, or disable the
+user. Tokens minted by the bootstrap admin, `ATLAS_BOOTSTRAP_ADMIN_TOKEN` or an SSO admin have
+`bound_to: null` and are tied to nobody: use the bootstrap admin for integrations that must outlive
+any one person. Tokens minted before this release are not tied either.
+
 **Scoped agent tokens.** Add `"tools": ["ceph_nvme", "ops_advisor"]` to mint a token that is valid
 **only on the MCP edge** and can call just those tools; the response echoes the (deduplicated) list.
 The role still applies on top, so a scope narrows a token and never widens it, and the token is
@@ -688,8 +696,10 @@ scope is refused and audited as `mcp.tool.denied`.
 - `POST /api/atlas/v1/auth/tokens/{jti}/revoke` — kill a minted token before its TTL; the auth
   middleware then rejects it with **401** (a deny-list, checked per request).
 - `GET /api/atlas/v1/auth/tokens/revoked` — the current revocation list.
-- **Rate limiting**: set `ATLAS_RATE_LIMIT_RPM=N` (default `0` = off) to cap requests **per actor per
+- **Rate limiting**: set `ATLAS_RATE_LIMIT_RPM=N` (default `0` = off; a value that is not a whole
+  number stops the gateway at startup) to cap requests **per actor per
   minute** across `/api/atlas/v1/*`; over-limit requests get **429**.
+  A console sign-in and a service token count separately even when the subject is the same name.
 
 ### `GET /api/atlas/v1/tenants/{id}/quota` · `PUT .../quota`
 Per-tenant storage quota + live usage (PDF §14 multi-tenancy). `PUT` (admin) sets the limits.
@@ -867,7 +877,7 @@ atlasctl create-bucket | buckets | backup-volume | restore-backup | backups
 atlasctl maintenance | set-maintenance --paused true|false
 atlasctl cordon-backend ID | uncordon-backend ID | upgrade-preflight | orphans
 atlasctl dr-peers | dr-register-peer NAME | dr-preflight | dr-status | dr-mirrors
-atlasctl dr-promote ID [--force] | dr-demote ID | dr-failover MIRROR_ID [--force]
+atlasctl dr-promote ID [--force] | dr-demote ID | dr-failover MIRROR_ID --yes [--force]
 atlasctl dr-set-rpo ID --rpo-seconds 60
 atlasctl volume-mirror-enable ID --peer PEER | volume-mirror-disable ID
 atlasctl databridge-sources | databridge-plans

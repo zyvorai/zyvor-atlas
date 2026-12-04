@@ -240,6 +240,7 @@ async fn grpc_enforces_jwt_when_auth_required() {
         scope: None,
         workspace_bytes: None,
         session: None,
+        issuer: None,
     };
     let token = encode(
         &Header::default(),
@@ -252,6 +253,25 @@ async fn grpc_enforces_jwt_when_auth_required() {
         .insert("authorization", format!("Bearer {token}").parse().unwrap());
     let ok = client.health(req).await.unwrap().into_inner();
     assert_eq!(ok.status, "ok");
+
+    // A token limited by resource scope alone is MCP-only, as one with a tool list is.
+    let scoped = Claims {
+        scope: Some(Default::default()),
+        ..claims
+    };
+    let token = encode(
+        &Header::default(),
+        &scoped,
+        &EncodingKey::from_secret(secret.as_bytes()).unwrap(),
+    )
+    .unwrap();
+    let mut req = Request::new(HealthRequest {});
+    req.metadata_mut()
+        .insert("authorization", format!("Bearer {token}").parse().unwrap());
+    assert_eq!(
+        client.health(req).await.unwrap_err().code(),
+        tonic::Code::PermissionDenied
+    );
 
     // Garbage token → Unauthenticated.
     let mut bad = Request::new(HealthRequest {});

@@ -388,6 +388,9 @@ async fn register_external_ceph(
 
 /// Build fully-wired application state from config.
 pub async fn build_state(config: Config, opts: BuildOptions) -> Result<AppState> {
+    // Rate limiter (day-2 governance): per-actor requests/min. Read first, so a bad value is
+    // refused before the database is touched.
+    let rpm = rate_limit_rpm(std::env::var_os("ATLAS_RATE_LIMIT_RPM"))?;
     let pool = atlas_inventory::connect(&config.database_url).await?;
     atlas_inventory::migrate(&pool, &config.database_url).await?;
 
@@ -732,11 +735,6 @@ pub async fn build_state(config: Config, opts: BuildOptions) -> Result<AppState>
     let drivers = Arc::new(registry);
     jobs.set_driver_registry(drivers.clone());
 
-    // Rate limiter (day-2 governance): per-actor requests/min from ATLAS_RATE_LIMIT_RPM (0 = off).
-    let rpm: u32 = std::env::var("ATLAS_RATE_LIMIT_RPM")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0);
     let rate_limit_sync_secs: u64 = std::env::var("ATLAS_RATE_LIMIT_SYNC_SECS")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -1228,4 +1226,37 @@ async fn sample_metrics_history(pool: &sqlx::AnyPool) -> Result<()> {
     atlas_inventory::metrics::record_history(pool, &summary, running, alerts_open).await?;
     atlas_inventory::metrics::prune_history(pool, 48).await?;
     Ok(())
+}
+
+/// `ATLAS_RATE_LIMIT_RPM`: unset or blank is off, as is `0`. Anything else that is not a whole
+/// number is an error, because reading it as "off" would drop a limit the operator asked for.
+fn rate_limit_rpm(raw: Option<std::ffi::OsString>) -> Result<u32> {
+    let Some(raw) = raw else {
+        return Ok(0);
+    };
+    let rpm = match raw.to_str().map(str::trim) {
+        Some("") => Some(0),
+        text => text.and_then(|t| t.parse().ok()),
+    };
+    rpm.ok_or_else(|| {
+        anyhow::anyhow!(
+            "ATLAS_RATE_LIMIT_RPM must be a whole number of requests per minute (0 = off), got {raw:?}"
+        )
+    })
+}
+
+#[cfg(test)]
+mod rate_limit_rpm_tests {
+    use super::rate_limit_rpm;
+
+    #[test]
+    fn only_a_number_or_nothing_is_accepted() {
+        assert_eq!(rate_limit_rpm(None).unwrap(), 0);
+        for (text, rpm) in [("", 0), ("  ", 0), ("0", 0), ("600", 600), (" 600\n", 600)] {
+            assert_eq!(rate_limit_rpm(Some(text.into())).unwrap(), rpm, "{text:?}");
+        }
+        for text in ["600rpm", "6e2", "-1", "1.5", "off", "1_000", "4294967296"] {
+            assert!(rate_limit_rpm(Some(text.into())).is_err(), "{text:?}");
+        }
+    }
 }

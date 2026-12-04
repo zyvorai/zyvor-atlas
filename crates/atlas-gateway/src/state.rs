@@ -184,8 +184,9 @@ impl WorkerHealth {
 /// Distinct keys a limiter holds before it discards those of earlier minutes.
 const MAX_RATE_KEYS: usize = 10_000;
 
-/// Per-actor fixed-window rate limiter (day-2 governance). `rpm == 0` disables it. Keyed by actor id;
-/// each 60s window resets the count.
+/// Per-actor fixed-window rate limiter (day-2 governance). `rpm == 0` disables it. Keyed by a string
+/// the caller chooses (the API edges use the kind of credential plus the actor id); each 60s window
+/// resets the count.
 ///
 /// `allow()` itself stays fully in-process, synchronous, and DB-free — it's called from both the
 /// REST `axum` middleware (`auth.rs`) and the gRPC path's `tonic::Interceptor` (`grpc.rs`), and

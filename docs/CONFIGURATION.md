@@ -85,7 +85,7 @@ Intervals are seconds; `0` disables the worker unless noted. `Config` fields exc
 | `ATLAS_DEDUP_CONCURRENCY` | int >= 1 | `1` | no | Dedup-estimate scans allowed to run at once. See [DEDUP_ESTIMATE.md](DEDUP_ESTIMATE.md). |
 | `ATLAS_JOB_LEASE_SECS` | int >= 10 | `60` | no | How long another replica's `running` job may go without a heartbeat before it is failed as interrupted. Use the same value on every replica. See [HA.md](HA.md). |
 | `ATLAS_LOGIN_RATE_LIMIT_PER_MIN` | int | `10` | no | Failed console sign-ins per minute per source address and username; five times that per address across usernames. `0` disables. The address is the TCP peer, so callers behind one proxy share it. |
-| `ATLAS_RATE_LIMIT_RPM` | int | `0` (off) | no | Per-actor requests per minute. DB-backed and cross-replica on Postgres, per-pod on SQLite. See [HA.md](HA.md). |
+| `ATLAS_RATE_LIMIT_RPM` | int | `0` (off) | no | Per-actor requests per minute; console sign-ins, service tokens and identity-provider tokens are counted apart even under one name. Blank is off; any other non-number stops startup. DB-backed and cross-replica on Postgres, per-pod on SQLite. See [HA.md](HA.md). |
 | `ATLAS_RATE_LIMIT_SYNC_SECS` | int | `2` | no | How often replicas share rate-limit counts through the database (also used by the MCP budgets). |
 | `ATLAS_BACKUP_KEEP` | int | `0` (unlimited) | no | Default backups retained per volume; overridable per request. |
 | `ATLAS_BACKUP_MAX_AGE_SECS` | int | `0` (no limit) | no | Default maximum backup age; overridable per request. |

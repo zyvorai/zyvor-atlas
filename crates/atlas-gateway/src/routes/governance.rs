@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use atlas_common::{ids, AppError, AppResult};
 
 use super::object_store::ListBackupsQuery;
-use crate::auth::Actor;
+use crate::auth::{Actor, MintAuthority, TokenIssuer};
 use crate::login_guard;
 use crate::state::AppState;
 
@@ -647,6 +647,7 @@ fn validate_resource_scope(
 pub(crate) async fn issue_token(
     State(s): State<AppState>,
     Extension(actor): Extension<Actor>,
+    Extension(authority): Extension<MintAuthority>,
     Json(body): Json<IssueTokenBody>,
 ) -> AppResult<(StatusCode, Json<Value>)> {
     crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_ADMIN)?;
@@ -674,7 +675,22 @@ pub(crate) async fn issue_token(
         Some(b) if b > 0 => Some(b),
         _ => None,
     };
-    let (token, exp, jti) = crate::auth::mint_agent_token(
+    let issuer = match authority {
+        MintAuthority::Unbound => None,
+        MintAuthority::Inherited(issuer) => Some(issuer),
+        MintAuthority::ConsoleUser(user) => {
+            let stamp = atlas_inventory::users::admin_grant(&s.pool, &user)
+                .await
+                .map_err(|e| AppError::Database(e.to_string()))?
+                .ok_or_else(|| AppError::Forbidden(format!("'{user}' is no longer an admin")))?;
+            Some(TokenIssuer {
+                user: user.to_lowercase(),
+                stamp,
+            })
+        }
+    };
+    let bound_to = issuer.as_ref().map(|i| i.user.clone());
+    let (token, exp, jti) = crate::auth::mint_issued_token(
         &s.config.jwt_secret,
         &body.subject,
         &role,
@@ -683,6 +699,7 @@ pub(crate) async fn issue_token(
         &tools,
         scope.as_ref(),
         workspace_bytes,
+        issuer,
     )?;
     let _ = atlas_inventory::audit::record(
         &s.pool,
@@ -694,7 +711,8 @@ pub(crate) async fn issue_token(
         "ok",
         Some(
             json!({ "role": role, "tenant_id": tenant_id, "ttl_secs": ttl_secs, "jti": jti,
-                     "tools": tools, "scope": scope, "workspace_bytes": workspace_bytes }),
+                     "tools": tools, "scope": scope, "workspace_bytes": workspace_bytes,
+                     "bound_to": bound_to }),
         ),
         None,
     )
@@ -704,7 +722,8 @@ pub(crate) async fn issue_token(
         Json(json!({
             "token": token, "jti": jti, "subject": body.subject, "role": role, "tenant_id": tenant_id,
             "level": crate::auth::role_level(&role), "expires_at": exp, "ttl_secs": ttl_secs,
-            "tools": tools, "scope": scope, "workspace_bytes": workspace_bytes
+            "tools": tools, "scope": scope, "workspace_bytes": workspace_bytes,
+            "bound_to": bound_to
         })),
     ))
 }

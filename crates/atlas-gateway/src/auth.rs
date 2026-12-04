@@ -54,6 +54,70 @@ pub struct Claims {
     /// deleting or demoting the user, or changing the password, ends the token (see `session`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
+    /// Set on tokens minted by a console admin user, and on tokens minted with those: the token
+    /// ends when that user is demoted, disabled or deleted (see `session`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issuer: Option<TokenIssuer>,
+}
+
+/// The console admin a token was minted on the authority of (see [`Claims::issuer`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokenIssuer {
+    pub user: String,
+    /// The user's admin grant at the time, replaced when the grant is withdrawn.
+    pub stamp: String,
+}
+
+/// What kind of credential a caller presented. The per-actor request limit counts each kind apart,
+/// so that, say, a service token with subject `admin` does not spend the console admin's budget.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CallerKind {
+    Anonymous,
+    /// The `ATLAS_BOOTSTRAP_ADMIN_TOKEN` shared secret.
+    Bootstrap,
+    /// An identity-provider access token (MCP only).
+    External,
+    /// A console password sign-in.
+    Console,
+    /// Any other Atlas-signed token: service, agent and SSO tokens.
+    Token,
+}
+
+impl CallerKind {
+    pub(crate) fn rate_key(self, actor_id: &str) -> String {
+        match self {
+            Self::Anonymous => format!("anon:{actor_id}"),
+            Self::Bootstrap => format!("boot:{actor_id}"),
+            Self::External => format!("idp:{actor_id}"),
+            // Usernames are matched without regard to case; one account, one budget.
+            Self::Console => format!("console:{}", actor_id.to_lowercase()),
+            Self::Token => format!("token:{actor_id}"),
+        }
+    }
+}
+
+/// Whose authority a token minted by the current caller rests on (request extension).
+#[derive(Debug, Clone)]
+pub(crate) enum MintAuthority {
+    /// Not a console user's: the bootstrap admin, the bootstrap secret, SSO, a service token that
+    /// is itself unbound, or auth disabled.
+    Unbound,
+    /// A console user's own password session.
+    ConsoleUser(String),
+    /// A token that is itself bound; what it mints stays bound to the same user.
+    Inherited(TokenIssuer),
+}
+
+impl MintAuthority {
+    fn of(claims: &Claims) -> Self {
+        match (&claims.session, &claims.issuer) {
+            (Some(s), _) if crate::session::is_user_session(s) => {
+                Self::ConsoleUser(claims.sub.clone())
+            }
+            (_, Some(issuer)) => Self::Inherited(issuer.clone()),
+            _ => Self::Unbound,
+        }
+    }
 }
 
 /// Which resources an agent token may name, beyond which tools it may call. Each list holds exact ids
@@ -273,6 +337,32 @@ pub fn mint_agent_token(
     scope: Option<&ResourceScope>,
     workspace_bytes: Option<i64>,
 ) -> atlas_common::AppResult<(String, usize, String)> {
+    mint_issued_token(
+        secret,
+        subject,
+        role,
+        tenant_id,
+        ttl_secs,
+        tools,
+        scope,
+        workspace_bytes,
+        None,
+    )
+}
+
+/// [`mint_agent_token`] bound to the console admin it was minted by (see [`Claims::issuer`]).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn mint_issued_token(
+    secret: &str,
+    subject: &str,
+    role: &str,
+    tenant_id: &str,
+    ttl_secs: u64,
+    tools: &[String],
+    scope: Option<&ResourceScope>,
+    workspace_bytes: Option<i64>,
+    issuer: Option<TokenIssuer>,
+) -> atlas_common::AppResult<(String, usize, String)> {
     sign(
         secret,
         Claims {
@@ -285,6 +375,7 @@ pub fn mint_agent_token(
             scope: scope.filter(|s| !s.is_empty()).cloned(),
             workspace_bytes: workspace_bytes.filter(|b| *b > 0),
             session: None,
+            issuer,
         },
         ttl_secs,
     )
@@ -311,6 +402,7 @@ pub(crate) fn mint_session_token(
             scope: None,
             workspace_bytes: None,
             session: Some(session),
+            issuer: None,
         },
         ttl_secs,
     )
@@ -405,8 +497,9 @@ pub async fn auth_middleware(
     next: Next,
 ) -> Response {
     // Resolve the actor: anonymous when auth is disabled, else a valid non-revoked Bearer token.
-    let actor = if !state.config.auth_required {
-        Actor::anonymous()
+    let mut authority = MintAuthority::Unbound;
+    let (actor, kind) = if !state.config.auth_required {
+        (Actor::anonymous(), CallerKind::Anonymous)
     } else {
         let token = req
             .headers()
@@ -440,7 +533,7 @@ pub async fn auth_middleware(
             .as_deref()
             .is_some_and(|boot| constant_time_eq(boot.as_bytes(), token.as_bytes()))
         {
-            Actor {
+            let actor = Actor {
                 id: "bootstrap".into(),
                 role: "admin".into(),
                 tenant_id: default_tenant(),
@@ -448,7 +541,8 @@ pub async fn auth_middleware(
                 scope: None,
                 workspace_bytes: None,
                 jti: String::new(),
-            }
+            };
+            (actor, CallerKind::Bootstrap)
         } else if let Some(idp) = state
             .mcp_idp
             .as_ref()
@@ -478,7 +572,7 @@ pub async fn auth_middleware(
                             Err(e) => tracing::warn!("token revocation check failed: {e}"),
                         }
                     }
-                    Actor {
+                    let actor = Actor {
                         id: id.actor_id,
                         role: id.role.to_string(),
                         tenant_id: id.tenant_id,
@@ -486,7 +580,8 @@ pub async fn auth_middleware(
                         scope: None,
                         workspace_bytes: None,
                         jti: id.jti,
-                    }
+                    };
+                    (actor, CallerKind::External)
                 }
                 Err(crate::idp_token::IdpError::InsufficientScope) => {
                     return insufficient_scope(mcp_challenge(
@@ -533,7 +628,7 @@ pub async fn auth_middleware(
                             Err(e) => tracing::warn!("token revocation check failed: {e}"),
                         }
                     }
-                    Actor {
+                    let actor = Actor {
                         id: id.actor_id,
                         role: id.role.to_string(),
                         tenant_id: id.tenant_id,
@@ -541,7 +636,8 @@ pub async fn auth_middleware(
                         scope: None,
                         workspace_bytes: None,
                         jti: id.jti,
-                    }
+                    };
+                    (actor, CallerKind::External)
                 }
                 Err(crate::mcp_introspect::IntroError::InsufficientScope) => {
                     return insufficient_scope(mcp_challenge(
@@ -622,7 +718,35 @@ pub async fn auth_middleware(
                             }
                         }
                     }
-                    Actor {
+                    if let Some(issuer) = &data.claims.issuer {
+                        match crate::session::issuer_is_current(&state, issuer).await {
+                            Ok(true) => {}
+                            Ok(false) => {
+                                return unauthorized(
+                                    crate::session::ISSUER_ENDED,
+                                    mcp_challenge(
+                                        &state,
+                                        mcp_headers.as_ref(),
+                                        crate::oauth_resource::ChallengeKind::InvalidToken,
+                                    ),
+                                )
+                            }
+                            // Fails closed, like the session check above.
+                            Err(e) => {
+                                tracing::warn!("token issuer check failed: {e:#}");
+                                return atlas_common::AppError::Unavailable(
+                                    "could not check the token issuer, try again".into(),
+                                )
+                                .into_response();
+                            }
+                        }
+                    }
+                    authority = MintAuthority::of(&data.claims);
+                    let kind = match data.claims.session {
+                        Some(_) => CallerKind::Console,
+                        None => CallerKind::Token,
+                    };
+                    let actor = Actor {
                         id: data.claims.sub,
                         role: data.claims.role,
                         tenant_id: data.claims.tenant_id,
@@ -630,7 +754,8 @@ pub async fn auth_middleware(
                         scope: data.claims.scope,
                         workspace_bytes: data.claims.workspace_bytes,
                         jti: data.claims.jti,
-                    }
+                    };
+                    (actor, kind)
                 }
                 Err(e) => {
                     return unauthorized(
@@ -653,11 +778,12 @@ pub async fn auth_middleware(
     }
 
     // Rate limit per actor (day-2 governance; disabled unless ATLAS_RATE_LIMIT_RPM > 0).
-    if !state.rate.allow(&actor.id) {
+    if !state.rate.allow(&kind.rate_key(&actor.id)) {
         return too_many_requests(&actor.id);
     }
 
     req.extensions_mut().insert(actor);
+    req.extensions_mut().insert(authority);
     next.run(req).await
 }
 
@@ -817,6 +943,34 @@ fn too_many_requests(actor: &str) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rate_keys_keep_kinds_of_caller_apart() {
+        let keys: Vec<String> = [
+            CallerKind::Anonymous,
+            CallerKind::Bootstrap,
+            CallerKind::External,
+            CallerKind::Console,
+            CallerKind::Token,
+        ]
+        .iter()
+        .map(|k| k.rate_key("admin"))
+        .collect();
+        let distinct: std::collections::HashSet<&String> = keys.iter().collect();
+        assert_eq!(distinct.len(), keys.len(), "{keys:?}");
+        assert_eq!(
+            CallerKind::Console.rate_key("Dana"),
+            CallerKind::Console.rate_key("dana")
+        );
+        // The login and MCP budgets share the counter table; a subject cannot name their keys.
+        for k in [CallerKind::Token, CallerKind::External] {
+            let key = k.rate_key("login:src:127.0.0.1");
+            assert!(
+                !key.starts_with("login:") && !key.starts_with("mcp:"),
+                "{key}"
+            );
+        }
+    }
 
     #[test]
     fn argon2_hash_round_trips() {
