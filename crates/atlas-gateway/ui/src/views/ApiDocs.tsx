@@ -127,7 +127,7 @@ export default function ApiDocs() {
             <code className="at-terminal-inline">ATLAS_AUTH_REQUIRED=1</code>.
           </p>
           <TerminalPane title="error.json" chrome>
-            {colorizeJson(`{\n  "error": {\n    "code": "not_found",\n    "message": "volume missing"\n  }\n}`)}
+            {colorizeJson(`{\n  "error": {\n    "code": "NOT_FOUND",\n    "message": "not found: volume vol_missing"\n  }\n}`)}
           </TerminalPane>
           <p className="mt-3.5">
             gRPC on <code className="at-terminal-inline">ATLAS_GRPC_ADDR</code> (default{" "}

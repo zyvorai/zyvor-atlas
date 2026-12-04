@@ -392,8 +392,13 @@ enum Command {
         #[arg(long)]
         name: Option<String>,
     },
-    /// DELETE /api/atlas/v1/volumes/{id}
-    DeleteVolume { id: String },
+    /// DELETE /api/atlas/v1/volumes/{id} (admin; production-class volumes also need `--yes`)
+    DeleteVolume {
+        id: String,
+        /// Confirm the deletion of a production-class (protected) volume.
+        #[arg(long)]
+        yes: bool,
+    },
     /// POST /api/atlas/v1/snapshots/{id}/clone
     CloneSnapshot {
         snapshot_id: String,
@@ -1261,9 +1266,9 @@ async fn main() -> Result<()> {
             format!("/api/atlas/v1/volumes/{volume_id}/snapshots"),
             Some(serde_json::json!({ "name": name })),
         ),
-        Command::DeleteVolume { id } => (
+        Command::DeleteVolume { id, yes } => (
             "DELETE",
-            format!("/api/atlas/v1/volumes/{id}?confirm=true"),
+            format!("/api/atlas/v1/volumes/{id}?confirm={yes}"),
             None,
         ),
         Command::CloneSnapshot {

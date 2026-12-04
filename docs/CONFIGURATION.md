@@ -23,7 +23,7 @@ Read by `atlas-gateway` through `Config::from_env()` in [`crates/atlas-common/sr
 | `ATLAS_GRPC_ADDR` | host:port | `127.0.0.1:5111` | no | gRPC listen address; an empty value disables the gRPC edge. |
 | `ATLAS_DATABASE_URL` | URL | `sqlite://atlas.db?mode=rwc` | no | `sqlite://...` or `postgres://...`, chosen by URL scheme at startup (Postgres for HA). May embed a password. See [HA.md](HA.md). **(sensitive)** |
 | `ATLAS_KUBECONFIG` | path | empty (default kube resolution) | no | Explicit kubeconfig for the live Kubernetes driver. |
-| `ATLAS_AUTH_REQUIRED` | bool | off | no | When on, protected REST routes and gRPC need a valid JWT. Startup is refused if `ATLAS_JWT_SECRET` is the dev default or under 32 bytes, or `ATLAS_ADMIN_PASSWORD` is the dev default or under 12 characters. |
+| `ATLAS_AUTH_REQUIRED` | bool | off | no | `1`/`true`/`yes`/`on` or `0`/`false`/`no`/`off`, any case; any other non-empty value counts as on (the same holds for `ATLAS_DISABLE_HTTP`). When on, protected REST routes and gRPC need a valid JWT. Startup is refused if `ATLAS_JWT_SECRET` is the dev default or under 32 bytes, or `ATLAS_ADMIN_PASSWORD` is the dev default or under 12 characters. |
 | `ATLAS_JWT_SECRET` | string | shipped dev value | yes when auth is required | HS256 signing secret for Atlas-issued tokens. See [SECRETS.md](SECRETS.md). **(secret)** |
 | `ATLAS_JWT_SECRET_PREVIOUS` | string | unset | no | Outgoing secret, accepted only to validate tokens (never to mint) during a rotation window. **(secret)** |
 | `ATLAS_BOOTSTRAP_ADMIN_TOKEN` | string | unset | no | One-shot raw admin bearer, accepted only when auth is required, so a fresh deploy can mint real service-account tokens; unset it afterwards. **(secret)** |
@@ -83,6 +83,8 @@ Intervals are seconds; `0` disables the worker unless noted. `Config` fields exc
 | `ATLAS_IMPORT_TIMEOUT_SECS` | int | `86400` | no | Ceiling for an `image.import` job. See [IMAGE_IMPORT.md](IMAGE_IMPORT.md). |
 | `ATLAS_IMPORT_CONCURRENCY` | int >= 1 | `2` | no | Image imports allowed to run at once. |
 | `ATLAS_DEDUP_CONCURRENCY` | int >= 1 | `1` | no | Dedup-estimate scans allowed to run at once. See [DEDUP_ESTIMATE.md](DEDUP_ESTIMATE.md). |
+| `ATLAS_JOB_LEASE_SECS` | int >= 10 | `60` | no | How long another replica's `running` job may go without a heartbeat before it is failed as interrupted. Use the same value on every replica. See [HA.md](HA.md). |
+| `ATLAS_LOGIN_RATE_LIMIT_PER_MIN` | int | `10` | no | Failed console sign-ins per minute per source address and username; five times that per address across usernames. `0` disables. The address is the TCP peer, so callers behind one proxy share it. |
 | `ATLAS_RATE_LIMIT_RPM` | int | `0` (off) | no | Per-actor requests per minute. DB-backed and cross-replica on Postgres, per-pod on SQLite. See [HA.md](HA.md). |
 | `ATLAS_RATE_LIMIT_SYNC_SECS` | int | `2` | no | How often replicas share rate-limit counts through the database (also used by the MCP budgets). |
 | `ATLAS_BACKUP_KEEP` | int | `0` (unlimited) | no | Default backups retained per volume; overridable per request. |
@@ -197,7 +199,7 @@ Read inside `atlas-native` (bin `atlas-native-node`). The node's own configurati
 
 | Variable | Type | Default | Required | Meaning |
 |---|---|---|---|---|
-| `ATLAS_NATIVE_DATA_AUTH` | bool (`1` only) | off | no | The node's data-plane client requires authentication (`data_client_auth`, `node.rs`). See [NATIVE_METADATA.md](NATIVE_METADATA.md). |
+| `ATLAS_NATIVE_DATA_AUTH` | bool (any value but empty/`0`/`false`/`no`/`off` is on) | off | no | The node's data-plane client requires authentication (`data_client_auth`, `node.rs`). See [NATIVE_METADATA.md](NATIVE_METADATA.md). |
 | `ATLAS_NATIVE_DATA_TOKEN` | string | unset | see `node.rs` | Token for the data-plane client (`data_client_auth`, `crates/atlas-native/src/node.rs`). **(secret)** |
 | `ATLAS_NATIVE_FAILURE_RESTARTS` | int | `3` | no | Restarts each failed component may ask for within the window; `0` asks for none. Must be a whole number or startup fails (`restart.rs`). |
 | `ATLAS_NATIVE_FAILURE_WINDOW_SECS` | int | `3600` | no | Window in which restarts are counted. |

@@ -44,7 +44,8 @@ Remaining for a full multi-replica cutover (one Phase C item):
 | **Retry backoff** | `next_attempt_at` is honored by recovery + poller (jobs are not fired early after a crash). |
 | **Atomic claim** | `try_claim` stamps `locked_by` / `locked_at` and flips state to `running` so channel + poller races cannot double-execute. Verified on real Postgres, not just SQLite. |
 | **Stale reclaim** | `ATLAS_JOB_STALE_SECS` (default `900`) re-queues `running` jobs whose lock is older than the threshold (hard kill without boot recovery). |
-| **Boot recovery** | Interrupted `running` → `failed` (fail-safe); due queued work is re-enqueued. |
+| **Job heartbeat** | The executing replica renews `locked_at` every sixth of `ATLAS_JOB_LEASE_SECS` (default `60`, minimum `10`; set the same on every replica). |
+| **Boot recovery** | Interrupted `running` → `failed` (fail-safe); due queued work is re-enqueued. A job is taken to be interrupted when it has no lock, or its lock has been silent for a whole lease, so another replica's running job is left alone and a restart reports its own interrupted jobs up to about a lease later. While rolling out from a release without heartbeats, an old replica's job that runs longer than the lease is still failed by a new one. |
 | **Leader lease** | `leader_lease` table gates monitor / scheduler / DataBridge reconciler so only one holder schedules. Design was already portable (an atomic conditional `ON CONFLICT ... DO UPDATE ... WHERE` upsert) — only needed dialect translation, not a redesign. |
 
 ## What still blocks multi-replica

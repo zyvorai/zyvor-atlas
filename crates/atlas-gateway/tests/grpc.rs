@@ -239,6 +239,7 @@ async fn grpc_enforces_jwt_when_auth_required() {
         tools: Vec::new(),
         scope: None,
         workspace_bytes: None,
+        session: None,
     };
     let token = encode(
         &Header::default(),

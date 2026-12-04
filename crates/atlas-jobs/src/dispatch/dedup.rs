@@ -279,4 +279,39 @@ mod tests {
         }
         assert_ne!(state_of(&pool, "j_scan").await, "running");
     }
+
+    #[tokio::test]
+    async fn a_running_job_keeps_its_lease_while_another_engine_watches() {
+        let pool = migrated_pool().await;
+        let started = Arc::new(AtomicBool::new(false));
+        let dropped = Arc::new(AtomicBool::new(false));
+        let registry = Arc::new(DriverRegistry::new());
+        registry.register(Arc::new(SlowDriver {
+            started: started.clone(),
+            dropped: dropped.clone(),
+        }));
+        let options = JobEngineOptions {
+            poll_secs: 0,
+            stale_secs: 0,
+            lease: Duration::from_secs(1),
+        };
+        let owner = JobEngine::start_with(pool.clone(), None, options);
+        owner.set_driver_registry(registry);
+        let spec = crate::JobSpec::DedupEstimate {
+            pool_id: "p".into(),
+            pool_name: "tank".into(),
+            backend_id: "bkd_slow".into(),
+            max_bytes: 1,
+            block_size: 4096,
+            max_secs: 600,
+        };
+        owner.enqueue("j_long", "t", "me", spec, None).await.unwrap();
+        wait_until("the scan to start", || started.load(Ordering::SeqCst)).await;
+
+        let _watcher = JobEngine::start_with(pool.clone(), None, options);
+        // Several leases: only the owner's heartbeat keeps the job from being failed.
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        assert_eq!(state_of(&pool, "j_long").await, "running");
+        assert!(owner.cancel_job("j_long").await.unwrap());
+    }
 }

@@ -708,14 +708,24 @@ pub async fn build_state(config: Config, opts: BuildOptions) -> Result<AppState>
     // Start the async job engine (write path) over the same pool + k8s driver.
     // Durable DB poller (ATLAS_JOB_POLL_SECS) keeps queued work alive across channel loss;
     // tests leave poll_secs=0 so only explicit enqueues/recovery drive the worker.
+    let job_defaults = atlas_jobs::JobEngineOptions::default();
     let jobs = atlas_jobs::JobEngine::start_with(
         pool.clone(),
         k8s.clone(),
         atlas_jobs::JobEngineOptions {
             poll_secs: config.job_poll_secs,
             stale_secs: config.job_stale_secs,
+            // How long another replica's running job may go without a heartbeat before it is
+            // taken to be interrupted. Kept out of `Config`, like the other optional knobs here.
+            lease: std::env::var("ATLAS_JOB_LEASE_SECS")
+                .ok()
+                .and_then(|v| v.trim().parse::<u64>().ok())
+                .map(|secs| std::time::Duration::from_secs(secs.max(10)))
+                .unwrap_or(job_defaults.lease),
         },
     );
+    // A maintenance pause outlives the process: report it from the first request.
+    jobs.refresh_paused().await?;
 
     // `image.import` writes volume data through the drivers directly; the registry is shared, so
     // backends registered later are visible to it too.
@@ -731,6 +741,12 @@ pub async fn build_state(config: Config, opts: BuildOptions) -> Result<AppState>
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(2);
+    // Failed console sign-ins allowed per minute per source and username (0 = off). On by
+    // default, and a value that does not parse keeps the default.
+    let login_per_min: u32 = std::env::var("ATLAS_LOGIN_RATE_LIMIT_PER_MIN")
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(crate::login_guard::DEFAULT_PER_MIN);
     // OIDC/SSO: discover the issuer now (once) if configured; `None` on any failure just means
     // no "Sign in with SSO" button, not a failed startup.
     let oidc = crate::state::build_oidc_runtime(&config).await;
@@ -758,6 +774,7 @@ pub async fn build_state(config: Config, opts: BuildOptions) -> Result<AppState>
         jobs,
         workers: crate::state::WorkerHealth::default(),
         rate: crate::state::RateLimiter::new(rpm),
+        login: crate::login_guard::LoginThrottle::new(login_per_min),
         oidc,
         public_url,
         mcp_idp,
@@ -933,6 +950,14 @@ pub async fn build_state(config: Config, opts: BuildOptions) -> Result<AppState>
         std::env::var("HOSTNAME").unwrap_or_else(|_| "gateway".into()),
         std::process::id()
     );
+    for limiter in state.login.shared_limiters() {
+        crate::state::spawn_rate_limit_sync(
+            state.pool.clone(),
+            limiter,
+            replica_id.clone(),
+            rate_limit_sync_secs,
+        );
+    }
     crate::state::spawn_rate_limit_sync(
         state.pool.clone(),
         state.rate.clone(),

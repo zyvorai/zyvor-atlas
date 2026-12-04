@@ -1,7 +1,9 @@
 // Copyright (c) 2026 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
+use std::net::SocketAddr;
+
 use axum::{
-    extract::{Path, Query, State},
+    extract::{ConnectInfo, Path, Query, State},
     http::StatusCode,
     Extension, Json,
 };
@@ -12,6 +14,7 @@ use atlas_common::{ids, AppError, AppResult};
 
 use super::object_store::ListBackupsQuery;
 use crate::auth::Actor;
+use crate::login_guard;
 use crate::state::AppState;
 
 // ---- policies ----
@@ -172,9 +175,11 @@ pub(crate) struct LoginBody {
 }
 
 /// `POST /auth/login` — exchange console username/password for a JWT.
-/// Checks admin-created `console_users` first, then the bootstrap env admin.
+/// Checks admin-created `console_users` first, then the bootstrap env admin. Throttled and audited
+/// by `login_guard`.
 pub(crate) async fn login(
     State(s): State<AppState>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     Json(body): Json<LoginBody>,
 ) -> AppResult<(StatusCode, Json<Value>)> {
     if body.username.trim().is_empty() || body.password.is_empty() {
@@ -185,28 +190,49 @@ pub(crate) async fn login(
     const MAX_TTL: u64 = 90 * 24 * 3600;
     let ttl_secs = body.ttl_secs.unwrap_or(86_400).clamp(60, MAX_TTL);
     let user = body.username.trim();
+    let peer = peer.map(|Extension(ConnectInfo(addr))| addr);
+
+    let Some(attempt) = s.login.begin(peer, user) else {
+        s.login
+            .audit_denied(&s.pool, peer, user, login_guard::RATE_LIMITED)
+            .await;
+        return Ok((
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({ "error": {
+                "code": "RATE_LIMITED",
+                "message": "too many failed sign-in attempts, wait a minute and try again"
+            } })),
+        ));
+    };
 
     // 1) DB console users (admin-created, with privilege level).
-    if let Some((hash, role, tenant_id)) =
-        atlas_inventory::users::credentials_for_login(&s.pool, user)
-            .await
-            .map_err(|e| AppError::Database(e.to_string()))?
+    if let Some(found) = atlas_inventory::users::credentials_for_login(&s.pool, user)
+        .await
+        .map_err(|e| AppError::Database(e.to_string()))?
     {
-        if !crate::auth::verify_password_hash(&body.password, &hash) {
-            return Err(AppError::Auth("invalid username or password".into()));
+        if !crate::auth::verify_password_hash(&body.password, &found.password_hash) {
+            return Err(reject_login(&s, peer, user).await);
         }
+        s.login.succeeded(attempt);
         // Transparently upgrade legacy `sha256$...` hashes to Argon2 on successful login — no
         // forced password reset, but the weak legacy format is retired the next time each user
         // authenticates rather than persisting indefinitely.
-        if !hash.starts_with('$') {
+        if !found.password_hash.starts_with('$') {
             let upgraded = crate::auth::hash_password(&body.password);
-            if let Err(e) =
-                atlas_inventory::users::update(&s.pool, user, None, Some(&upgraded), None).await
+            if let Err(e) = atlas_inventory::users::rehash_password(
+                &s.pool,
+                user,
+                &found.password_hash,
+                &upgraded,
+            )
+            .await
             {
                 tracing::warn!("failed to upgrade legacy password hash for '{user}': {e}");
             }
         }
-        return mint_login_response(&s, user, &role, &tenant_id, ttl_secs).await;
+        let session = crate::session::user_session(&found.session_stamp);
+        return mint_login_response(&s, user, &found.role, &found.tenant_id, ttl_secs, session)
+            .await;
     }
 
     // 2) Bootstrap env admin (default admin / Admin@321).
@@ -217,21 +243,50 @@ pub(crate) async fn login(
         &s.config.admin_password,
     );
     if !ok {
-        return Err(AppError::Auth("invalid username or password".into()));
+        return Err(reject_login(&s, peer, user).await);
     }
+    s.login.succeeded(attempt);
+    let session = crate::session::bootstrap_session(
+        &s.config.jwt_secret,
+        &s.config.admin_username,
+        &s.config.admin_password,
+    );
     // Bootstrap admin is platform-wide (admin role bypasses tenant scoping regardless).
-    mint_login_response(&s, &s.config.admin_username, "admin", "global", ttl_secs).await
+    mint_login_response(
+        &s,
+        &s.config.admin_username,
+        "admin",
+        "global",
+        ttl_secs,
+        session,
+    )
+    .await
 }
 
-pub(crate) async fn mint_login_response(
+/// Audit a wrong username or password and answer it.
+async fn reject_login(s: &AppState, peer: Option<SocketAddr>, user: &str) -> AppError {
+    s.login
+        .audit_denied(&s.pool, peer, user, login_guard::BAD_CREDENTIALS)
+        .await;
+    AppError::Auth("invalid username or password".into())
+}
+
+async fn mint_login_response(
     s: &AppState,
     subject: &str,
     role: &str,
     tenant_id: &str,
     ttl_secs: u64,
+    session: String,
 ) -> AppResult<(StatusCode, Json<Value>)> {
-    let (token, exp, jti) =
-        crate::auth::mint_token(&s.config.jwt_secret, subject, role, tenant_id, ttl_secs)?;
+    let (token, exp, jti) = crate::auth::mint_session_token(
+        &s.config.jwt_secret,
+        subject,
+        role,
+        tenant_id,
+        ttl_secs,
+        session,
+    )?;
     let _ = atlas_inventory::audit::record(
         &s.pool,
         None,

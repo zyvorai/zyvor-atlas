@@ -396,8 +396,10 @@ async fn protect(
 /// lock a snapshot for 24 hours. At most one per volume per `COOLDOWN` so a long attack (or a
 /// false positive) cannot pin unbounded capacity.
 pub fn spawn_autoprotect(s: AppState) {
+    // Case-insensitive, so `TRUE` does not silently leave protection off. An unrecognised value
+    // stays off: this worker creates retention-locked snapshots, which cannot be undone.
     if !std::env::var("ATLAS_RANSOMWARE_AUTOPROTECT")
-        .is_ok_and(|v| matches!(v.as_str(), "1" | "true" | "yes"))
+        .is_ok_and(|v| atlas_common::config::parse_bool(&v) == Some(true))
     {
         return;
     }

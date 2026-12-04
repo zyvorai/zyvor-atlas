@@ -9,6 +9,17 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Fixed (gateway: sign-in, sessions and the job engine)
+
+- A console password session now ends when its user is disabled, deleted, given another role or a new password (the bootstrap admin's when `ATLAS_ADMIN_PASSWORD` changes). Tokens issued before this release are not covered: they run out at their expiry, or rotate `ATLAS_JWT_SECRET`.
+- Revoked tokens were forgotten after 30 days although a token can live 90; revocations are now kept 91 days.
+- `ATLAS_AUTH_REQUIRED=TRUE` (or `Yes`, `on`) left authentication off. It, `ATLAS_DISABLE_HTTP` and `ATLAS_NATIVE_DATA_AUTH` now ignore case, and an unrecognised value turns them on. `ATLAS_RANSOMWARE_AUTOPROTECT` ignores case too.
+- `POST /auth/login` is rate limited for failed attempts (`ATLAS_LOGIN_RATE_LIMIT_PER_MIN`, default 10) and failures are audited.
+- A second Postgres replica marked the first one's running jobs as failed. Running jobs now send heartbeats (`ATLAS_JOB_LEASE_SECS`), so an interrupted job is reported failed after about a lease instead of at once.
+- The maintenance pause was lost on restart and applied to one replica only. It is now stored in the database (migration `0043`).
+- `atlasctl delete-volume` always confirmed. Production-class volumes now need `--yes`.
+- The console no longer asks to "paste a token" on the sign-in page; the README no longer says sign-in is not required.
+
 ### Fixed (gateway: databases from earlier releases refused to start)
 
 - The gateway did not start on a SQLite or Postgres database created by 0.5.0 to 0.13.4: `migration 1 was previously applied but has been modified`. Relicensing had changed the SPDX line in migration files, which `sqlx` checksums. A recorded checksum that equals a migration under a released licence line (`LicenseRef-Zyvor-Production-1.0` or `Apache-2.0`) is now accepted; any other difference is still refused. The database is not rewritten.

@@ -54,8 +54,8 @@ http.interceptors.response.use(
       if (entered) {
         useUi.getState().signOut(
           token
-            ? "Your previous session ended — paste a token to continue."
-            : "This gateway requires a bearer token.",
+            ? "Your previous session ended. Sign in again to continue."
+            : "This gateway requires you to sign in.",
         );
         clearToasts();
       }

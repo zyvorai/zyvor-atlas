@@ -155,3 +155,16 @@ describe("watchJob", () => {
     vi.unstubAllGlobals();
   });
 });
+
+describe("the hint after a refused session", () => {
+  // The sign-in page takes a username and password: it has nowhere to paste a token.
+  it("asks to sign in again, not to paste a token", async () => {
+    useUi.getState().setToken("a.b.c", false);
+    useUi.getState().enter(false);
+    await expect(
+      http.get("/jobs", { adapter: () => Promise.reject({ response: { status: 401 } }) }),
+    ).rejects.toBeTruthy();
+    expect(useUi.getState().entered).toBe(false);
+    expect(useUi.getState().sessionHint).toBe("Your previous session ended. Sign in again to continue.");
+  });
+});

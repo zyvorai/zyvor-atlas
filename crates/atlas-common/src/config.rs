@@ -11,6 +11,28 @@ const DEV_JWT_DEFAULT: &str = "atlas-dev-jwt-secret-change-me-please-32b";
 /// `secretKeyRef` (see `deploy/k8s/atlas-gateway*.yaml`), never this literal.
 const DEV_ADMIN_PASSWORD_DEFAULT: &str = "Admin@321";
 
+/// A boolean setting: `1`/`true`/`yes`/`on` or `0`/`false`/`no`/`off`, in any case, surrounding
+/// whitespace ignored. An empty value is off. `None` for anything else.
+pub fn parse_bool(value: &str) -> Option<bool> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Some(true),
+        "" | "0" | "false" | "no" | "off" => Some(false),
+        _ => None,
+    }
+}
+
+/// A switch that turns a protection on (authentication, no plain HTTP). Unset is off. A value that
+/// is not a recognised boolean turns the protection **on**, with a warning: a typo must never
+/// leave it silently off.
+pub fn protective_flag(name: &str, value: Option<&str>) -> bool {
+    let value = value.unwrap_or_default();
+    parse_bool(value).unwrap_or_else(|| {
+        // Printed, not traced: the configuration is read before tracing is set up in some binaries.
+        eprintln!("warning: {name}={value:?} is not a boolean (1/0, true/false, yes/no, on/off); treating it as ON");
+        true
+    })
+}
+
 /// Which Ceph driver implementation the gateway wires up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CephDriverMode {
@@ -284,12 +306,16 @@ impl Config {
         let kubeconfig_path = std::env::var("ATLAS_KUBECONFIG")
             .ok()
             .filter(|s| !s.trim().is_empty());
-        let auth_required = matches!(
-            std::env::var("ATLAS_AUTH_REQUIRED")
-                .unwrap_or_default()
-                .as_str(),
-            "1" | "true" | "yes"
-        );
+        // `var_os` + lossy: a value that is not UTF-8 is unrecognised (so ON), not unset.
+        let protective = |name: &str| {
+            protective_flag(
+                name,
+                std::env::var_os(name)
+                    .map(|v| v.to_string_lossy().into_owned())
+                    .as_deref(),
+            )
+        };
+        let auth_required = protective("ATLAS_AUTH_REQUIRED");
         Self {
             bind_addr: std::env::var("ATLAS_BIND_ADDR").unwrap_or_else(|_| "127.0.0.1:5110".into()),
             grpc_addr: std::env::var("ATLAS_GRPC_ADDR").unwrap_or_else(|_| "127.0.0.1:5111".into()),
@@ -370,14 +396,7 @@ impl Config {
                     .as_str(),
                 "1" | "true" | "yes"
             ),
-            disable_http: matches!(
-                std::env::var("ATLAS_DISABLE_HTTP")
-                    .unwrap_or_default()
-                    .trim()
-                    .to_lowercase()
-                    .as_str(),
-                "1" | "true" | "yes"
-            ),
+            disable_http: protective("ATLAS_DISABLE_HTTP"),
             nfs_enable: matches!(
                 std::env::var("ATLAS_NFS_ENABLE")
                     .unwrap_or_default()
@@ -610,6 +629,37 @@ impl fmt::Debug for Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn boolean_settings_ignore_case_and_whitespace() {
+        for on in ["1", "true", "TRUE", "True", "yes", "YES", "on", " true \n"] {
+            assert_eq!(parse_bool(on), Some(true), "{on:?}");
+        }
+        for off in ["", "0", "false", "FALSE", "no", "Off"] {
+            assert_eq!(parse_bool(off), Some(false), "{off:?}");
+        }
+        assert_eq!(parse_bool("enabled"), None);
+    }
+
+    /// The only test in this crate that touches these variables, so setting them is safe.
+    #[test]
+    fn auth_required_is_never_switched_off_by_spelling() {
+        let read = |v: &str| {
+            std::env::set_var("ATLAS_AUTH_REQUIRED", v);
+            std::env::set_var("ATLAS_DISABLE_HTTP", v);
+            let c = Config::from_env();
+            (c.auth_required, c.disable_http)
+        };
+        for on in ["TRUE", "True", "Yes", "on", " 1 ", "enabled", "ture"] {
+            assert_eq!(read(on), (true, true), "{on:?}");
+        }
+        for off in ["", "0", "false", "FALSE", "no", "off"] {
+            assert_eq!(read(off), (false, false), "{off:?}");
+        }
+        std::env::remove_var("ATLAS_AUTH_REQUIRED");
+        std::env::remove_var("ATLAS_DISABLE_HTTP");
+        assert!(!Config::from_env().auth_required);
+    }
 
     #[test]
     fn validate_rejects_weak_secret_when_auth_required() {

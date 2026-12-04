@@ -59,7 +59,7 @@ pub(crate) async fn set_cordon(
 
 /// `GET /maintenance` — whether the job engine is paused (maintenance mode).
 pub(crate) async fn get_maintenance(State(s): State<AppState>) -> AppResult<Json<Value>> {
-    Ok(Json(json!({ "paused": s.jobs.is_paused() })))
+    Ok(Json(json!({ "paused": s.jobs.refresh_paused().await? })))
 }
 
 #[derive(Debug, Deserialize)]
@@ -75,7 +75,7 @@ pub(crate) async fn set_maintenance(
     Json(body): Json<MaintenanceBody>,
 ) -> AppResult<Json<Value>> {
     crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_ADMIN)?;
-    s.jobs.set_paused(body.paused);
+    s.jobs.set_paused(body.paused, &actor.id).await?;
     let _ = atlas_inventory::audit::record(
         &s.pool,
         None,

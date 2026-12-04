@@ -24,6 +24,7 @@ pub mod alerts;
 pub mod audit;
 pub mod backups;
 pub mod buckets;
+pub mod control_flags;
 pub mod databridge;
 pub mod dr;
 pub mod events;

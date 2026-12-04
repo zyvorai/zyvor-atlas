@@ -181,6 +181,9 @@ impl WorkerHealth {
     }
 }
 
+/// Distinct keys a limiter holds before it discards those of earlier minutes.
+const MAX_RATE_KEYS: usize = 10_000;
+
 /// Per-actor fixed-window rate limiter (day-2 governance). `rpm == 0` disables it. Keyed by actor id;
 /// each 60s window resets the count.
 ///
@@ -238,12 +241,28 @@ impl RateLimiter {
             Ok(g) => g,
             Err(_) => return true, // never lock out on a poisoned mutex
         };
+        // Login attempts are keyed by caller-chosen names: drop past windows before the map grows.
+        if g.len() >= MAX_RATE_KEYS {
+            g.retain(|_, (w, _)| *w == minute);
+        }
         let entry = g.entry(actor.to_string()).or_insert((minute, 0));
         if entry.0 != minute {
             *entry = (minute, 0);
         }
         entry.1 += 1;
         entry.1 <= self.rpm
+    }
+
+    /// Give back one count taken by [`Self::allow`] in the current minute.
+    pub(crate) fn refund(&self, actor: &str) {
+        let minute = Self::current_minute();
+        if let Ok(mut g) = self.windows.lock() {
+            if let Some((w, count)) = g.get_mut(actor) {
+                if *w == minute {
+                    *count = count.saturating_sub(1);
+                }
+            }
+        }
     }
 
     /// This replica's own per-actor counts for the current window — read by `spawn_rate_limit_sync`
@@ -345,6 +364,8 @@ pub struct AppState {
     pub workers: WorkerHealth,
     /// Per-actor request rate limiter (day-2 governance).
     pub rate: RateLimiter,
+    /// Brute-force protection for `POST /auth/login` (see `login_guard`).
+    pub login: crate::login_guard::LoginThrottle,
     /// OIDC/SSO login, when configured and discovery succeeded at startup.
     pub oidc: Option<Arc<OidcRuntime>>,
     /// Validated `ATLAS_PUBLIC_URL` origin (see `oauth_resource`); `None` derives the URL from the

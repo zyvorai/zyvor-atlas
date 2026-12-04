@@ -75,10 +75,14 @@ async fn main() -> anyhow::Result<()> {
         info!("atlas-gateway REST listening on http://{addr}");
         let rest_app = app.clone();
         Some(tokio::spawn(async move {
-            axum::serve(listener, rest_app)
-                .with_graceful_shutdown(shutdown_signal())
-                .await
-                .map_err(anyhow::Error::from)
+            // Connect info: the sign-in throttle counts by the caller's address.
+            axum::serve(
+                listener,
+                rest_app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .with_graceful_shutdown(shutdown_signal())
+            .await
+            .map_err(anyhow::Error::from)
         }))
     };
 
@@ -101,7 +105,7 @@ async fn main() -> anyhow::Result<()> {
         Some(tokio::spawn(async move {
             axum_server::bind_rustls(saddr, tls)
                 .handle(handle)
-                .serve(app.into_make_service())
+                .serve(app.into_make_service_with_connect_info::<SocketAddr>())
                 .await
                 .map_err(anyhow::Error::from)
         }))

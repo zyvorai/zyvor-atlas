@@ -50,6 +50,10 @@ pub struct Claims {
     /// it does not make the token MCP-only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_bytes: Option<i64>,
+    /// Set on console password sign-ins only: the account as it was at sign-in, so that disabling,
+    /// deleting or demoting the user, or changing the password, ends the token (see `session`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 /// Which resources an agent token may name, beyond which tools it may call. Each list holds exact ids
@@ -269,22 +273,61 @@ pub fn mint_agent_token(
     scope: Option<&ResourceScope>,
     workspace_bytes: Option<i64>,
 ) -> atlas_common::AppResult<(String, usize, String)> {
+    sign(
+        secret,
+        Claims {
+            sub: subject.to_string(),
+            role: role.to_string(),
+            exp: 0,
+            jti: String::new(),
+            tenant_id: tenant_id.to_string(),
+            tools: tools.to_vec(),
+            scope: scope.filter(|s| !s.is_empty()).cloned(),
+            workspace_bytes: workspace_bytes.filter(|b| *b > 0),
+            session: None,
+        },
+        ttl_secs,
+    )
+}
+
+/// An unscoped token for a console sign-in, carrying its `session` claim (see [`Claims::session`]).
+pub(crate) fn mint_session_token(
+    secret: &str,
+    subject: &str,
+    role: &str,
+    tenant_id: &str,
+    ttl_secs: u64,
+    session: String,
+) -> atlas_common::AppResult<(String, usize, String)> {
+    sign(
+        secret,
+        Claims {
+            sub: subject.to_string(),
+            role: role.to_string(),
+            exp: 0,
+            jti: String::new(),
+            tenant_id: tenant_id.to_string(),
+            tools: Vec::new(),
+            scope: None,
+            workspace_bytes: None,
+            session: Some(session),
+        },
+        ttl_secs,
+    )
+}
+
+/// Give `claims` a fresh `jti` and an expiry `ttl_secs` from now, and sign them.
+fn sign(
+    secret: &str,
+    mut claims: Claims,
+    ttl_secs: u64,
+) -> atlas_common::AppResult<(String, usize, String)> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|e| atlas_common::AppError::Internal(e.to_string()))?
         .as_secs();
-    let exp = (now + ttl_secs) as usize;
-    let jti = atlas_common::ids::token_jti();
-    let claims = Claims {
-        sub: subject.to_string(),
-        role: role.to_string(),
-        exp,
-        jti: jti.clone(),
-        tenant_id: tenant_id.to_string(),
-        tools: tools.to_vec(),
-        scope: scope.filter(|s| !s.is_empty()).cloned(),
-        workspace_bytes: workspace_bytes.filter(|b| *b > 0),
-    };
+    claims.exp = (now + ttl_secs) as usize;
+    claims.jti = atlas_common::ids::token_jti();
     let token = encode(
         &Header::default(),
         &claims,
@@ -293,7 +336,7 @@ pub fn mint_agent_token(
             .map_err(|e| atlas_common::AppError::Internal(format!("mint token: {e}")))?,
     )
     .map_err(|e| atlas_common::AppError::Internal(format!("mint token: {e}")))?;
-    Ok((token, exp, jti))
+    Ok((token, claims.exp, claims.jti))
 }
 
 /// Decode + validate an HS256 JWT, trying `secret` first and falling back to `previous_secret`
@@ -544,6 +587,39 @@ pub async fn auth_middleware(
                             }
                             Ok(false) => {}
                             Err(e) => tracing::warn!("token revocation check failed: {e}"),
+                        }
+                    }
+                    if let Some(session) = &data.claims.session {
+                        let c = &data.claims;
+                        match crate::session::is_current(
+                            &state,
+                            &c.sub,
+                            &c.role,
+                            &c.tenant_id,
+                            session,
+                        )
+                        .await
+                        {
+                            Ok(true) => {}
+                            Ok(false) => {
+                                return unauthorized(
+                                    "session has ended: sign in again",
+                                    mcp_challenge(
+                                        &state,
+                                        mcp_headers.as_ref(),
+                                        crate::oauth_resource::ChallengeKind::InvalidToken,
+                                    ),
+                                )
+                            }
+                            // Unlike the revocation list this fails closed: the account may be the
+                            // one just disabled. 503, so the client keeps its token and retries.
+                            Err(e) => {
+                                tracing::warn!("session check failed: {e:#}");
+                                return atlas_common::AppError::Unavailable(
+                                    "could not check the session, try again".into(),
+                                )
+                                .into_response();
+                            }
                         }
                     }
                     Actor {

@@ -21,7 +21,7 @@ export function volumeActions(v: StorageVolume, roleLevel: number) {
 /** Native filesystems have no size limit: `size_bytes` is only the sum of their file sizes. */
 export const noSizeLimit = (v: StorageVolume) => isNative(v) && v.kind === "filesystem";
 
-export const ADMIN_ONLY_DELETE = "Only an admin can delete volumes. Ask an admin, or sign in with an admin token.";
+export const ADMIN_ONLY_DELETE = "Only an admin can delete volumes. Ask an admin, or sign in as an admin.";
 
 /** The volume could be deleted, but not by this role: the console shows the button disabled with the
  *  reason rather than leaving it out, so an operator learns why it is missing. */

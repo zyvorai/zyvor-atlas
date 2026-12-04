@@ -56,29 +56,79 @@ pub async fn get(pool: &AnyPool, username: &str) -> Result<Option<ConsoleUser>> 
     Ok(row.map(map_row))
 }
 
-/// Fetch password hash + role + tenant_id for login. Returns None when the user is missing or
-/// disabled.
-pub async fn credentials_for_login(
-    pool: &AnyPool,
-    username: &str,
-) -> Result<Option<(String, String, String)>> {
+/// What password sign-in needs to know about a console user.
+#[derive(Debug, Clone)]
+pub struct Credentials {
+    pub password_hash: String,
+    pub role: String,
+    pub tenant_id: String,
+    pub disabled: bool,
+    /// Replaced whenever the role, password or disabled flag changes; a session token carries the
+    /// value it was issued under and stops working once the two differ.
+    pub session_stamp: String,
+}
+
+async fn credentials(pool: &AnyPool, username: &str) -> Result<Option<Credentials>> {
     let row = sqlx::query(
-        "SELECT password_hash, role, tenant_id, disabled FROM console_users WHERE lower(username) = lower($1)",
+        "SELECT password_hash, role, tenant_id, disabled, session_stamp FROM console_users \
+         WHERE lower(username) = lower($1)",
     )
     .bind(username)
     .fetch_optional(pool)
     .await?;
-    let Some(r) = row else {
-        return Ok(None);
-    };
-    if r.get::<i64, _>("disabled") != 0 {
-        return Ok(None);
-    }
-    Ok(Some((
-        r.get("password_hash"),
-        r.get("role"),
-        r.get("tenant_id"),
-    )))
+    Ok(row.map(|r| Credentials {
+        password_hash: r.get("password_hash"),
+        role: r.get("role"),
+        tenant_id: r.get("tenant_id"),
+        disabled: r.get::<i64, _>("disabled") != 0,
+        session_stamp: r.get("session_stamp"),
+    }))
+}
+
+/// Credentials for login. Returns None when the user is missing or disabled.
+pub async fn credentials_for_login(pool: &AnyPool, username: &str) -> Result<Option<Credentials>> {
+    Ok(credentials(pool, username).await?.filter(|c| !c.disabled))
+}
+
+/// Whether a session issued to `username` with this role, tenant and stamp still stands: the user
+/// exists, is enabled, and none of them has changed since.
+pub async fn session_is_current(
+    pool: &AnyPool,
+    username: &str,
+    role: &str,
+    tenant_id: &str,
+    session_stamp: &str,
+) -> Result<bool> {
+    Ok(credentials(pool, username).await?.is_some_and(|c| {
+        !c.disabled
+            && c.role == role
+            && c.tenant_id == tenant_id
+            && c.session_stamp == session_stamp
+    }))
+}
+
+/// Store a stronger hash of the same password. Sessions are left alone, and nothing happens if the
+/// password changed since `old_hash` was read.
+pub async fn rehash_password(
+    pool: &AnyPool,
+    username: &str,
+    old_hash: &str,
+    new_hash: &str,
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE console_users SET password_hash = $1 \
+         WHERE lower(username) = lower($2) AND password_hash = $3",
+    )
+    .bind(new_hash)
+    .bind(username)
+    .bind(old_hash)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+fn new_session_stamp() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
 }
 
 pub async fn create(
@@ -90,13 +140,15 @@ pub async fn create(
     created_by: &str,
 ) -> Result<ConsoleUser> {
     let res = sqlx::query(
-        "INSERT INTO console_users (username, password_hash, role, tenant_id, created_by) VALUES ($1, $2, $3, $4, $5)",
+        "INSERT INTO console_users (username, password_hash, role, tenant_id, created_by, session_stamp) \
+         VALUES ($1, $2, $3, $4, $5, $6)",
     )
     .bind(username)
     .bind(password_hash)
     .bind(role)
     .bind(tenant_id)
     .bind(created_by)
+    .bind(new_session_stamp())
     .execute(pool)
     .await;
     match res {
@@ -121,16 +173,20 @@ pub async fn update(
     if role.is_none() && password_hash.is_none() && disabled.is_none() {
         return get(pool, username).await;
     }
-    let existing = get(pool, username).await?;
-    if existing.is_none() {
+    let Some(existing) = get(pool, username).await? else {
         return Ok(None);
-    }
+    };
+    // A change to what a session was granted on ends the sessions issued before it.
+    let ends_sessions = password_hash.is_some()
+        || role.is_some_and(|r| r != existing.role)
+        || disabled.is_some_and(|d| d != existing.disabled);
     sqlx::query(
         "UPDATE console_users SET \
             role = COALESCE($1, role), \
             password_hash = COALESCE($2, password_hash), \
             disabled = COALESCE($3, disabled), \
-            updated_at = $4 \
+            updated_at = $4, \
+            session_stamp = COALESCE($6, session_stamp) \
          WHERE lower(username) = lower($5)",
     )
     .bind(role)
@@ -138,6 +194,7 @@ pub async fn update(
     .bind(disabled.map(|d| if d { 1i64 } else { 0 }))
     .bind(now_rfc3339(chrono::Utc::now()))
     .bind(username)
+    .bind(ends_sessions.then(new_session_stamp))
     .execute(pool)
     .await?;
     get(pool, username).await
