@@ -86,6 +86,8 @@ mcp = ["dep:rmcp", "dep:schemars"]
 tonic-prost-build = "0.14"
 
 [dev-dependencies]
+async-trait = { workspace = true }
+futures-util = { workspace = true }
 atlas-mac-agent = { workspace = true }
 # tests/workspace_changes.rs runs the gateway against an in-process atlas-native node.
 atlas-native = { workspace = true }

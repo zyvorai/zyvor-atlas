@@ -131,6 +131,14 @@ spec:
                   name: {{ include "atlas.authSecretName" . }}
                   key: bootstrap-admin-token
                   optional: true
+            {{- with .Values.tenantNamespaces }}
+            - name: ATLAS_TENANT_NAMESPACES
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.tenantEndpointDeny }}
+            - name: ATLAS_TENANT_ENDPOINT_DENY
+              value: {{ . | quote }}
+            {{- end }}
             - name: ATLAS_ADMIN_USERNAME
               value: {{ .Values.auth.adminUsername | quote }}
             - name: ATLAS_ADMIN_PASSWORD

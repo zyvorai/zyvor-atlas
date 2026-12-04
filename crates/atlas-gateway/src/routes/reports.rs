@@ -310,12 +310,17 @@ pub(crate) async fn get_snapshot_hygiene(
             100_000,
         )?,
     };
-    let snaps = atlas_inventory::snapshots::list_snapshots(&s.pool, None).await?;
-    let ids: HashSet<String> = atlas_inventory::list_volumes(&s.pool)
-        .await?
-        .into_iter()
-        .map(|v| v.id)
-        .collect();
+    let own = super::util::confined_tenant(&s, &actor);
+    let mut snaps = atlas_inventory::snapshots::list_snapshots(&s.pool, None).await?;
+    let ids: HashSet<String> =
+        atlas_inventory::list_volumes_filtered(&s.pool, None, own, None, None)
+            .await?
+            .into_iter()
+            .map(|v| v.id)
+            .collect();
+    if own.is_some() {
+        snaps.retain(|x| ids.contains(&x.volume_id));
+    }
     Ok(Json(assess_snapshots(&snaps, &ids, Utc::now(), &p)))
 }
 
@@ -412,7 +417,10 @@ pub(crate) async fn get_quota_headroom(
     if !(warn.is_finite() && crit.is_finite()) || warn <= 0.0 || crit > 100.0 || warn >= crit {
         return bad("need 0 < warn_percent < critical_percent <= 100");
     }
-    let rows = atlas_inventory::tenants::list_overview(&s.pool).await?;
+    let mut rows = atlas_inventory::tenants::list_overview(&s.pool).await?;
+    if let Some(own) = crate::auth::tenant_scope(s.config.auth_required, &actor) {
+        rows.retain(|r| r.tenant_id == own);
+    }
     Ok(Json(assess_quotas(&rows, warn, crit)))
 }
 
@@ -586,8 +594,12 @@ pub(crate) async fn get_schedule_coverage(
             1_000,
         )?,
     };
-    let volumes = atlas_inventory::list_volumes(&s.pool).await?;
-    let schedules = atlas_inventory::schedules::list(&s.pool, None).await?;
+    let own = super::util::confined_tenant(&s, &actor);
+    let volumes = atlas_inventory::list_volumes_filtered(&s.pool, None, own, None, None).await?;
+    let mut schedules = atlas_inventory::schedules::list(&s.pool, None).await?;
+    if own.is_some() {
+        schedules.retain(|x| volumes.iter().any(|v| v.id == x.volume_id));
+    }
     Ok(Json(assess_coverage(&volumes, &schedules, Utc::now(), &p)))
 }
 

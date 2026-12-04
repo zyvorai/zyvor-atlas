@@ -20,6 +20,8 @@ pub mod object;
 pub mod object_azure;
 pub mod pipeline;
 pub mod reconcile;
+pub mod tenant_endpoints;
+pub mod tenant_secrets;
 pub mod validate;
 
 pub use connector::{

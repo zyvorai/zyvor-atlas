@@ -463,6 +463,7 @@ dependencies = [
  "tokio-postgres-rustls",
  "tokio-util",
  "tracing",
+ "url",
 ]
 
 [[package]]
@@ -655,6 +656,7 @@ dependencies = [
  "anyhow",
  "argon2",
  "async-stream",
+ "async-trait",
  "atlas-api-types",
  "atlas-common",
  "atlas-databridge",
@@ -682,6 +684,7 @@ dependencies = [
  "base64 0.23.1",
  "chrono",
  "clap",
+ "futures-util",
  "http",
  "jsonwebtoken",
  "kube",
@@ -768,6 +771,7 @@ dependencies = [
  "atlas-driver-zfs",
  "atlas-inventory",
  "atlas-policy",
+ "axum",
  "chrono",
  "hex",
  "reqwest 0.13.5",

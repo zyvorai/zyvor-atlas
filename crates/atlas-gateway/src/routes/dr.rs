@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use atlas_common::{ids, AppError, AppResult};
 use atlas_jobs::JobSpec;
 
-use super::util::accepted;
+use super::util::{accepted, confined_tenant};
 use crate::auth::Actor;
 use crate::state::AppState;
 
@@ -64,6 +64,19 @@ pub(crate) async fn register_dr_peer(
     ))
 }
 
+/// 404 unless the actor may see the mirror.
+async fn require_mirror(s: &AppState, actor: &Actor, id: &str) -> AppResult<()> {
+    let Some(tenant) = confined_tenant(s, actor) else {
+        return Ok(());
+    };
+    let own = atlas_inventory::dr::list_mirrors_for(&s.pool, Some(tenant)).await?;
+    if own.iter().any(|m| m["id"].as_str() == Some(id)) {
+        Ok(())
+    } else {
+        Err(AppError::NotFound(format!("mirror {id}")))
+    }
+}
+
 pub(crate) async fn list_dr_peers(
     State(s): State<AppState>,
     Extension(actor): Extension<Actor>,
@@ -78,7 +91,7 @@ pub(crate) async fn list_dr_mirrors(
 ) -> AppResult<Json<Value>> {
     crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
     Ok(Json(json!(
-        atlas_inventory::dr::list_mirrors(&s.pool).await?
+        atlas_inventory::dr::list_mirrors_for(&s.pool, confined_tenant(&s, &actor)).await?
     )))
 }
 
@@ -88,7 +101,8 @@ pub(crate) async fn dr_status(
     Extension(actor): Extension<Actor>,
 ) -> AppResult<Json<Value>> {
     crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
-    let mirrors = atlas_inventory::dr::list_mirrors(&s.pool).await?;
+    let mirrors =
+        atlas_inventory::dr::list_mirrors_for(&s.pool, confined_tenant(&s, &actor)).await?;
     let primaries = mirrors.iter().filter(|m| m["role"] == "primary").count();
     let secondaries = mirrors.iter().filter(|m| m["role"] == "secondary").count();
     let errored = mirrors.iter().filter(|m| m["state"] == "error").count();
@@ -120,7 +134,12 @@ pub(crate) async fn dr_preflight(
 ) -> AppResult<Json<Value>> {
     crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
     Ok(Json(
-        atlas_inventory::dr::preflight(&s.pool, s.config.dr_dataplane_verified).await?,
+        atlas_inventory::dr::preflight_for(
+            &s.pool,
+            s.config.dr_dataplane_verified,
+            confined_tenant(&s, &actor),
+        )
+        .await?,
     ))
 }
 
@@ -512,6 +531,7 @@ pub(crate) async fn mirror_status(
     Path(id): Path<String>,
 ) -> AppResult<Json<Value>> {
     crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
+    require_mirror(&s, &actor, &id).await?;
     let (rbd_pool, image, role, state) = atlas_inventory::dr::mirror_detail(&s.pool, &id)
         .await?
         .ok_or_else(|| AppError::NotFound(format!("mirror {id}")))?;
@@ -761,6 +781,7 @@ pub(crate) async fn set_mirror_rpo(
     Json(body): Json<RpoBody>,
 ) -> AppResult<Json<Value>> {
     crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
+    require_mirror(&s, &actor, &id).await?;
     if !atlas_inventory::dr::set_rpo(&s.pool, &id, body.rpo_seconds).await? {
         return Err(AppError::NotFound(format!("mirror {id}")));
     }

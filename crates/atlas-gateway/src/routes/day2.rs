@@ -257,6 +257,14 @@ pub(crate) async fn qos_rbd_image(
         .find(|v| v.backend_native_id.as_deref() == Some(native.as_str()))
         .map(|v| v.id)
         .unwrap_or_default();
+    // An image with no catalog row counts as `global`.
+    let resource_tenant = atlas_inventory::volume_tenant(&s.pool, &volume_id).await?;
+    crate::auth::require_tenant(
+        s.config.auth_required,
+        &actor,
+        &resource_tenant,
+        format!("rbd image {pool_name}/{image}"),
+    )?;
     let job_id = ids::job_id();
     let spec = JobSpec::RbdQos {
         volume_id,
@@ -267,7 +275,7 @@ pub(crate) async fn qos_rbd_image(
     };
     let job = s
         .jobs
-        .enqueue(&job_id, "global", &actor.id, spec, None)
+        .enqueue(&job_id, &resource_tenant, &actor.id, spec, None)
         .await?;
     Ok(accepted(
         &job,
@@ -282,7 +290,10 @@ pub(crate) async fn list_orphans(
     Extension(actor): Extension<Actor>,
 ) -> AppResult<Json<Value>> {
     crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
-    let orphan_backups = atlas_inventory::backups::list_orphans(&s.pool).await?;
+    let mut orphan_backups = atlas_inventory::backups::list_orphans(&s.pool).await?;
+    if let Some(t) = super::util::confined_tenant(&s, &actor) {
+        orphan_backups.retain(|b| b.tenant_id == t);
+    }
     Ok(Json(
         json!({ "orphan_backups": orphan_backups, "count": orphan_backups.len() }),
     ))

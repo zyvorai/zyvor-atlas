@@ -23,6 +23,9 @@ use crate::proto::{
     ListVolumesByOwnerRequest, ListVolumesReply, MetricsSummary, Pool, Schedule, Snapshot, Tenant,
     Volume,
 };
+use crate::routes::util::{
+    admit_capacity, check_pvc_namespace, enqueue_claimed, validate_volume_size, volume_create_key,
+};
 use crate::state::AppState;
 
 /// The authenticated actor (id + role), injected into request extensions by the auth interceptor.
@@ -136,6 +139,19 @@ fn internal(e: impl std::fmt::Display) -> Status {
     Status::internal(e.to_string())
 }
 
+fn app_status(e: atlas_common::AppError) -> Status {
+    use atlas_common::AppError;
+    match e {
+        AppError::Validation(m) => Status::invalid_argument(m),
+        AppError::Forbidden(m) => Status::permission_denied(m),
+        AppError::NotFound(m) => Status::not_found(m),
+        // The only conflict admission raises is an exceeded quota.
+        AppError::Conflict(m) => Status::resource_exhausted(m),
+        AppError::Unavailable(m) => Status::unavailable(m),
+        e => internal(e),
+    }
+}
+
 impl GrpcService {
     /// Reject a revoked token and return the tenant a non-admin caller is confined to (`None` =
     /// unrestricted: auth off, or an admin). The interceptor is synchronous and cannot reach the
@@ -207,6 +223,40 @@ impl GrpcService {
             }
         }
         Ok(())
+    }
+
+    /// A job, or 404 when it does not exist or belongs to another tenant than a scoped caller's.
+    #[allow(clippy::result_large_err)]
+    async fn job_in_scope(
+        &self,
+        scope: Option<&str>,
+        id: &str,
+    ) -> Result<atlas_api_types::JobRecord, Status> {
+        atlas_inventory::jobs::get_job(&self.state.pool, id)
+            .await
+            .map_err(internal)?
+            .filter(|j| scope.is_none_or(|t| j.tenant_id == t))
+            .ok_or_else(|| Status::not_found(format!("job {id}")))
+    }
+
+    /// The reply for a `volume.create` job, naming the volume that job was asked to make (an
+    /// idempotent repeat answers with the original request's).
+    #[allow(clippy::result_large_err)]
+    async fn create_reply(
+        &self,
+        job: atlas_api_types::JobRecord,
+    ) -> Result<Response<CreateVolumeReply>, Status> {
+        let request = atlas_inventory::jobs::request(&self.state.pool, &job.id)
+            .await
+            .map_err(internal)?;
+        Ok(Response::new(CreateVolumeReply {
+            volume_id: request["volume_id"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
+            job_id: job.id,
+            state: job.state,
+        }))
     }
 
     /// Resolve the request actor and enforce a minimum role (only when auth is enabled). Returns the
@@ -348,9 +398,7 @@ impl AtlasStorage for GrpcService {
         if r.name.trim().is_empty() {
             return Err(Status::invalid_argument("name is required"));
         }
-        if r.size_bytes <= 0 {
-            return Err(Status::invalid_argument("size_bytes must be > 0"));
-        }
+        validate_volume_size("size_bytes", r.size_bytes).map_err(app_status)?;
         let policy = (!r.policy.is_empty()).then_some(r.policy.as_str());
         let placement = atlas_policy::resolve(policy, VolumeKind::Block, None)
             .map_err(Status::invalid_argument)?;
@@ -372,29 +420,33 @@ impl AtlasStorage for GrpcService {
                 )));
             }
         }
-        // Tenant quota admission (PDF §14): reject a create that would exceed the tenant's limits.
-        match atlas_inventory::tenants::check_admission(&self.state.pool, &tenant_id, r.size_bytes)
+        check_pvc_namespace(&self.state, scope.as_deref(), &namespace).map_err(app_status)?;
+        let volume_id = atlas_common::ids::volume_id();
+        let job_id = atlas_common::ids::job_id();
+        let idem = volume_create_key(
+            &tenant_id,
+            CEPH_BACKEND_ID,
+            &namespace,
+            &r.name,
+            r.size_bytes,
+            &placement.storage_class,
+        );
+        if let Some(job) = atlas_inventory::jobs::find_by_idempotency(&self.state.pool, &idem)
             .await
             .map_err(internal)?
         {
-            atlas_inventory::tenants::QuotaCheck::Ok => {}
-            atlas_inventory::tenants::QuotaCheck::Bytes { limit, would_be } => {
-                return Err(Status::resource_exhausted(format!(
-                    "tenant {tenant_id} byte quota exceeded: {would_be} > {limit}"
-                )));
-            }
-            atlas_inventory::tenants::QuotaCheck::Count { limit, current } => {
-                return Err(Status::resource_exhausted(format!(
-                    "tenant {tenant_id} volume-count quota exceeded: {current} already at limit {limit}"
-                )));
-            }
+            return self.create_reply(job).await;
         }
-        let volume_id = atlas_common::ids::volume_id();
-        let job_id = atlas_common::ids::job_id();
-        let idem = atlas_common::ids::stable_id(
-            "idem",
-            &format!("{}|{}|{}|volume.create", tenant_id, r.name, r.size_bytes),
-        );
+        // Tenant quota admission (PDF §14): reject a create that would exceed the tenant's limits.
+        admit_capacity(
+            &self.state.pool,
+            &tenant_id,
+            &job_id,
+            &volume_id,
+            r.size_bytes,
+        )
+        .await
+        .map_err(app_status)?;
         let owner =
             r.owner
                 .as_ref()
@@ -422,17 +474,10 @@ impl AtlasStorage for GrpcService {
             policy: Some(placement.intent),
             owner,
         };
-        let job = self
-            .state
-            .jobs
-            .enqueue(&job_id, &tenant_id, &actor, spec, Some(&idem))
+        let job = enqueue_claimed(&self.state, &job_id, &tenant_id, &actor, spec, Some(&idem))
             .await
-            .map_err(internal)?;
-        Ok(Response::new(CreateVolumeReply {
-            job_id: job.id,
-            volume_id,
-            state: job.state,
-        }))
+            .map_err(app_status)?;
+        self.create_reply(job).await
     }
 
     async fn delete_volume(
@@ -471,6 +516,9 @@ impl AtlasStorage for GrpcService {
         let pvc_name = vol
             .pvc_name
             .ok_or_else(|| Status::failed_precondition("volume has no pvc"))?;
+        let tenant = atlas_inventory::volume_tenant(&self.state.pool, &id)
+            .await
+            .map_err(internal)?;
         let job_id = atlas_common::ids::job_id();
         let spec = atlas_jobs::JobSpec::VolumeDelete {
             volume_id: id.clone(),
@@ -480,7 +528,7 @@ impl AtlasStorage for GrpcService {
         let job = self
             .state
             .jobs
-            .enqueue(&job_id, "global", &actor, spec, None)
+            .enqueue(&job_id, &tenant, &actor, spec, None)
             .await
             .map_err(internal)?;
         Ok(Response::new(JobReply {
@@ -512,6 +560,10 @@ impl AtlasStorage for GrpcService {
         let pvc_name = vol
             .pvc_name
             .ok_or_else(|| Status::failed_precondition("volume has no pvc"))?;
+        validate_volume_size("new_size_bytes", r.new_size_bytes).map_err(app_status)?;
+        let tenant = atlas_inventory::volume_tenant(&self.state.pool, &r.id)
+            .await
+            .map_err(internal)?;
         let job_id = atlas_common::ids::job_id();
         let spec = atlas_jobs::JobSpec::VolumeExpand {
             volume_id: r.id.clone(),
@@ -519,12 +571,12 @@ impl AtlasStorage for GrpcService {
             pvc_name,
             new_size_bytes: r.new_size_bytes,
         };
-        let job = self
-            .state
-            .jobs
-            .enqueue(&job_id, "global", &actor, spec, None)
+        admit_capacity(&self.state.pool, &tenant, &job_id, &r.id, r.new_size_bytes)
             .await
-            .map_err(internal)?;
+            .map_err(app_status)?;
+        let job = enqueue_claimed(&self.state, &job_id, &tenant, &actor, spec, None)
+            .await
+            .map_err(app_status)?;
         Ok(Response::new(JobReply {
             job_id: job.id,
             state: job.state,
@@ -583,6 +635,9 @@ impl AtlasStorage for GrpcService {
         } else {
             r.name
         };
+        let tenant = atlas_inventory::volume_tenant(&self.state.pool, &r.volume_id)
+            .await
+            .map_err(internal)?;
         let job_id = atlas_common::ids::job_id();
         let spec = atlas_jobs::JobSpec::SnapshotCreate {
             snapshot_id,
@@ -595,7 +650,7 @@ impl AtlasStorage for GrpcService {
         let job = self
             .state
             .jobs
-            .enqueue(&job_id, "global", &actor, spec, None)
+            .enqueue(&job_id, &tenant, &actor, spec, None)
             .await
             .map_err(internal)?;
         Ok(Response::new(JobReply {
@@ -631,12 +686,9 @@ impl AtlasStorage for GrpcService {
     }
 
     async fn get_job(&self, req: Request<GetJobRequest>) -> Result<Response<Job>, Status> {
-        self.authorize(&req).await?;
+        let scope = self.authorize(&req).await?;
         let id = req.into_inner().id;
-        let j = atlas_inventory::jobs::get_job(&self.state.pool, &id)
-            .await
-            .map_err(internal)?
-            .ok_or_else(|| Status::not_found(format!("job {id}")))?;
+        let j = self.job_in_scope(scope.as_deref(), &id).await?;
         Ok(Response::new(job_to_proto(j)))
     }
 
@@ -644,16 +696,20 @@ impl AtlasStorage for GrpcService {
         &self,
         req: Request<ListJobsRequest>,
     ) -> Result<Response<ListJobsReply>, Status> {
-        self.authorize(&req).await?;
+        let scope = self.authorize(&req).await?;
         let r = req.into_inner();
         let limit = if r.limit <= 0 { 50 } else { i64::from(r.limit) };
         let state = (!r.state.trim().is_empty()).then_some(r.state.as_str());
-        let jobs = atlas_inventory::jobs::list_jobs_filtered(&self.state.pool, state, limit)
-            .await
-            .map_err(internal)?
-            .into_iter()
-            .map(job_to_proto)
-            .collect();
+        let (jobs, _) = atlas_inventory::jobs::list_jobs_page(
+            &self.state.pool,
+            scope.as_deref(),
+            state,
+            limit,
+            0,
+        )
+        .await
+        .map_err(internal)?;
+        let jobs = jobs.into_iter().map(job_to_proto).collect();
         Ok(Response::new(ListJobsReply { jobs }))
     }
 
@@ -664,8 +720,9 @@ impl AtlasStorage for GrpcService {
         &self,
         req: Request<GetJobRequest>,
     ) -> Result<Response<Self::WatchJobStream>, Status> {
-        self.authorize(&req).await?;
+        let scope = self.authorize(&req).await?;
         let id = req.into_inner().id;
+        self.job_in_scope(scope.as_deref(), &id).await?;
         let pool = self.state.pool.clone();
         let stream = async_stream::try_stream! {
             let mut last = String::new();
@@ -693,10 +750,11 @@ impl AtlasStorage for GrpcService {
         &self,
         req: Request<ListAlertsRequest>,
     ) -> Result<Response<ListAlertsReply>, Status> {
-        self.authorize(&req).await?;
+        let scope = self.authorize(&req).await?;
         let state = req.into_inner().state;
         let filter = (!state.is_empty()).then_some(state.as_str());
-        let alerts = atlas_inventory::alerts::list(&self.state.pool, filter)
+        let tenant = scope.as_deref().filter(|t| *t != "global");
+        let alerts = atlas_inventory::alerts::list_for(&self.state.pool, filter, tenant)
             .await
             .map_err(internal)?
             .into_iter()

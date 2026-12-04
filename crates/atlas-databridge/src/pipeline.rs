@@ -8,6 +8,8 @@ use anyhow::{anyhow, Result};
 use sqlx::AnyPool;
 
 use crate::connector::DiscoveredSchema;
+use crate::tenant_endpoints::ensure_source_endpoint;
+use crate::tenant_secrets::ensure_source;
 use crate::{assess, build_connector};
 
 /// Discover a source's schema and persist it. Advances the source `registered → discovered`. In
@@ -34,6 +36,8 @@ pub async fn discover(
                 .secret_ref
                 .as_deref()
                 .ok_or_else(|| anyhow!("source has no secret_ref for credentials"))?;
+            ensure_source(&source, ns)?;
+            ensure_source_endpoint(&source).await?;
             let secret = k8s
                 .get_secret(ns, secret_ref)
                 .await
@@ -278,6 +282,19 @@ pub async fn provision_edge(
     }))
 }
 
+/// Whether a stage of this source applies a batch Job that reads its credentials Secret.
+/// Heterogeneous engines are loaded and validated without one.
+fn runs_job(source: &atlas_api_types::MigrationSource, has_k8s: bool) -> bool {
+    source.driver_mode != "fake"
+        && has_k8s
+        && crate::SourceKind::parse(&source.kind).is_some_and(|k| k.homogeneous())
+}
+
+/// The namespace Kafka Connect resolves the source Secret in.
+fn connector_secret_namespace(source: &atlas_api_types::MigrationSource) -> &str {
+    source.secret_namespace.as_deref().unwrap_or(EDGE_NAMESPACE)
+}
+
 /// Short suffix of a plan id, for naming derived k8s objects.
 pub(crate) fn plan_short(plan_id: &str) -> &str {
     &plan_id[plan_id.len().saturating_sub(8)..]
@@ -296,6 +313,11 @@ pub async fn full_load(
     let source = atlas_inventory::databridge::sources::get_source(pool, &plan.source_id)
         .await?
         .ok_or_else(|| anyhow!("source not found"))?;
+    // The load Job mounts the source Secret by name from the edge namespace.
+    if runs_job(&source, k8s.is_some()) {
+        ensure_source(&source, EDGE_NAMESPACE)?;
+        ensure_source_endpoint(&source).await?;
+    }
     atlas_inventory::databridge::plans::set_state(pool, plan_id, "full_loading").await?;
 
     if source.driver_mode == "fake" || k8s.is_none() {
@@ -445,6 +467,11 @@ pub async fn start_cdc(
     let connect = crate::cr::streaming::connect_name(&s);
     let connector = crate::cr::streaming::source_connector_name(&s);
     let topic_prefix = crate::cr::streaming::topic_prefix(&s);
+
+    if source.driver_mode != "fake" && k8s.is_some() {
+        ensure_source(&source, connector_secret_namespace(&source))?;
+        ensure_source_endpoint(&source).await?;
+    }
 
     // `db_stage_job` (the route handler) only checks the plan exists, not its state — two racing
     // `/cdc/start` requests (double-click, client retry) can both reach here. Re-validate
@@ -679,6 +706,10 @@ pub async fn restart_cdc(
     let source = atlas_inventory::databridge::sources::get_source(pool, &plan.source_id)
         .await?
         .ok_or_else(|| anyhow!("source not found"))?;
+    if source.driver_mode != "fake" && k8s.is_some() {
+        ensure_source(&source, connector_secret_namespace(&source))?;
+        ensure_source_endpoint(&source).await?;
+    }
     let restart_count = atlas_inventory::databridge::cdc::bump_restart(pool, &cdc_id).await?;
 
     if source.driver_mode == "fake" || k8s.is_none() {
@@ -783,6 +814,10 @@ pub async fn validate(
     let source = atlas_inventory::databridge::sources::get_source(pool, &plan.source_id)
         .await?
         .ok_or_else(|| anyhow!("source not found"))?;
+    if runs_job(&source, k8s.is_some()) {
+        ensure_source(&source, EDGE_NAMESPACE)?;
+        ensure_source_endpoint(&source).await?;
+    }
     atlas_inventory::databridge::plans::set_state(pool, plan_id, "validating").await?;
 
     let val_id = atlas_common::ids::validation_id();
@@ -1141,6 +1176,14 @@ async fn reverse_copy(
     ) else {
         return serde_json::json!({ "state": "skipped", "reason": "source secret or endpoint missing" });
     };
+    if runs_job(&source, k8s.is_some()) {
+        if let Err(e) = ensure_source(&source, EDGE_NAMESPACE) {
+            return serde_json::json!({ "state": "skipped", "reason": e.to_string() });
+        }
+        if let Err(e) = ensure_source_endpoint(&source).await {
+            return serde_json::json!({ "state": "skipped", "reason": e.to_string() });
+        }
+    }
     let Some(edge_id) = plan.edge_cluster_id.as_deref() else {
         return serde_json::json!({ "state": "skipped", "reason": "plan has no edge cluster" });
     };

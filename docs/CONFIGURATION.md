@@ -31,6 +31,35 @@ Read by `atlas-gateway` through `Config::from_env()` in [`crates/atlas-common/sr
 | `ATLAS_ADMIN_PASSWORD` | string | shipped dev value | yes when auth is required | Console operator password. See [SECRETS.md](SECRETS.md). **(secret)** |
 | `ATLAS_PUBLIC_URL` | URL | unset | only with `ATLAS_MCP_IDP_ISSUER` | Externally visible origin of the gateway, used for MCP OAuth metadata and as the IdP-token audience (`<url>/api/atlas/v1/mcp`). A malformed value fails startup. See [MCP.md](MCP.md). |
 
+## Tenant namespaces
+
+| Variable | Type | Default | Required | Meaning |
+|---|---|---|---|---|
+| `ATLAS_TENANT_NAMESPACES` | `tenant=ns1,ns2;tenant2=ns3` | unset | for tenant DataBridge Secrets | The Kubernetes namespaces that belong to each tenant. Records and actors of the `global` tenant, and admins creating `global` records, are not restricted. |
+| `ATLAS_TENANT_ENDPOINT_DENY` | comma-separated CIDRs | unset | no | Networks no tenant's DataBridge endpoint may resolve into, typically the cluster's pod and service networks. An entry that cannot be parsed refuses every tenant endpoint. |
+
+For a tenant other than `global`:
+
+- **DataBridge Secrets** (`secret_ref`, `source_secret_ref`, `dest_secret_ref`, `secret_namespace`). Only Secrets in a namespace listed for the tenant may be named. A tenant that is not listed may name none. `kube-system`, `kube-public`, `kube-node-lease`, `zyvor-system` and the Rook namespace are refused even when listed. This is checked when the record is created and again before the Secret is used, so withdrawing a grant also stops existing records.
+- **New volumes.** A listed tenant may provision PVCs only into its listed namespaces (a reserved namespace listed here is allowed for PVCs). A tenant that is not listed may use any namespace that is not reserved.
+
+- **Bucket claims.** `POST /buckets` without a namespace (or with `rook-ceph`) works as before; any other namespace must be one the tenant may provision into. The job and the bucket are recorded under the tenant.
+- **DataBridge endpoints.** Checked each time an endpoint is about to be used (discovery, the load, validation and rollback-copy Jobs, CDC start and restart, object migrations). The host must be a name with at least two labels or an IP address, and `localhost` is refused. Service names in `kube-system`, `kube-public`, `kube-node-lease`, `zyvor-system`, the Rook namespace and `zyvor-databridge` are refused, as is `kubernetes.default`; the Ceph object gateway services (`rook-ceph-rgw-*.<rook namespace>`) are allowed. The name is resolved, and refused if any address is loopback, unspecified, link-local (cloud metadata), multicast, another known metadata address, the API server, the gateway itself, or in `ATLAS_TENANT_ENDPOINT_DENY`. Private networks stay allowed. `database` and `tls_mode` are limited to plain characters. Object migrations connect only to the checked addresses and follow no redirects. Database connections, Jobs and Kafka Connect resolve the name again themselves, so a name whose answer changes after the check, or a server that redirects its client (MongoDB replica set members, SQL Server routing), is not covered: use network policies where that matters.
+- **Shared infrastructure.** Operators of a tenant other than `global` cannot create Ceph pools, filesystems or object stores. Alerts, events, audit records, DR mirrors, volume groups and reports show them only their own and, for alerts, those about shared infrastructure.
+
+Because listing a tenant also limits where it provisions, list every namespace it uses. A namespace listed for two tenants shares its Secrets between them.
+
+**The edge namespace `zyvor-databridge`.** The full-load, validation and rollback-copy Jobs of Postgres, MySQL, MariaDB and MongoDB sources run there and can only read a source Secret from there, as does any record without `secret_namespace`. For a tenant to use them it needs `zyvor-databridge` listed. Listing it trusts the tenant with the other Secrets users keep there; Atlas refuses names starting `edge-`, `internal-edge-`, `zyvor-` or `dbz-` (the platform's own). Without it, a tenant can still discover and stream from a source whose Secret is in its own namespace, but those Jobs are refused.
+
+**Existing installs.** The variable is unset after an upgrade, so tenants other than `global` cannot create or run DataBridge records that name a Secret until they are listed. Take the namespaces holding each tenant's volumes and source Secrets, then set the variable on the gateway and restart it:
+
+```
+kubectl -n <gateway-namespace> set env deployment/<gateway> \
+  ATLAS_TENANT_NAMESPACES='acme=acme-apps,acme-migration;globex=globex'
+```
+
+With Helm, set it in the values instead (`tenantNamespaces: "acme=acme-apps,acme-migration;globex=globex"`) so that an upgrade keeps it. Real CDC with a source Secret outside `zyvor-databridge` also needs a `Role` and `RoleBinding` in that namespace granting `get` on Secrets to `system:serviceaccounts:zyvor-databridge` (compare `deploy/databridge/connect-rbac.yaml`); name the Secret in `resourceNames` to keep the grant narrow.
+
 ## TLS
 
 Also in `Config`. See [DEPLOYMENT.md](DEPLOYMENT.md).

@@ -7,7 +7,7 @@ use sqlx::AnyPool;
 use std::sync::Arc;
 
 use super::helpers::{
-    build_s3_target, poll_configmap, poll_pvc_phase, poll_snapshot_ready,
+    build_s3_target, ensure_own_pvc, poll_configmap, poll_pvc_phase, poll_snapshot_ready,
     provision_from_snapshot, read_backup_manifest, require_k8s, sha256_hex,
 };
 use crate::spec::JobSpec;
@@ -99,19 +99,8 @@ pub(crate) async fn dispatch_object(
                     labels,
                     data_source_snapshot: None,
                 };
-                // Idempotent retry: skip re-creating the PVC if a prior attempt already got it in
-                // place (the k8s API errors on a name that already exists).
-                if k8s
-                    .get_pvc(&namespace, &new_name)
-                    .await
-                    .ok()
-                    .flatten()
-                    .is_none()
-                {
-                    k8s.create_pvc(&create)
-                        .await
-                        .with_context(|| format!("create restore PVC {namespace}/{new_name}"))?;
-                }
+                // A retry reuses its own PVC; anyone else's is never written into.
+                ensure_own_pvc(&k8s, &create, &new_volume_id).await?;
                 let phase = poll_pvc_phase(&k8s, &namespace, &new_name).await;
                 if phase.as_deref() != Some("Bound") {
                     anyhow::bail!(
@@ -285,9 +274,11 @@ pub(crate) async fn dispatch_object(
             obc_name,
         } => {
             let k8s = require_k8s(k8s)?;
-            if let Err(e) = k8s.delete_obc(&namespace, &obc_name).await {
-                tracing::warn!("delete OBC {namespace}/{obc_name}: {e}");
-            }
+            // A claim that could not be deleted keeps its row, so the failure shows and the delete
+            // can be retried. One that is already gone counts as deleted.
+            k8s.delete_obc(&namespace, &obc_name)
+                .await
+                .with_context(|| format!("delete OBC {namespace}/{obc_name}"))?;
             atlas_inventory::buckets::delete_bucket_row(pool, &bucket_id).await?;
             Ok(serde_json::json!({ "bucket_id": bucket_id, "deleted": true }))
         }
@@ -311,19 +302,15 @@ pub(crate) async fn dispatch_object(
             if let Some(sz) = &max_size {
                 additional_config.insert("maxSize".to_string(), sz.clone());
             }
-            // Idempotent retry: skip re-creating the OBC if a prior attempt already bound one
-            // (the k8s API errors on a name that already exists).
-            if k8s
-                .get_configmap(&namespace, &obc_name)
-                .await
-                .ok()
-                .flatten()
-                .is_none()
-            {
-                k8s.create_obc(&namespace, &obc_name, &storage_class, &additional_config)
-                    .await
-                    .with_context(|| format!("create OBC {namespace}/{obc_name}"))?;
-            }
+            ensure_own_obc(
+                &k8s,
+                &namespace,
+                &obc_name,
+                &bucket_id,
+                &storage_class,
+                &additional_config,
+            )
+            .await?;
 
             // Only record the bucket in inventory once k8s has actually accepted the OBC create
             // (or a prior attempt already had) — inserting this earlier, from the HTTP handler
@@ -331,7 +318,7 @@ pub(crate) async fn dispatch_object(
             atlas_inventory::buckets::insert_bucket(
                 pool,
                 &bucket_id,
-                "global",
+                tenant_id,
                 &obc_name,
                 &backend_id,
                 &namespace,
@@ -444,16 +431,27 @@ pub(crate) async fn dispatch_object(
             // 1. point-in-time CSI snapshot of the source volume. Idempotent retry: skip
             // re-creating it if a prior attempt already put it in place (the k8s API errors on a
             // name that already exists).
-            if !matches!(
-                k8s.volume_snapshot_ready(&volume_namespace, &snapshot_name)
-                    .await,
-                Ok(Some(_))
-            ) {
+            let existing = k8s
+                .volume_snapshot_owner(&volume_namespace, &snapshot_name)
+                .await
+                .with_context(|| {
+                    format!("look up VolumeSnapshot {volume_namespace}/{snapshot_name}")
+                })?;
+            if existing
+                .as_ref()
+                .is_some_and(|o| o.as_deref() != Some(snapshot_id.as_str()))
+            {
+                anyhow::bail!(
+                    "VolumeSnapshot {volume_namespace}/{snapshot_name} already exists and was not created for this backup"
+                );
+            }
+            if existing.is_none() {
                 k8s.create_volume_snapshot(
                     &volume_namespace,
                     &snapshot_name,
                     &pvc_name,
                     &snapshot_class,
+                    &snapshot_id,
                 )
                 .await
                 .with_context(|| {
@@ -591,4 +589,36 @@ pub(crate) async fn dispatch_object(
         }
         _ => anyhow::bail!("not an object spec"),
     }
+}
+
+/// Create the bucket claim for `bucket_id`, or accept the one an earlier attempt of the same job
+/// made. A claim, ConfigMap or Secret of that name made by anyone else is never taken over: the
+/// bucket record would point at their data and credentials.
+async fn ensure_own_obc(
+    k8s: &K8sDriver,
+    namespace: &str,
+    name: &str,
+    bucket_id: &str,
+    storage_class: &str,
+    additional_config: &std::collections::BTreeMap<String, String>,
+) -> Result<()> {
+    let owner = k8s
+        .obc_owner(namespace, name)
+        .await
+        .with_context(|| format!("look up OBC {namespace}/{name}"))?;
+    match owner {
+        Some(Some(o)) if o == bucket_id => return Ok(()),
+        Some(_) => anyhow::bail!(
+            "OBC {namespace}/{name} already exists and was not created by this request"
+        ),
+        None => {}
+    }
+    if k8s.get_configmap(namespace, name).await?.is_some()
+        || k8s.get_secret(namespace, name).await?.is_some()
+    {
+        anyhow::bail!("a ConfigMap or Secret named {namespace}/{name} already exists");
+    }
+    k8s.create_obc(namespace, name, bucket_id, storage_class, additional_config)
+        .await
+        .with_context(|| format!("create OBC {namespace}/{name}"))
 }

@@ -1,10 +1,13 @@
 // Copyright (c) 2026 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 
-use atlas_api_types::{BackendType, Capabilities};
+use atlas_api_types::tenancy::{listed_namespaces, RESERVED_NAMESPACES, TENANT_NAMESPACES_ENV};
+use atlas_api_types::{BackendType, Capabilities, MAX_VOLUME_BYTES};
 use atlas_common::AppError;
 use axum::{http::StatusCode, Json};
 use serde_json::{json, Value};
+
+use crate::state::AppState;
 
 pub(crate) const CEPH_BACKEND_ID: &str = "bkd_ceph_lab";
 pub(crate) const DEFAULT_RBD_POOL: &str = "rbd-nvme-prod";
@@ -105,6 +108,162 @@ pub(crate) fn validate_k8s_name(name: &str) -> Result<(), AppError> {
         )));
     }
     Ok(())
+}
+
+/// Reject a volume size outside `1..=`[`MAX_VOLUME_BYTES`].
+pub(crate) fn validate_volume_size(field: &str, bytes: i64) -> Result<(), AppError> {
+    if bytes <= 0 {
+        return Err(AppError::Validation(format!("{field} must be > 0")));
+    }
+    if bytes > MAX_VOLUME_BYTES {
+        return Err(AppError::Validation(format!(
+            "{field} must be at most {MAX_VOLUME_BYTES}"
+        )));
+    }
+    Ok(())
+}
+
+/// Whether a tenant may provision into `namespace`. `allowed` is the value of
+/// `ATLAS_TENANT_NAMESPACES` (`tenant-a=ns1,ns2;tenant-b=ns3`): a tenant listed there is limited to
+/// its namespaces; any tenant is kept out of the reserved ones.
+pub(crate) fn tenant_may_use_namespace(
+    tenant: &str,
+    namespace: &str,
+    rook_namespace: &str,
+    allowed: Option<&str>,
+) -> bool {
+    let listed = listed_namespaces(tenant, allowed);
+    match listed {
+        // An explicit grant wins, including of a reserved namespace.
+        Some(l) => l.contains(&namespace),
+        None => namespace != rook_namespace && !RESERVED_NAMESPACES.contains(&namespace),
+    }
+}
+
+/// Validate the namespace of a PVC about to be created, and refuse a tenant-scoped actor one it may
+/// not provision into.
+/// The tenant an actor is confined to on fleet-wide surfaces (alerts, DR, audit, reports): `None`
+/// for admins, with auth off, and for operators of the platform (`global`) tenant.
+pub(crate) fn confined_tenant<'a>(s: &AppState, actor: &'a crate::auth::Actor) -> Option<&'a str> {
+    crate::auth::tenant_scope(s.config.auth_required, actor).filter(|t| *t != "global")
+}
+
+/// Refuse a tenant's own operators on actions that change shared infrastructure.
+pub(crate) fn require_platform(
+    s: &AppState,
+    actor: &crate::auth::Actor,
+    what: &str,
+) -> Result<(), AppError> {
+    match confined_tenant(s, actor) {
+        Some(t) => Err(AppError::Forbidden(format!(
+            "tenant '{t}' may not {what}; ask a platform operator"
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// 404 unless the actor may see the alert.
+pub(crate) async fn require_alert(
+    s: &AppState,
+    actor: &crate::auth::Actor,
+    id: &str,
+) -> Result<(), AppError> {
+    if atlas_inventory::alerts::visible(&s.pool, id, confined_tenant(s, actor)).await? {
+        Ok(())
+    } else {
+        Err(AppError::NotFound(format!("alert {id}")))
+    }
+}
+
+pub(crate) fn check_pvc_namespace(
+    s: &AppState,
+    scope: Option<&str>,
+    namespace: &str,
+) -> Result<(), AppError> {
+    if namespace.contains('.') || namespace.len() > 63 {
+        return Err(AppError::Validation(format!(
+            "namespace {namespace:?} is not a valid Kubernetes namespace"
+        )));
+    }
+    validate_k8s_name(namespace)?;
+    if let Some(tenant) = scope {
+        let allowed = std::env::var(TENANT_NAMESPACES_ENV).ok();
+        if !tenant_may_use_namespace(
+            tenant,
+            namespace,
+            &s.config.rook_namespace,
+            allowed.as_deref(),
+        ) {
+            return Err(AppError::Forbidden(format!(
+                "tenant '{tenant}' may not provision into namespace '{namespace}'"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Admit a create or a grow against `tenant`'s quota, claiming the capacity (see
+/// [`atlas_inventory::tenants::admit`]); `409` when it does not fit.
+pub(crate) async fn admit_capacity(
+    pool: &sqlx::AnyPool,
+    tenant: &str,
+    claim_id: &str,
+    volume_id: &str,
+    target_bytes: i64,
+) -> Result<(), AppError> {
+    use atlas_inventory::tenants::{admit, Claim, QuotaCheck};
+    let claim = Claim {
+        id: claim_id,
+        volume_id,
+        target_bytes,
+    };
+    match admit(pool, tenant, claim).await? {
+        QuotaCheck::Ok => Ok(()),
+        QuotaCheck::Bytes { limit, would_be } => Err(AppError::Conflict(format!(
+            "tenant {tenant} byte quota exceeded: {would_be} > {limit}"
+        ))),
+        QuotaCheck::Count { limit, current } => Err(AppError::Conflict(format!(
+            "tenant {tenant} volume-count quota exceeded: {current} already at limit {limit}"
+        ))),
+    }
+}
+
+/// Enqueue the job a capacity claim was made for (the claim's id is the job id), giving the claim
+/// back if no such job came to exist.
+pub(crate) async fn enqueue_claimed(
+    s: &AppState,
+    job_id: &str,
+    tenant: &str,
+    requested_by: &str,
+    spec: atlas_jobs::JobSpec,
+    idempotency_key: Option<&str>,
+) -> Result<atlas_api_types::JobRecord, AppError> {
+    let job = s
+        .jobs
+        .enqueue(job_id, tenant, requested_by, spec, idempotency_key)
+        .await;
+    if !matches!(&job, Ok(j) if j.id == job_id) {
+        atlas_inventory::tenants::release_claim(&s.pool, job_id).await?;
+    }
+    job.map_err(AppError::from)
+}
+
+/// Idempotency key of a PVC create (PDF §17.4): the same request, for the same object in the same
+/// place, returns the same job while that job's work stands.
+pub(crate) fn volume_create_key(
+    tenant: &str,
+    backend_id: &str,
+    namespace: &str,
+    name: &str,
+    size_bytes: i64,
+    storage_class: &str,
+) -> String {
+    atlas_common::ids::stable_id(
+        "idem",
+        &format!(
+            "{tenant}|{backend_id}|{namespace}|{name}|{size_bytes}|{storage_class}|volume.create"
+        ),
+    )
 }
 
 pub(crate) fn ceph_default_caps(t: BackendType) -> Capabilities {

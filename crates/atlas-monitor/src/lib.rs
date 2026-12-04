@@ -167,6 +167,13 @@ pub async fn reconcile_snapshots(
         let Some(ns) = vol.kubernetes_namespace else {
             continue;
         };
+        // Never mark a record ready from an object made for a different snapshot of the same name.
+        if !matches!(
+            k8s.volume_snapshot_owner(&ns, &snap.name).await,
+            Ok(Some(owner)) if owner.as_deref().is_none_or(|id| id == snap.id)
+        ) {
+            continue;
+        }
         if matches!(
             k8s.volume_snapshot_ready(&ns, &snap.name).await,
             Ok(Some(true))

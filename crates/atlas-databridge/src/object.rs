@@ -467,6 +467,17 @@ pub async fn run_migration(
     }
 }
 
+/// The client for an endpoint, held to the checked `addresses` when there are any.
+fn target_at(
+    endpoint: &S3Endpoint,
+    addresses: Option<&[std::net::SocketAddr]>,
+) -> Result<S3Target> {
+    match addresses {
+        Some(a) => endpoint.target()?.pinned(a),
+        None => endpoint.target(),
+    }
+}
+
 async fn run_migration_inner(
     pool: &AnyPool,
     k8s: Option<std::sync::Arc<atlas_driver_k8s::K8sDriver>>,
@@ -508,6 +519,21 @@ async fn run_migration_inner(
         .dest_secret_ref
         .as_deref()
         .ok_or_else(|| anyhow::anyhow!("dest_secret_ref is required"))?;
+    for secret in [src_ref, dst_ref] {
+        crate::tenant_secrets::check_secret(&rec.tenant_id, &rec.secret_namespace, Some(secret))
+            .map_err(anyhow::Error::msg)?;
+    }
+    // A tenant's endpoints are checked before any credential is read for them; the clients built
+    // below then connect only to the addresses that passed, and follow no redirects.
+    let dest_addrs = crate::tenant_endpoints::check_url(&rec.tenant_id, &rec.dest_endpoint)
+        .await
+        .map_err(anyhow::Error::msg)?;
+    let source_addrs = match source_provider {
+        ObjectProvider::AzureBlob => None,
+        _ => crate::tenant_endpoints::check_url(&rec.tenant_id, &rec.source_endpoint)
+            .await
+            .map_err(anyhow::Error::msg)?,
+    };
     let (src_ak, src_sk) = resolve_creds(&k8s, &rec.secret_namespace, src_ref).await?;
     let (dst_ak, dst_sk) = resolve_creds(&k8s, &rec.secret_namespace, dst_ref).await?;
 
@@ -534,6 +560,10 @@ async fn run_migration_inner(
             {
                 // Azure convention: access_key = storage account name, secret_key = account
                 // key, bucket = container name.
+                // The account name becomes part of the host the SDK connects to.
+                if rec.tenant_id != "global" && !src_ak.chars().all(|c| c.is_ascii_alphanumeric()) {
+                    anyhow::bail!("the Azure storage account name is not valid");
+                }
                 let src = crate::object_azure::AzureBlobSource::new(
                     &src_ak,
                     &src_sk,
@@ -541,13 +571,13 @@ async fn run_migration_inner(
                 )?;
                 ObjectMigrator::with_source(
                     Box::new(src),
-                    dest.target()?,
+                    target_at(&dest, dest_addrs.as_deref())?,
                     rec.source_prefix.clone(),
                 )
             }
             #[cfg(not(feature = "azure-blob"))]
             {
-                let _ = (&src_ak, &src_sk); // creds resolved, but the connector isn't compiled
+                let _ = (&src_ak, &src_sk, &dest_addrs); // resolved, but the connector isn't compiled
                 anyhow::bail!(
                     "azure-blob connector is not compiled in this build; rebuild with \
                      --features atlas-databridge/azure-blob"
@@ -563,7 +593,11 @@ async fn run_migration_inner(
                 access_key: src_ak,
                 secret_key: src_sk,
             };
-            ObjectMigrator::new(&source, &dest)?
+            ObjectMigrator::with_source(
+                Box::new(S3ObjectSource(target_at(&source, source_addrs.as_deref())?)),
+                target_at(&dest, dest_addrs.as_deref())?,
+                source.prefix.clone(),
+            )
         }
     };
 

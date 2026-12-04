@@ -551,7 +551,9 @@ pub(crate) async fn get_dr_readiness(
         p.drill_max_age_days = v;
     }
     let peers = atlas_inventory::dr::list_peers(&s.pool).await?;
-    let mirrors = atlas_inventory::dr::list_mirrors(&s.pool).await?;
+    let mirrors =
+        atlas_inventory::dr::list_mirrors_for(&s.pool, super::util::confined_tenant(&s, &actor))
+            .await?;
     Ok(Json(assess_dr(&peers, &mirrors, Utc::now(), &p)))
 }
 

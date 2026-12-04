@@ -11,14 +11,22 @@ use sqlx::{AnyPool, Row};
 /// Newest-first activity across jobs, audit, and alerts. Each source contributes up to `limit`
 /// rows; the merged result is truncated to `limit`.
 pub async fn feed(pool: &AnyPool, limit: i64) -> Result<Vec<Value>> {
+    feed_for(pool, limit, None).await
+}
+
+/// [`feed`] confined to one tenant: its own jobs and audit rows, and the alerts it may see.
+pub async fn feed_for(pool: &AnyPool, limit: i64, tenant: Option<&str>) -> Result<Vec<Value>> {
     let limit = limit.clamp(1, 500);
     let mut out: Vec<Value> = Vec::new();
 
     // Jobs — ts is last transition; state drives severity.
     let jobs = sqlx::query(
         "SELECT id, job_type, state, requested_by, error, updated_at
-         FROM storage_jobs ORDER BY updated_at DESC LIMIT $1",
+         FROM storage_jobs WHERE ($1 IS NULL OR tenant_id = $2)
+         ORDER BY updated_at DESC LIMIT $3",
     )
+    .bind(tenant)
+    .bind(tenant)
     .bind(limit)
     .fetch_all(pool)
     .await?;
@@ -45,8 +53,11 @@ pub async fn feed(pool: &AnyPool, limit: i64) -> Result<Vec<Value>> {
     // Audit — a non-"ok" status is worth flagging.
     let audit = sqlx::query(
         "SELECT id, actor_id, action, resource_type, resource_id, status, created_at
-         FROM storage_audit_logs ORDER BY id DESC LIMIT $1",
+         FROM storage_audit_logs WHERE ($1 IS NULL OR tenant_id = $2)
+         ORDER BY id DESC LIMIT $3",
     )
+    .bind(tenant)
+    .bind(tenant)
     .bind(limit)
     .fetch_all(pool)
     .await?;
@@ -79,6 +90,13 @@ pub async fn feed(pool: &AnyPool, limit: i64) -> Result<Vec<Value>> {
     .fetch_all(pool)
     .await?;
     for r in alerts {
+        if let Some(t) = tenant {
+            let kind: String = r.get("resource_type");
+            let resource: String = r.get("resource_id");
+            if !crate::alerts::concerns_tenant(pool, &kind, &resource, t).await? {
+                continue;
+            }
+        }
         let state: String = r.get("state");
         out.push(json!({
             "ts": r.get::<String, _>("created_at"),

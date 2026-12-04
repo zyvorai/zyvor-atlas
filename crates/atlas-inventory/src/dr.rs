@@ -169,6 +169,32 @@ pub async fn mirror_target(pool: &AnyPool, id: &str) -> Result<Option<(String, S
 }
 
 pub async fn list_mirrors(pool: &AnyPool) -> Result<Vec<serde_json::Value>> {
+    list_mirrors_for(pool, None).await
+}
+
+/// [`list_mirrors`] confined to one tenant: mirrors recorded for it, or of one of its volumes.
+pub async fn list_mirrors_for(
+    pool: &AnyPool,
+    tenant: Option<&str>,
+) -> Result<Vec<serde_json::Value>> {
+    let all = all_mirrors(pool).await?;
+    let Some(tenant) = tenant else {
+        return Ok(all);
+    };
+    let mut out = Vec::new();
+    for m in all {
+        let own_volume = match m["volume_id"].as_str() {
+            Some(v) => crate::volume_tenant(pool, v).await? == tenant,
+            None => false,
+        };
+        if own_volume || m["tenant_id"].as_str() == Some(tenant) {
+            out.push(m);
+        }
+    }
+    Ok(out)
+}
+
+async fn all_mirrors(pool: &AnyPool) -> Result<Vec<serde_json::Value>> {
     let rows = sqlx::query(
         "SELECT id, tenant_id, volume_id, pool, image, peer_id, mode, role, state, rpo_seconds,
                 last_failover_at, last_error, force_promoted, updated_at
@@ -268,8 +294,17 @@ pub async fn set_rpo(pool: &AnyPool, id: &str, rpo_seconds: Option<i64>) -> Resu
 /// specific deployment's operator has personally completed the live two-site drill in
 /// `docs/DR.md`; never inferred from catalog state alone.
 pub async fn preflight(pool: &AnyPool, dataplane_verified: bool) -> Result<serde_json::Value> {
+    preflight_for(pool, dataplane_verified, None).await
+}
+
+/// [`preflight`] over the mirrors one tenant may see.
+pub async fn preflight_for(
+    pool: &AnyPool,
+    dataplane_verified: bool,
+    tenant: Option<&str>,
+) -> Result<serde_json::Value> {
     let peers = list_peers(pool).await?;
-    let mirrors = list_mirrors(pool).await?;
+    let mirrors = list_mirrors_for(pool, tenant).await?;
     let mut checks = Vec::new();
     let mut blockers = Vec::new();
     let mut warnings = Vec::new();

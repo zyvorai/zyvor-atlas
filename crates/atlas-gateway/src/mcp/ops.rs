@@ -510,7 +510,10 @@ impl AtlasMcp {
         context: RequestContext<RoleServer>,
     ) -> Result<ToolJson<Value>, McpError> {
         let actor = self.operator(&context)?;
-        let ToolJson(v) = rest(databridge::db_list_plans(State(self.state.clone())).await)?;
+        let ToolJson(v) = rest(
+            databridge::db_list_plans(State(self.state.clone()), axum::Extension(actor.clone()))
+                .await,
+        )?;
         let scope = tenant_scope(self.state.config.auth_required, &actor);
         Ok(ToolJson(bounded(scope_by_tenant(v, scope))?))
     }
@@ -524,7 +527,13 @@ impl AtlasMcp {
         context: RequestContext<RoleServer>,
     ) -> Result<ToolJson<Value>, McpError> {
         let actor = self.operator(&context)?;
-        let ToolJson(v) = rest(databridge::db_list_cdc_streams(State(self.state.clone())).await)?;
+        let ToolJson(v) = rest(
+            databridge::db_list_cdc_streams(
+                State(self.state.clone()),
+                axum::Extension(actor.clone()),
+            )
+            .await,
+        )?;
         let scope = tenant_scope(self.state.config.auth_required, &actor);
         Ok(ToolJson(bounded(scope_by_tenant(v, scope))?))
     }

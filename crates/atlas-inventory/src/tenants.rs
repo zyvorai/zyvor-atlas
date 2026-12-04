@@ -25,20 +25,16 @@ pub async fn list_overview(pool: &AnyPool) -> Result<Vec<TenantQuota>> {
     Ok(out)
 }
 
-/// Current usage for a tenant: total provisioned volume bytes and volume count.
+/// Current usage for a tenant: total provisioned volume bytes and volume count. The sum is
+/// computed here and saturates: SQLite's `SUM` fails with "integer overflow" instead.
 pub async fn usage(pool: &AnyPool, tenant_id: &str) -> Result<(i64, i64)> {
-    let row = sqlx::query(
-        // CAST(... AS BIGINT), not bare SUM/COALESCE: Postgres's SUM(bigint) returns NUMERIC
-        // (to avoid silent overflow), which sqlx's Any driver can't decode at all — the cast
-        // forces a plain bigint result, portable to SQLite (whose CAST AS BIGINT gets INTEGER
-        // affinity, identical to an uncast integer).
-        "SELECT CAST(COALESCE(SUM(size_bytes), 0) AS BIGINT) AS used, COUNT(*) AS n
-         FROM storage_volumes WHERE tenant_id = $1",
-    )
-    .bind(tenant_id)
-    .fetch_one(pool)
-    .await?;
-    Ok((row.get::<i64, _>("used"), row.get::<i64, _>("n")))
+    let sizes: Vec<i64> =
+        sqlx::query_scalar("SELECT size_bytes FROM storage_volumes WHERE tenant_id = $1")
+            .bind(tenant_id)
+            .fetch_all(pool)
+            .await?;
+    let used = sizes.iter().fold(0i64, |a, b| a.saturating_add(*b));
+    Ok((used, sizes.len() as i64))
 }
 
 /// Fetch a tenant's quota (with current usage). Returns unlimited (0/0) limits if none is set.
@@ -180,29 +176,132 @@ pub enum QuotaCheck {
     },
 }
 
-/// Check whether creating one volume of `add_bytes` is within the tenant's quota.
-pub async fn check_admission(
-    pool: &AnyPool,
-    tenant_id: &str,
-    add_bytes: i64,
-) -> Result<QuotaCheck> {
-    let q = get_quota(pool, tenant_id).await?;
-    // `saturating_add`: a caller-supplied `add_bytes` near `i64::MAX` (e.g. a malformed/adversarial
-    // `size_bytes`) would otherwise overflow this addition — panicking the request in a debug build,
-    // or silently wrapping to a bogus (possibly negative) `would_be` that bypasses the quota check
-    // in release.
-    let would_be = q.used_bytes.saturating_add(add_bytes);
-    if q.max_bytes > 0 && would_be > q.max_bytes {
+/// How long a claim that has no job row is honoured: the gap between admission and enqueue, and
+/// the length of a synchronous operation whose request was abandoned before releasing it.
+const ORPHAN_CLAIM_SECS: i64 = 600;
+
+/// Capacity a request is about to provision.
+#[derive(Debug, Clone, Copy)]
+pub struct Claim<'a> {
+    /// The job id that will do the work (the claim lapses when that job reaches a terminal state),
+    /// or a request id for synchronous work, which must [`release_claim`] it when done.
+    pub id: &'a str,
+    /// The volume being created or grown.
+    pub volume_id: &'a str,
+    /// The size the volume will have once the work is done.
+    pub target_bytes: i64,
+}
+
+/// Check a create or a grow against the tenant's quota and, if it fits, record it as in flight so
+/// that concurrent requests are checked against it too. A tenant without limits is always
+/// admitted and records nothing.
+///
+/// Admissions of one tenant are serialised on its quota row, which works across gateway replicas.
+pub async fn admit(pool: &AnyPool, tenant_id: &str, claim: Claim<'_>) -> Result<QuotaCheck> {
+    let mut tx = pool.begin().await?;
+    // Write first: takes SQLite's write lock (and the row lock on Postgres) before any read.
+    let locked = sqlx::query(
+        "UPDATE storage_tenant_quotas SET updated_at = updated_at WHERE tenant_id = $1",
+    )
+    .bind(tenant_id)
+    .execute(&mut *tx)
+    .await?;
+    if locked.rows_affected() == 0 {
+        return Ok(QuotaCheck::Ok);
+    }
+    let row = sqlx::query(
+        "SELECT max_bytes, max_volumes FROM storage_tenant_quotas WHERE tenant_id = $1",
+    )
+    .bind(tenant_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    let (max_bytes, max_volumes): (i64, i64) = (row.get("max_bytes"), row.get("max_volumes"));
+    if max_bytes <= 0 && max_volumes <= 0 {
+        return Ok(QuotaCheck::Ok);
+    }
+
+    // Drop claims whose work is over.
+    let cutoff = now_rfc3339(chrono::Utc::now() - chrono::Duration::seconds(ORPHAN_CLAIM_SECS));
+    sqlx::query(
+        "DELETE FROM storage_quota_claims WHERE tenant_id = $1 AND (
+             id IN (SELECT id FROM storage_jobs WHERE state IN ('succeeded', 'failed', 'cancelled'))
+             OR (created_at < $2 AND id NOT IN (SELECT id FROM storage_jobs)))",
+    )
+    .bind(tenant_id)
+    .bind(cutoff)
+    .execute(&mut *tx)
+    .await?;
+
+    let mut sizes = std::collections::HashMap::<String, i64>::new();
+    for r in sqlx::query("SELECT id, size_bytes FROM storage_volumes WHERE tenant_id = $1")
+        .bind(tenant_id)
+        .fetch_all(&mut *tx)
+        .await?
+    {
+        sizes.insert(r.get("id"), r.get("size_bytes"));
+    }
+    // A volume counts at the larger of its recorded size and any claim on it.
+    for r in
+        sqlx::query("SELECT volume_id, target_bytes FROM storage_quota_claims WHERE tenant_id = $1")
+            .bind(tenant_id)
+            .fetch_all(&mut *tx)
+            .await?
+    {
+        let size = sizes.entry(r.get("volume_id")).or_insert(0);
+        *size = (*size).max(r.get("target_bytes"));
+    }
+    let count = sizes.len() as i64;
+    let used = sizes.values().fold(0i64, |a, b| a.saturating_add(*b));
+    let current = sizes.get(claim.volume_id).copied();
+    let would_be = used.saturating_add(
+        claim
+            .target_bytes
+            .saturating_sub(current.unwrap_or(0))
+            .max(0),
+    );
+    if max_bytes > 0 && would_be > max_bytes {
         return Ok(QuotaCheck::Bytes {
-            limit: q.max_bytes,
+            limit: max_bytes,
             would_be,
         });
     }
-    if q.max_volumes > 0 && q.volume_count + 1 > q.max_volumes {
+    if current.is_none() && max_volumes > 0 && count >= max_volumes {
         return Ok(QuotaCheck::Count {
-            limit: q.max_volumes,
-            current: q.volume_count,
+            limit: max_volumes,
+            current: count,
         });
     }
+    sqlx::query(
+        "INSERT INTO storage_quota_claims (id, tenant_id, volume_id, target_bytes, created_at)
+         VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(claim.id)
+    .bind(tenant_id)
+    .bind(claim.volume_id)
+    .bind(claim.target_bytes)
+    .bind(now_rfc3339(chrono::Utc::now()))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
     Ok(QuotaCheck::Ok)
+}
+
+/// Name the volume a claim stands for, once synchronous work knows its id: from then on the
+/// volume's own row and the claim count as one.
+pub async fn claim_volume(pool: &AnyPool, claim_id: &str, volume_id: &str) -> Result<()> {
+    sqlx::query("UPDATE storage_quota_claims SET volume_id = $1 WHERE id = $2")
+        .bind(volume_id)
+        .bind(claim_id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Give back a claim: the work was never enqueued, or a synchronous operation finished.
+pub async fn release_claim(pool: &AnyPool, id: &str) -> Result<()> {
+    sqlx::query("DELETE FROM storage_quota_claims WHERE id = $1")
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(())
 }

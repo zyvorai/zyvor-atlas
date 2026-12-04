@@ -8,18 +8,107 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use atlas_api_types::{EdgeDbCluster, MigrationPlan, MigrationSource, ObjectMigration};
 use atlas_common::{ids, AppError, AppResult};
+use atlas_databridge::pipeline::EDGE_NAMESPACE;
+use atlas_databridge::{tenant_endpoints, tenant_secrets};
 use atlas_jobs::JobSpec;
 
 use super::util::accepted;
-use crate::auth::Actor;
+use crate::auth::{require_tenant, tenant_scope, Actor};
 use crate::state::AppState;
+
+// ---- tenant ownership ----
+
+/// The tenant a new DataBridge record belongs to: the one asked for (a tenant-scoped actor may only
+/// name its own), else the actor's, else `global`.
+fn owning_tenant(s: &AppState, actor: &Actor, asked: Option<&str>) -> AppResult<String> {
+    let scope = tenant_scope(s.config.auth_required, actor);
+    match (asked.filter(|t| !t.trim().is_empty()), scope) {
+        (Some(t), Some(own)) if t != own => Err(AppError::Forbidden(format!(
+            "actor '{}' may only create records for tenant '{own}'",
+            actor.id
+        ))),
+        (asked, scope) => Ok(asked.or(scope).unwrap_or("global").to_string()),
+    }
+}
+
+/// Keep the rows a tenant-scoped actor owns.
+fn visible<T>(s: &AppState, actor: &Actor, mut rows: Vec<T>, tenant: fn(&T) -> &str) -> Vec<T> {
+    if let Some(own) = tenant_scope(s.config.auth_required, actor) {
+        rows.retain(|r| tenant(r) == own);
+    }
+    rows
+}
+
+/// A source the actor may see; 404 otherwise.
+async fn owned_source(s: &AppState, actor: &Actor, id: &str) -> AppResult<MigrationSource> {
+    let r = atlas_inventory::databridge::sources::get_source(&s.pool, id)
+        .await?
+        .ok_or_else(|| AppError::NotFound(format!("source {id}")))?;
+    require_tenant(
+        s.config.auth_required,
+        actor,
+        &r.tenant_id,
+        format!("source {id}"),
+    )?;
+    Ok(r)
+}
+
+/// A migration plan the actor may see; 404 otherwise.
+async fn owned_plan(s: &AppState, actor: &Actor, id: &str) -> AppResult<MigrationPlan> {
+    let r = atlas_inventory::databridge::plans::get_plan(&s.pool, id)
+        .await?
+        .ok_or_else(|| AppError::NotFound(format!("plan {id}")))?;
+    require_tenant(
+        s.config.auth_required,
+        actor,
+        &r.tenant_id,
+        format!("plan {id}"),
+    )?;
+    Ok(r)
+}
+
+/// An edge cluster the actor may see; 404 otherwise.
+async fn owned_edge_cluster(s: &AppState, actor: &Actor, id: &str) -> AppResult<EdgeDbCluster> {
+    let r = atlas_inventory::databridge::edge_clusters::get_edge_cluster(&s.pool, id)
+        .await?
+        .ok_or_else(|| AppError::NotFound(format!("edge cluster {id}")))?;
+    require_tenant(
+        s.config.auth_required,
+        actor,
+        &r.tenant_id,
+        format!("edge cluster {id}"),
+    )?;
+    Ok(r)
+}
+
+/// An object migration the actor may see; 404 otherwise.
+async fn owned_object_migration(
+    s: &AppState,
+    actor: &Actor,
+    id: &str,
+) -> AppResult<ObjectMigration> {
+    let r = atlas_inventory::databridge::object_migrations::get(&s.pool, id)
+        .await?
+        .ok_or_else(|| AppError::NotFound(format!("object migration {id}")))?;
+    require_tenant(
+        s.config.auth_required,
+        actor,
+        &r.tenant_id,
+        format!("object migration {id}"),
+    )?;
+    Ok(r)
+}
 
 // ---- DataBridge: sources (cloud-to-edge DB migration) ----
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct CreateSourceBody {
     name: String,
+    /// Owning tenant (defaults to the caller's, else `global`).
+    #[serde(default)]
+    tenant_id: Option<String>,
     /// postgres | mysql | mariadb | oracle | sqlserver | mongodb
     kind: String,
     /// rds | aurora | cloudsql | generic
@@ -36,20 +125,20 @@ pub(crate) struct CreateSourceBody {
     driver_mode: Option<String>,
 }
 
-pub(crate) async fn db_list_sources(State(s): State<AppState>) -> AppResult<Json<Value>> {
-    Ok(Json(json!(
-        atlas_inventory::databridge::sources::list_sources(&s.pool).await?
-    )))
+pub(crate) async fn db_list_sources(
+    State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
+) -> AppResult<Json<Value>> {
+    let rows = atlas_inventory::databridge::sources::list_sources(&s.pool).await?;
+    Ok(Json(json!(visible(&s, &actor, rows, |r| &r.tenant_id))))
 }
 
 pub(crate) async fn db_get_source(
     State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
     Path(id): Path<String>,
 ) -> AppResult<Json<Value>> {
-    let src = atlas_inventory::databridge::sources::get_source(&s.pool, &id)
-        .await?
-        .ok_or_else(|| AppError::NotFound(format!("source {id}")))?;
-    Ok(Json(json!(src)))
+    Ok(Json(json!(owned_source(&s, &actor, &id).await?)))
 }
 
 /// `POST /databridge/sources` — register a cloud/source database (synchronous; no job).
@@ -67,6 +156,23 @@ pub(crate) async fn db_create_source(
             "kind must be one of: postgres, mysql, mariadb, oracle, sqlserver, mongodb".into(),
         ));
     }
+    let tenant = owning_tenant(&s, &actor, body.tenant_id.as_deref())?;
+    tenant_secrets::check_values(
+        &tenant,
+        &[body.endpoint.as_deref(), body.database.as_deref()],
+    )
+    .map_err(AppError::Validation)?;
+    tenant_endpoints::check_connection_values(
+        &tenant,
+        body.database.as_deref(),
+        body.tls_mode.as_deref(),
+    )
+    .map_err(AppError::Validation)?;
+    if body.secret_ref.is_some() || body.secret_namespace.is_some() {
+        let namespace = body.secret_namespace.as_deref().unwrap_or(EDGE_NAMESPACE);
+        tenant_secrets::check_secret(&tenant, namespace, body.secret_ref.as_deref())
+            .map_err(AppError::Forbidden)?;
+    }
     let source_id = ids::source_id();
     let cloud = body.cloud.as_deref().unwrap_or("generic");
     let tls_mode = body.tls_mode.as_deref().unwrap_or("require");
@@ -74,7 +180,7 @@ pub(crate) async fn db_create_source(
     atlas_inventory::databridge::sources::insert_source(
         &s.pool,
         &source_id,
-        "global",
+        &tenant,
         &body.name,
         &body.kind,
         cloud,
@@ -111,6 +217,7 @@ pub(crate) async fn db_delete_source(
     Path(id): Path<String>,
 ) -> AppResult<Json<Value>> {
     crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
+    owned_source(&s, &actor, &id).await?;
     // `migration_plans.source_id` is `ON DELETE CASCADE` — an unguarded delete here would silently
     // destroy a plan's entire migration history (including one already cut over to production) with
     // no recovery path. Block it instead; the operator must delete the referencing plan(s) first.
@@ -134,16 +241,14 @@ pub(crate) async fn db_discover_source(
     Path(id): Path<String>,
 ) -> AppResult<(StatusCode, Json<Value>)> {
     crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
-    atlas_inventory::databridge::sources::get_source(&s.pool, &id)
-        .await?
-        .ok_or_else(|| AppError::NotFound(format!("source {id}")))?;
+    let source = owned_source(&s, &actor, &id).await?;
     let job_id = ids::job_id();
     let spec = JobSpec::SourceDiscover {
         source_id: id.clone(),
     };
     let job = s
         .jobs
-        .enqueue(&job_id, "global", &actor.id, spec, None)
+        .enqueue(&job_id, &source.tenant_id, &actor.id, spec, None)
         .await
         .map_err(AppError::from)?;
     Ok(accepted(&job, json!({ "source_id": id })))
@@ -159,20 +264,20 @@ pub(crate) struct CreatePlanBody {
     rollback_window_secs: Option<i64>,
 }
 
-pub(crate) async fn db_list_plans(State(s): State<AppState>) -> AppResult<Json<Value>> {
-    Ok(Json(json!(
-        atlas_inventory::databridge::plans::list_plans(&s.pool).await?
-    )))
+pub(crate) async fn db_list_plans(
+    State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
+) -> AppResult<Json<Value>> {
+    let rows = atlas_inventory::databridge::plans::list_plans(&s.pool).await?;
+    Ok(Json(json!(visible(&s, &actor, rows, |r| &r.tenant_id))))
 }
 
 pub(crate) async fn db_get_plan(
     State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
     Path(id): Path<String>,
 ) -> AppResult<Json<Value>> {
-    let p = atlas_inventory::databridge::plans::get_plan(&s.pool, &id)
-        .await?
-        .ok_or_else(|| AppError::NotFound(format!("plan {id}")))?;
-    Ok(Json(json!(p)))
+    Ok(Json(json!(owned_plan(&s, &actor, &id).await?)))
 }
 
 /// `POST /databridge/plans` — create a migration plan for a source (synchronous).
@@ -185,13 +290,16 @@ pub(crate) async fn db_create_plan(
     if body.name.trim().is_empty() {
         return Err(AppError::Validation("name is required".into()));
     }
-    let source = atlas_inventory::databridge::sources::get_source(&s.pool, &body.source_id)
-        .await?
-        .ok_or_else(|| AppError::NotFound(format!("source {}", body.source_id)))?;
+    let source = owned_source(&s, &actor, &body.source_id).await?;
     let plan_id = ids::migration_plan_id();
     let window = body.rollback_window_secs.unwrap_or(259_200);
     atlas_inventory::databridge::plans::insert_plan(
-        &s.pool, &plan_id, "global", &body.name, &source.id, window,
+        &s.pool,
+        &plan_id,
+        &source.tenant_id,
+        &body.name,
+        &source.id,
+        window,
     )
     .await?;
     // If the source is already discovered, reflect that in the plan state.
@@ -222,6 +330,7 @@ pub(crate) async fn db_delete_plan(
     Path(id): Path<String>,
 ) -> AppResult<Json<Value>> {
     crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
+    owned_plan(&s, &actor, &id).await?;
     atlas_inventory::databridge::plans::delete_plan_row(&s.pool, &id).await?;
     Ok(Json(json!({ "plan_id": id, "deleted": true })))
 }
@@ -233,9 +342,7 @@ pub(crate) async fn db_assess_plan(
     Path(id): Path<String>,
 ) -> AppResult<(StatusCode, Json<Value>)> {
     crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
-    let plan = atlas_inventory::databridge::plans::get_plan(&s.pool, &id)
-        .await?
-        .ok_or_else(|| AppError::NotFound(format!("plan {id}")))?;
+    let plan = owned_plan(&s, &actor, &id).await?;
     let source = atlas_inventory::databridge::sources::get_source(&s.pool, &plan.source_id)
         .await?
         .ok_or_else(|| AppError::NotFound(format!("source {}", plan.source_id)))?;
@@ -251,7 +358,7 @@ pub(crate) async fn db_assess_plan(
     };
     let job = s
         .jobs
-        .enqueue(&job_id, "global", &actor.id, spec, None)
+        .enqueue(&job_id, &plan.tenant_id, &actor.id, spec, None)
         .await
         .map_err(AppError::from)?;
     Ok(accepted(&job, json!({ "plan_id": id })))
@@ -264,9 +371,7 @@ pub(crate) async fn db_provision_edge(
     Path(id): Path<String>,
 ) -> AppResult<(StatusCode, Json<Value>)> {
     crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
-    let plan = atlas_inventory::databridge::plans::get_plan(&s.pool, &id)
-        .await?
-        .ok_or_else(|| AppError::NotFound(format!("plan {id}")))?;
+    let plan = owned_plan(&s, &actor, &id).await?;
     if plan.readiness_score == 0 && plan.state == "draft" {
         return Err(AppError::Validation(
             "assess the plan before provisioning".into(),
@@ -278,26 +383,26 @@ pub(crate) async fn db_provision_edge(
     };
     let job = s
         .jobs
-        .enqueue(&job_id, "global", &actor.id, spec, None)
+        .enqueue(&job_id, &plan.tenant_id, &actor.id, spec, None)
         .await
         .map_err(AppError::from)?;
     Ok(accepted(&job, json!({ "plan_id": id })))
 }
 
-pub(crate) async fn db_list_edge_clusters(State(s): State<AppState>) -> AppResult<Json<Value>> {
-    Ok(Json(json!(
-        atlas_inventory::databridge::edge_clusters::list_edge_clusters(&s.pool).await?
-    )))
+pub(crate) async fn db_list_edge_clusters(
+    State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
+) -> AppResult<Json<Value>> {
+    let rows = atlas_inventory::databridge::edge_clusters::list_edge_clusters(&s.pool).await?;
+    Ok(Json(json!(visible(&s, &actor, rows, |r| &r.tenant_id))))
 }
 
 pub(crate) async fn db_get_edge_cluster(
     State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
     Path(id): Path<String>,
 ) -> AppResult<Json<Value>> {
-    let c = atlas_inventory::databridge::edge_clusters::get_edge_cluster(&s.pool, &id)
-        .await?
-        .ok_or_else(|| AppError::NotFound(format!("edge cluster {id}")))?;
-    Ok(Json(json!(c)))
+    Ok(Json(json!(owned_edge_cluster(&s, &actor, &id).await?)))
 }
 
 /// `DELETE /databridge/edge-clusters/{id}` — remove a stale/orphaned edge-cluster inventory row
@@ -308,6 +413,7 @@ pub(crate) async fn db_delete_edge_cluster(
     Path(id): Path<String>,
 ) -> AppResult<Json<Value>> {
     crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
+    owned_edge_cluster(&s, &actor, &id).await?;
     atlas_inventory::databridge::edge_clusters::delete_edge_cluster(&s.pool, &id).await?;
     Ok(Json(json!({ "edge_cluster_id": id, "deleted": true })))
 }
@@ -323,13 +429,11 @@ pub(crate) async fn db_stage_job(
     spec: JobSpec,
 ) -> AppResult<(StatusCode, Json<Value>)> {
     crate::auth::require_role(s.config.auth_required, actor, crate::auth::ROLE_OPERATOR)?;
-    atlas_inventory::databridge::plans::get_plan(&s.pool, plan_id)
-        .await?
-        .ok_or_else(|| AppError::NotFound(format!("plan {plan_id}")))?;
+    let plan = owned_plan(s, actor, plan_id).await?;
     let job_id = ids::job_id();
     let job = s
         .jobs
-        .enqueue(&job_id, "global", &actor.id, spec, None)
+        .enqueue(&job_id, &plan.tenant_id, &actor.id, spec, None)
         .await
         .map_err(AppError::from)?;
     Ok(accepted(&job, json!({ "plan_id": plan_id })))
@@ -425,9 +529,7 @@ pub(crate) async fn db_cutover(
     Path(id): Path<String>,
 ) -> AppResult<(StatusCode, Json<Value>)> {
     crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_ADMIN)?;
-    let plan = atlas_inventory::databridge::plans::get_plan(&s.pool, &id)
-        .await?
-        .ok_or_else(|| AppError::NotFound(format!("plan {id}")))?;
+    let plan = owned_plan(&s, &actor, &id).await?;
     if plan.state != "validated" {
         return Err(AppError::Conflict(format!(
             "plan must be validated before cutover (state: {})",
@@ -455,7 +557,7 @@ pub(crate) async fn db_cutover(
         .jobs
         .enqueue(
             &job_id,
-            "global",
+            &plan.tenant_id,
             &actor.id,
             JobSpec::Cutover {
                 plan_id: id.clone(),
@@ -483,8 +585,10 @@ pub(crate) async fn db_cutover(
 /// already runs, plus whether the recorded window is open. Does not change the plan.
 pub(crate) async fn db_rollback_drill(
     State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
     Path(id): Path<String>,
 ) -> AppResult<Json<Value>> {
+    owned_plan(&s, &actor, &id).await?;
     let drill = atlas_databridge::pipeline::rollback_drill(&s.pool, &id)
         .await
         .map_err(|e| {
@@ -504,9 +608,7 @@ pub(crate) async fn db_rollback(
     Path(id): Path<String>,
 ) -> AppResult<(StatusCode, Json<Value>)> {
     crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_ADMIN)?;
-    atlas_inventory::databridge::plans::get_plan(&s.pool, &id)
-        .await?
-        .ok_or_else(|| AppError::NotFound(format!("plan {id}")))?;
+    let plan = owned_plan(&s, &actor, &id).await?;
     let cut = atlas_inventory::databridge::cutovers::latest_for_plan(&s.pool, &id)
         .await?
         .ok_or_else(|| AppError::Conflict("no cutover to roll back".into()))?;
@@ -524,7 +626,7 @@ pub(crate) async fn db_rollback(
         .jobs
         .enqueue(
             &job_id,
-            "global",
+            &plan.tenant_id,
             &actor.id,
             JobSpec::Rollback {
                 plan_id: id.clone(),
@@ -536,10 +638,12 @@ pub(crate) async fn db_rollback(
     Ok(accepted(&job, json!({ "plan_id": id })))
 }
 
-pub(crate) async fn db_list_cdc_streams(State(s): State<AppState>) -> AppResult<Json<Value>> {
-    Ok(Json(json!(
-        atlas_inventory::databridge::cdc::list_streams(&s.pool).await?
-    )))
+pub(crate) async fn db_list_cdc_streams(
+    State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
+) -> AppResult<Json<Value>> {
+    let rows = atlas_inventory::databridge::cdc::list_streams(&s.pool).await?;
+    Ok(Json(json!(visible(&s, &actor, rows, |r| &r.tenant_id))))
 }
 
 // ---- DataBridge object leg (S3-protocol object-store migration) ----
@@ -547,6 +651,9 @@ pub(crate) async fn db_list_cdc_streams(State(s): State<AppState>) -> AppResult<
 #[derive(serde::Deserialize)]
 pub(crate) struct CreateObjectMigrationBody {
     name: String,
+    /// Owning tenant (defaults to the caller's, else `global`).
+    #[serde(default)]
+    tenant_id: Option<String>,
     /// aws | gcs | s3-compatible | azure-blob | vmware (S3-protocol providers copy today).
     #[serde(default)]
     source_provider: Option<String>,
@@ -626,10 +733,19 @@ pub(crate) async fn db_object_create(
             "mode must be 'full' or 'incremental'".into(),
         ));
     }
+    let tenant_id = owning_tenant(&s, &actor, body.tenant_id.as_deref())?;
+    let secrets = [&body.source_secret_ref, &body.dest_secret_ref];
+    if body.secret_namespace.is_some() || secrets.iter().any(|r| r.is_some()) {
+        let namespace = body.secret_namespace.as_deref().unwrap_or(EDGE_NAMESPACE);
+        for secret in secrets {
+            tenant_secrets::check_secret(&tenant_id, namespace, secret.as_deref())
+                .map_err(AppError::Forbidden)?;
+        }
+    }
     let id = ids::object_migration_id();
     let rec = atlas_inventory::databridge::object_migrations::NewObjectMigration {
         id: id.clone(),
-        tenant_id: "global".into(),
+        tenant_id,
         name: body.name.clone(),
         source_provider: body
             .source_provider
@@ -676,15 +792,13 @@ pub(crate) async fn db_object_start(
     Path(id): Path<String>,
 ) -> AppResult<(StatusCode, Json<Value>)> {
     crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
-    atlas_inventory::databridge::object_migrations::get(&s.pool, &id)
-        .await?
-        .ok_or_else(|| AppError::NotFound(format!("object migration {id}")))?;
+    let migration = owned_object_migration(&s, &actor, &id).await?;
     let job_id = ids::job_id();
     let job = s
         .jobs
         .enqueue(
             &job_id,
-            "global",
+            &migration.tenant_id,
             &actor.id,
             JobSpec::ObjectMigrate {
                 migration_id: id.clone(),
@@ -699,17 +813,19 @@ pub(crate) async fn db_object_start(
 
 pub(crate) async fn db_object_get(
     State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
     Path(id): Path<String>,
 ) -> AppResult<Json<Value>> {
-    let rec = atlas_inventory::databridge::object_migrations::get(&s.pool, &id)
-        .await?
-        .ok_or_else(|| AppError::NotFound(format!("object migration {id}")))?;
-    Ok(Json(json!(rec)))
+    Ok(Json(json!(owned_object_migration(&s, &actor, &id).await?)))
 }
 
-pub(crate) async fn db_object_list(State(s): State<AppState>) -> AppResult<Json<Value>> {
+pub(crate) async fn db_object_list(
+    State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
+) -> AppResult<Json<Value>> {
+    let scope = tenant_scope(s.config.auth_required, &actor);
     Ok(Json(json!(
-        atlas_inventory::databridge::object_migrations::list(&s.pool, None).await?
+        atlas_inventory::databridge::object_migrations::list(&s.pool, scope).await?
     )))
 }
 
@@ -719,17 +835,25 @@ pub(crate) async fn db_object_delete(
     Path(id): Path<String>,
 ) -> AppResult<StatusCode> {
     crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
+    owned_object_migration(&s, &actor, &id).await?;
     atlas_inventory::databridge::object_migrations::delete(&s.pool, &id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 pub(crate) async fn db_get_cdc_stream(
     State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
     Path(id): Path<String>,
 ) -> AppResult<Json<Value>> {
     let c = atlas_inventory::databridge::cdc::get_stream(&s.pool, &id)
         .await?
         .ok_or_else(|| AppError::NotFound(format!("cdc stream {id}")))?;
+    require_tenant(
+        s.config.auth_required,
+        &actor,
+        &c.tenant_id,
+        format!("cdc stream {id}"),
+    )?;
     Ok(Json(json!(c)))
 }
 
@@ -740,16 +864,19 @@ pub(crate) struct PlanIdQuery {
 
 pub(crate) async fn db_list_validations(
     State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
     Query(q): Query<PlanIdQuery>,
 ) -> AppResult<Json<Value>> {
-    Ok(Json(json!(
+    let rows =
         atlas_inventory::databridge::validations::list_validations(&s.pool, q.plan_id.as_deref())
-            .await?
-    )))
+            .await?;
+    Ok(Json(json!(visible(&s, &actor, rows, |r| &r.tenant_id))))
 }
 
-pub(crate) async fn db_list_cutovers(State(s): State<AppState>) -> AppResult<Json<Value>> {
-    Ok(Json(json!(
-        atlas_inventory::databridge::cutovers::list_cutovers(&s.pool).await?
-    )))
+pub(crate) async fn db_list_cutovers(
+    State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
+) -> AppResult<Json<Value>> {
+    let rows = atlas_inventory::databridge::cutovers::list_cutovers(&s.pool).await?;
+    Ok(Json(json!(visible(&s, &actor, rows, |r| &r.tenant_id))))
 }

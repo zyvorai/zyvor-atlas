@@ -106,6 +106,58 @@ pub(crate) async fn read_backup_manifest(
     s3.get_object(object_key).await
 }
 
+/// Create the PVC a job needs for `volume_id`, or accept the one an earlier attempt of the same job
+/// left (its volume-id label says so). A PVC of that name made by anyone else is never taken over:
+/// it may hold another tenant's data. Returns whether this call created it.
+pub(crate) async fn ensure_own_pvc(
+    k8s: &K8sDriver,
+    create: &PvcCreateSpec,
+    volume_id: &str,
+) -> Result<bool> {
+    let (ns, name) = (&create.namespace, &create.name);
+    match k8s
+        .get_pvc(ns, name)
+        .await
+        .with_context(|| format!("look up PVC {ns}/{name}"))?
+    {
+        None => {
+            k8s.create_pvc(create)
+                .await
+                .with_context(|| format!("create PVC {ns}/{name}"))?;
+            Ok(true)
+        }
+        Some(p) if p.atlas_volume_id.as_deref() == Some(volume_id) => Ok(false),
+        Some(_) => Err(anyhow!(
+            "PVC {ns}/{name} already exists and was not created by this request"
+        )),
+    }
+}
+
+/// Remove what a failed create left behind: the PVC, if this attempt made it, so that no unrecorded
+/// volume stays on the cluster. Returns the original error, noting a failed cleanup.
+pub(crate) async fn discard_new_pvc(
+    pool: &AnyPool,
+    k8s: &K8sDriver,
+    created: bool,
+    namespace: &str,
+    name: &str,
+    volume_id: &str,
+    error: anyhow::Error,
+) -> anyhow::Error {
+    if !created {
+        return error;
+    }
+    if let Err(e) = k8s.delete_pvc(namespace, name).await {
+        return error.context(format!(
+            "PVC {namespace}/{name} was left behind (cleanup failed: {e})"
+        ));
+    }
+    if let Err(e) = atlas_inventory::delete_volume_row(pool, volume_id).await {
+        tracing::warn!("remove inventory row of failed create {volume_id}: {e:#}");
+    }
+    error
+}
+
 /// Provision a new PVC populated from a VolumeSnapshot, record the volume, and protect the source
 /// snapshot. Shared by clone/restore and backup-restore. Returns the PVC phase.
 #[allow(clippy::too_many_arguments)]
@@ -146,19 +198,9 @@ pub(crate) async fn provision_from_snapshot(
         labels,
         data_source_snapshot: Some(snapshot_k8s_name.to_string()),
     };
-    // Idempotent retry: skip re-creating the PVC if a prior attempt already got it in place (the
-    // k8s API errors on a name that already exists).
-    if k8s
-        .get_pvc(namespace, new_name)
+    let created = ensure_own_pvc(k8s, &create, new_volume_id)
         .await
-        .ok()
-        .flatten()
-        .is_none()
-    {
-        k8s.create_pvc(&create)
-            .await
-            .with_context(|| format!("{provenance} PVC {namespace}/{new_name} from snapshot"))?;
-    }
+        .with_context(|| format!("{provenance} PVC {namespace}/{new_name} from snapshot"))?;
 
     let phase = poll_pvc_phase(k8s, namespace, new_name).await;
     let vol = StorageVolume {
@@ -183,22 +225,31 @@ pub(crate) async fn provision_from_snapshot(
         pvc_name: Some(new_name.to_string()),
         storage_class_name: Some(storage_class.to_string()),
     };
-    atlas_inventory::upsert_volume(pool, backend_id, tenant_id, &vol, None).await?;
-    atlas_inventory::set_volume_source_snapshot(pool, new_volume_id, snapshot_id).await?;
-    atlas_inventory::snapshots::set_protected(pool, snapshot_id, true).await?;
-    if let Some(o) = owner {
-        atlas_inventory::insert_binding(
-            pool,
-            &format!("bind_{new_volume_id}"),
-            tenant_id,
-            &o.product,
-            &o.resource_type,
-            &o.resource_id,
-            "volume",
-            new_volume_id,
-            &o.role,
-        )
-        .await?;
+    let recorded: Result<()> = async {
+        atlas_inventory::upsert_volume(pool, backend_id, tenant_id, &vol, None).await?;
+        atlas_inventory::set_volume_source_snapshot(pool, new_volume_id, snapshot_id).await?;
+        atlas_inventory::snapshots::set_protected(pool, snapshot_id, true).await?;
+        if let Some(o) = owner {
+            atlas_inventory::insert_binding(
+                pool,
+                &format!("bind_{new_volume_id}"),
+                tenant_id,
+                &o.product,
+                &o.resource_type,
+                &o.resource_id,
+                "volume",
+                new_volume_id,
+                &o.role,
+            )
+            .await?;
+        }
+        Ok(())
+    }
+    .await;
+    if let Err(e) = recorded {
+        return Err(
+            discard_new_pvc(pool, k8s, created, namespace, new_name, new_volume_id, e).await,
+        );
     }
     Ok(phase)
 }

@@ -362,7 +362,8 @@ pub(crate) async fn compute_advisor(
 
     let metrics = atlas_inventory::metrics_summary(&s.pool).await?;
     let forecast = atlas_inventory::metrics::forecast(&s.pool, 20_160).await?;
-    let alerts = atlas_inventory::alerts::list(&s.pool, Some("open")).await?;
+    let tenant = super::util::confined_tenant(s, actor);
+    let alerts = atlas_inventory::alerts::list_for(&s.pool, Some("open"), tenant).await?;
     let failed_jobs_15m = recent_failed_jobs(&s.pool).await?;
 
     let mut evidence = build_evidence(&metrics, &forecast, &alerts, failed_jobs_15m);
@@ -371,7 +372,9 @@ pub(crate) async fn compute_advisor(
     if let Some(alert) = pick_silence_alert(&alerts) {
         evidence.silence_alert_id = Some(alert.id.clone());
     }
-    if let Ok(volumes) = atlas_inventory::list_volumes(&s.pool).await {
+    if let Ok(volumes) =
+        atlas_inventory::list_volumes_filtered(&s.pool, None, tenant, None, None).await
+    {
         if let Some(volume) = pick_snapshot_volume(&volumes) {
             evidence.snapshot_volume_id = Some(volume.id.clone());
             evidence.snapshot_volume_name = Some(volume.name.clone());
@@ -614,9 +617,7 @@ pub(crate) async fn propose_advisor_action(
     }
     let secs = match body.action_id.as_str() {
         "silence_alert" => {
-            if !atlas_inventory::alerts::exists(&s.pool, subject).await? {
-                return Err(AppError::NotFound(format!("alert {subject}")));
-            }
+            super::util::require_alert(&s, &actor, subject).await?;
             let secs = body.secs.unwrap_or(3600);
             if !(60..=86_400).contains(&secs) {
                 return Err(AppError::Validation(
@@ -711,16 +712,19 @@ pub(crate) async fn confirm_advisor_action(
     .map_err(super::volumes::proposal_error)?;
     let reason = proposal_reason(&s.pool, &body.proposal_id).await?;
     let executed = match body.action_id.as_str() {
-        "silence_alert" => {
-            let secs = decode_action_secs(&reason)
-                .unwrap_or(3600)
-                .clamp(60, 86_400);
-            match atlas_inventory::alerts::silence(&s.pool, subject, secs).await {
-                Ok(true) => Ok(json!({ "id": subject, "silenced_secs": secs })),
-                Ok(false) => Err(AppError::NotFound(format!("alert {subject}"))),
-                Err(e) => Err(AppError::Internal(e.to_string())),
+        "silence_alert" => match super::util::require_alert(&s, &actor, subject).await {
+            Err(e) => Err(e),
+            Ok(()) => {
+                let secs = decode_action_secs(&reason)
+                    .unwrap_or(3600)
+                    .clamp(60, 86_400);
+                match atlas_inventory::alerts::silence(&s.pool, subject, secs).await {
+                    Ok(true) => Ok(json!({ "id": subject, "silenced_secs": secs })),
+                    Ok(false) => Err(AppError::NotFound(format!("alert {subject}"))),
+                    Err(e) => Err(AppError::Internal(e.to_string())),
+                }
             }
-        }
+        },
         "create_snapshot" => {
             let vol = match atlas_inventory::get_volume(&s.pool, subject).await {
                 Ok(Some(v)) => v,
@@ -957,7 +961,8 @@ pub(crate) async fn compute_incidents(
     mode: AdvisorMode,
 ) -> AppResult<IncidentsResponse> {
     crate::auth::require_role(s.config.auth_required, actor, crate::auth::ROLE_OPERATOR)?;
-    let alerts = atlas_inventory::alerts::list(&s.pool, Some("open")).await?;
+    let tenant = super::util::confined_tenant(s, actor);
+    let alerts = atlas_inventory::alerts::list_for(&s.pool, Some("open"), tenant).await?;
     let failed_jobs_15m = recent_failed_jobs(&s.pool).await?;
     let incidents = correlate_incidents(&alerts, failed_jobs_15m);
 
@@ -1010,7 +1015,8 @@ pub(crate) async fn compute_what_if(
 
     let metrics = atlas_inventory::metrics_summary(&s.pool).await?;
     let forecast = atlas_inventory::metrics::forecast(&s.pool, 20_160).await?;
-    let alerts = atlas_inventory::alerts::list(&s.pool, Some("open")).await?;
+    let tenant = super::util::confined_tenant(s, actor);
+    let alerts = atlas_inventory::alerts::list_for(&s.pool, Some("open"), tenant).await?;
     let failed_jobs = recent_failed_jobs(&s.pool).await?;
     let baseline_evidence = build_evidence(&metrics, &forecast, &alerts, failed_jobs);
     let (baseline_score, _) = assess(&baseline_evidence);

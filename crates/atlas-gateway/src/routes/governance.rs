@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use atlas_common::{ids, AppError, AppResult};
 
 use super::object_store::ListBackupsQuery;
-use crate::auth::{Actor, MintAuthority, TokenIssuer};
+use crate::auth::{require_tenant, tenant_scope, Actor, MintAuthority, TokenIssuer};
 use crate::login_guard;
 use crate::state::AppState;
 
@@ -74,6 +74,13 @@ pub(crate) async fn create_schedule(
     let vol = atlas_inventory::get_volume(&s.pool, &id)
         .await?
         .ok_or_else(|| AppError::NotFound(format!("volume {id}")))?;
+    let tenant_id = atlas_inventory::volume_tenant(&s.pool, &id).await?;
+    require_tenant(
+        s.config.auth_required,
+        &actor,
+        &tenant_id,
+        format!("volume {id}"),
+    )?;
     // Both snapshot and backup schedules dispatch a CSI VolumeSnapshot job under the hood, which
     // needs a PVC-backed (k8s) volume. Without this check a schedule against a raw NFS/ZFS volume
     // creates successfully and its "next run" timer keeps advancing forever, but no job is ever
@@ -92,13 +99,18 @@ pub(crate) async fn create_schedule(
         let bucket = atlas_inventory::buckets::get_bucket(&s.pool, bucket_id)
             .await?
             .ok_or_else(|| AppError::NotFound(format!("bucket {bucket_id}")))?;
+        require_tenant(
+            s.config.auth_required,
+            &actor,
+            &bucket.tenant_id,
+            format!("bucket {bucket_id}"),
+        )?;
         if bucket.state != "bound" {
             return Err(AppError::Validation(format!(
                 "bucket {bucket_id} is not bound yet"
             )));
         }
     }
-    let tenant_id = atlas_inventory::volume_tenant(&s.pool, &id).await?;
     let sched = atlas_inventory::schedules::insert(
         &s.pool,
         &ids::schedule_id(),
@@ -117,9 +129,13 @@ pub(crate) async fn create_schedule(
 /// `GET /schedules` (optionally `?volume_id=`).
 pub(crate) async fn list_schedules(
     State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
     Query(q): Query<ListBackupsQuery>,
 ) -> AppResult<Json<Value>> {
-    let items = atlas_inventory::schedules::list(&s.pool, q.volume_id.as_deref()).await?;
+    let mut items = atlas_inventory::schedules::list(&s.pool, q.volume_id.as_deref()).await?;
+    if let Some(own) = tenant_scope(s.config.auth_required, &actor) {
+        items.retain(|i| i.tenant_id == own);
+    }
     Ok(Json(json!(items)))
 }
 
@@ -130,9 +146,18 @@ pub(crate) async fn delete_schedule(
     Path(id): Path<String>,
 ) -> AppResult<Json<Value>> {
     crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
-    let removed = atlas_inventory::schedules::delete(&s.pool, &id).await?;
-    if !removed {
-        return Err(AppError::NotFound(format!("schedule {id}")));
+    let missing = || AppError::NotFound(format!("schedule {id}"));
+    let sched = atlas_inventory::schedules::get(&s.pool, &id)
+        .await?
+        .ok_or_else(missing)?;
+    require_tenant(
+        s.config.auth_required,
+        &actor,
+        &sched.tenant_id,
+        format!("schedule {id}"),
+    )?;
+    if !atlas_inventory::schedules::delete(&s.pool, &id).await? {
+        return Err(missing());
     }
     Ok(Json(json!({ "deleted": id })))
 }
@@ -760,10 +785,23 @@ pub(crate) async fn revoke_token(
     Ok(Json(json!({ "jti": jti, "revoked": true })))
 }
 
+/// 404 unless a tenant-scoped actor owns the volume.
+async fn require_volume_tenant(s: &AppState, actor: &Actor, id: &str) -> AppResult<()> {
+    let tenant = atlas_inventory::volume_tenant(&s.pool, id).await?;
+    require_tenant(
+        s.config.auth_required,
+        actor,
+        &tenant,
+        format!("volume {id}"),
+    )
+}
+
 pub(crate) async fn list_volume_bindings(
     State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
     Path(id): Path<String>,
 ) -> AppResult<Json<Value>> {
+    require_volume_tenant(&s, &actor, &id).await?;
     let rows = atlas_inventory::list_bindings_for(&s.pool, "volume", &id).await?;
     Ok(Json(json!(rows)))
 }
@@ -771,8 +809,10 @@ pub(crate) async fn list_volume_bindings(
 /// `GET /volumes/{id}/labels` — the volume's user labels.
 pub(crate) async fn get_volume_labels(
     State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
     Path(id): Path<String>,
 ) -> AppResult<Json<Value>> {
+    require_volume_tenant(&s, &actor, &id).await?;
     Ok(Json(
         atlas_inventory::get_volume_labels(&s.pool, &id).await?,
     ))
@@ -792,20 +832,29 @@ pub(crate) async fn put_volume_labels(
     atlas_inventory::get_volume(&s.pool, &id)
         .await?
         .ok_or_else(|| AppError::NotFound(format!("volume {id}")))?;
+    require_volume_tenant(&s, &actor, &id).await?;
     let merged = atlas_inventory::set_volume_labels(&s.pool, &id, labels).await?;
     Ok(Json(merged))
 }
 
-/// `GET /tenants` — overview of every tenant with volumes or a quota (usage + limits).
-pub(crate) async fn list_tenants(State(s): State<AppState>) -> AppResult<Json<Value>> {
-    Ok(Json(json!(
-        atlas_inventory::tenants::list_overview(&s.pool).await?
-    )))
+/// `GET /tenants` — overview of every tenant with volumes or a quota (usage + limits). A
+/// tenant-scoped actor sees only its own.
+pub(crate) async fn list_tenants(
+    State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
+) -> AppResult<Json<Value>> {
+    let mut items = atlas_inventory::tenants::list_overview(&s.pool).await?;
+    if let Some(own) = tenant_scope(s.config.auth_required, &actor) {
+        items.retain(|i| i.tenant_id == own);
+    }
+    Ok(Json(json!(items)))
 }
 pub(crate) async fn list_tenant_policies(
     State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
     Path(id): Path<String>,
 ) -> AppResult<Json<Value>> {
+    require_tenant(s.config.auth_required, &actor, &id, format!("tenant {id}"))?;
     let items = atlas_inventory::tenants::list_policies(&s.pool, &id).await?;
     Ok(Json(json!(items)))
 }
@@ -878,8 +927,10 @@ pub(crate) async fn delete_tenant_policy(
 /// `GET /tenants/{id}/quota` — the tenant's quota + current usage (unlimited 0/0 if unset).
 pub(crate) async fn get_tenant_quota(
     State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
     Path(id): Path<String>,
 ) -> AppResult<Json<Value>> {
+    require_tenant(s.config.auth_required, &actor, &id, format!("tenant {id}"))?;
     let q = atlas_inventory::tenants::get_quota(&s.pool, &id).await?;
     Ok(Json(json!(q)))
 }

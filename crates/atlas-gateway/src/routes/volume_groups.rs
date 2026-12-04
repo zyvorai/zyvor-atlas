@@ -17,6 +17,7 @@ use atlas_jobs::JobSpec;
 
 use super::dr::rbd_of_volume;
 use super::util::accepted;
+use super::util::confined_tenant;
 use crate::auth::Actor;
 use crate::state::AppState;
 
@@ -155,9 +156,39 @@ pub(crate) async fn list_volume_groups(
     Extension(actor): Extension<Actor>,
 ) -> AppResult<Json<Value>> {
     crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
-    Ok(Json(json!(
-        atlas_inventory::volume_groups::list(&s.pool).await?
-    )))
+    let mut groups = atlas_inventory::volume_groups::list(&s.pool).await?;
+    if let Some(tenant) = confined_tenant(&s, &actor) {
+        let mut own = Vec::new();
+        for g in groups {
+            let id = g["id"].as_str().unwrap_or_default();
+            if group_belongs_to(&s, id, tenant).await? {
+                own.push(g);
+            }
+        }
+        groups = own;
+    }
+    Ok(Json(json!(groups)))
+}
+
+/// A group belongs to a tenant when it has members and all of them are the tenant's volumes.
+async fn group_belongs_to(s: &AppState, id: &str, tenant: &str) -> AppResult<bool> {
+    let members = atlas_inventory::volume_groups::members(&s.pool, id).await?;
+    for (volume_id, _, _) in &members {
+        if atlas_inventory::volume_tenant(&s.pool, volume_id).await? != tenant {
+            return Ok(false);
+        }
+    }
+    Ok(!members.is_empty())
+}
+
+/// 404 unless the actor may see the group.
+async fn require_group(s: &AppState, actor: &Actor, id: &str) -> AppResult<()> {
+    match confined_tenant(s, actor) {
+        Some(t) if !group_belongs_to(s, id, t).await? => {
+            Err(AppError::NotFound(format!("volume group {id}")))
+        }
+        _ => Ok(()),
+    }
 }
 
 async fn group_or_404(s: &AppState, id: &str) -> AppResult<(String, String)> {
@@ -173,6 +204,7 @@ pub(crate) async fn get_volume_group(
     Path(id): Path<String>,
 ) -> AppResult<Json<Value>> {
     crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
+    require_group(&s, &actor, &id).await?;
     let (name, pool) = group_or_404(&s, &id).await?;
     let members: Vec<Value> = atlas_inventory::volume_groups::members(&s.pool, &id)
         .await?
@@ -274,6 +306,7 @@ pub(crate) async fn list_group_snapshots(
     Path(id): Path<String>,
 ) -> AppResult<Json<Value>> {
     crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
+    require_group(&s, &actor, &id).await?;
     group_or_404(&s, &id).await?;
     Ok(Json(json!(
         atlas_inventory::volume_groups::snapshots(&s.pool, &id).await?
