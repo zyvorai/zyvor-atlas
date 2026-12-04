@@ -278,6 +278,7 @@ fn mint(secret: &str, role: &str) -> String {
         tools: Vec::new(),
         scope: None,
         workspace_bytes: None,
+        session: None,
     };
     encode(
         &Header::default(),

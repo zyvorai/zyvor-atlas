@@ -8,8 +8,11 @@ use sqlx::{AnyPool, Row};
 
 use crate::now_rfc3339;
 
-/// Revoke a token by its `jti`. Idempotent. Self-prunes revocations older than 30 days (token TTLs
-/// are capped well under that, so any such token has certainly expired and no longer needs listing).
+/// How long a revocation is kept. It must outlast every token it can apply to, and the longest
+/// lifetime Atlas mints is 90 days: pruning earlier would bring a revoked token back to life.
+const KEEP_REVOCATIONS_DAYS: i64 = 91;
+
+/// Revoke a token by its `jti`. Idempotent. Self-prunes revocations whose tokens have expired.
 pub async fn revoke(pool: &AnyPool, jti: &str, by: &str) -> Result<()> {
     sqlx::query(
         "INSERT INTO revoked_tokens (jti, revoked_by) VALUES ($1, $2) ON CONFLICT DO NOTHING",
@@ -18,7 +21,7 @@ pub async fn revoke(pool: &AnyPool, jti: &str, by: &str) -> Result<()> {
     .bind(by)
     .execute(pool)
     .await?;
-    let cutoff = chrono::Utc::now() - chrono::Duration::days(30);
+    let cutoff = chrono::Utc::now() - chrono::Duration::days(KEEP_REVOCATIONS_DAYS);
     sqlx::query("DELETE FROM revoked_tokens WHERE revoked_at < $1")
         .bind(now_rfc3339(cutoff))
         .execute(pool)
@@ -55,4 +58,32 @@ pub async fn list(pool: &AnyPool) -> Result<Vec<serde_json::Value>> {
             })
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_revocation_outlives_the_longest_token_lifetime() {
+        let db = format!(
+            "{}/atlas-tokens-{}.db",
+            std::env::temp_dir().display(),
+            std::process::id(),
+        );
+        let _ = std::fs::remove_file(&db);
+        let url = format!("sqlite://{db}?mode=rwc");
+        let p = crate::connect(&url).await.unwrap();
+        crate::migrate(&p, &url).await.unwrap();
+
+        revoke(&p, "jti_long_lived", "admin").await.unwrap();
+        // 89 days later the token it names (90 days at most) can still be unexpired.
+        sqlx::query("UPDATE revoked_tokens SET revoked_at = $1")
+            .bind(now_rfc3339(chrono::Utc::now() - chrono::Duration::days(89)))
+            .execute(&p)
+            .await
+            .unwrap();
+        revoke(&p, "jti_other", "admin").await.unwrap();
+        assert!(is_revoked(&p, "jti_long_lived").await.unwrap());
+    }
 }

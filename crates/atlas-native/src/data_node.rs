@@ -192,8 +192,8 @@ impl Response {
 }
 
 /// When `required`, a data-node connection must present a verified client certificate or an
-/// `Auth` bearer equal to `token`. The node binary sets this from `ATLAS_NATIVE_DATA_AUTH=1`
-/// and `ATLAS_NATIVE_DATA_TOKEN`.
+/// `Auth` bearer equal to `token`. The node binary sets this from `ATLAS_NATIVE_DATA_AUTH`
+/// (a boolean, see `node::data_auth_required`) and `ATLAS_NATIVE_DATA_TOKEN`.
 #[derive(Clone, Default)]
 pub struct DataAuth {
     pub required: bool,

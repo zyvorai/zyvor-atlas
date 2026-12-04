@@ -56,7 +56,7 @@ Paging: `--limit` is 1-1000 (rejected by clap outside that range); without it th
 |---|---|---|
 | `atlasctl volumes` | `[--limit 1-1000] [--offset N]` | GET `/api/atlas/v1/volumes` |
 | `atlasctl create-volume` | `<name> [--size-gib N] (default 2) [--kind block\|filesystem] (default block) [--backend ID] [--policy P] (default database) [--namespace NS] (default default) [--tenant T] (default tenant_default)` | POST `/api/atlas/v1/volumes`; without `--backend` a Ceph-backed PVC is provisioned (`create_pvc: true`), with it the volume is created directly on that backend (e.g. `bkd_native`). `--size-gib` is sent as bytes |
-| `atlasctl delete-volume` | `<id>` | DELETE `/api/atlas/v1/volumes/{id}?confirm=true` (confirm is always sent) |
+| `atlasctl delete-volume` | `<id> [--yes]` | DELETE `/api/atlas/v1/volumes/{id}?confirm={yes}` (production-class volumes are refused without `--yes`) |
 | `atlasctl volume-bindings` | `<id>` | GET `/api/atlas/v1/volumes/{id}/bindings` |
 | `atlasctl volume-labels` | `<id>` | GET `/api/atlas/v1/volumes/{id}/labels` |
 | `atlasctl set-volume-label` | `<id> --key K --value V (both required)` | PUT `/api/atlas/v1/volumes/{id}/labels` with `{K: V}` (merges one label) |

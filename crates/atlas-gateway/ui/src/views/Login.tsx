@@ -231,7 +231,8 @@ export function Login() {
                 </>
               ) : null}
               <p className="lg-hint">
-                Sign in as <span className="mono">admin</span> with the gateway password for this deployment.
+                Use your console account, or <span className="mono">admin</span> with the gateway password for this
+                deployment.
               </p>
             </form>
           ) : (

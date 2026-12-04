@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Context, Result};
 use atlas_api_types::JobRecord;
@@ -35,6 +35,8 @@ pub struct JobEngine {
     pool: AnyPool,
     tx: mpsc::UnboundedSender<String>,
     /// Maintenance pause: when set, the worker holds jobs (leaves them `queued`) until resumed.
+    /// A copy of the `jobs.paused` control flag, which is the truth: it survives restarts and is
+    /// shared by every replica.
     paused: Arc<AtomicBool>,
     /// Stable id stamped on `locked_by` when this process claims a job.
     worker_id: String,
@@ -47,11 +49,25 @@ pub struct JobEngine {
     drivers: DriverCell,
 }
 
+/// Default [`JobEngineOptions::lease`].
+const DEFAULT_LEASE: Duration = Duration::from_secs(60);
+
+/// Why a job left `running` by a process that is gone is failed.
+const INTERRUPTED: &str = "interrupted by control-plane restart";
+
+fn heartbeat_period(lease: Duration) -> Duration {
+    (lease / 6).max(Duration::from_millis(50))
+}
+
 /// Tunables for the durable queue poller. Defaults match production; tests pass zeros to disable.
 #[derive(Debug, Clone, Copy)]
 pub struct JobEngineOptions {
     pub poll_secs: u64,
     pub stale_secs: u64,
+    /// How long another process's `running` job may go without a heartbeat before it is taken to
+    /// be interrupted and failed. Heartbeats are sent every sixth of it, so replicas sharing a
+    /// database must use the same value.
+    pub lease: Duration,
 }
 
 impl Default for JobEngineOptions {
@@ -59,6 +75,7 @@ impl Default for JobEngineOptions {
         Self {
             poll_secs: 2,
             stale_secs: 900,
+            lease: DEFAULT_LEASE,
         }
     }
 }
@@ -82,11 +99,14 @@ impl JobEngine {
         let current = Arc::new(Mutex::new(None));
         let imports: ImportRegistry = Arc::new(Mutex::new(HashMap::new()));
         let drivers: DriverCell = Arc::new(OnceLock::new());
+        // Unique per engine: a restarted container keeps its host name and pid.
         let worker_id = format!(
-            "{}-{}",
+            "{}-{}-{}",
             std::env::var("HOSTNAME").unwrap_or_else(|_| "gateway".into()),
-            std::process::id()
+            std::process::id(),
+            atlas_common::ids::worker_suffix()
         );
+        let lease = opts.lease;
         let worker_pool = pool.clone();
         let worker_tx = tx.clone();
         let worker_paused = paused.clone();
@@ -105,17 +125,23 @@ impl JobEngine {
                 worker_imports,
                 worker_drivers,
                 worker_id_clone,
+                lease,
             )
             .await
         });
 
         // Recover across restart (channel lost its contents); the worker above is already draining.
+        // Then keep watching for jobs whose owner stops sending heartbeats.
         let recover_pool = pool.clone();
         let recover_tx = tx.clone();
+        let recover_id = worker_id.clone();
         tokio::spawn(async move {
-            if let Err(e) = recover_since(&recover_pool, &recover_tx, started_at).await {
+            if let Err(e) =
+                recover_as(&recover_pool, &recover_tx, &recover_id, started_at, lease).await
+            {
                 tracing::warn!("job recovery failed: {e:#}");
             }
+            watch_orphans(recover_pool, recover_id, lease).await
         });
 
         // Durable poller: DB is source of truth for due work + stale lock reclaim.
@@ -153,12 +179,26 @@ impl JobEngine {
     }
 
     /// Pause or resume job execution (maintenance mode). Paused jobs stay `queued` until resumed.
-    pub fn set_paused(&self, paused: bool) {
+    /// The switch is stored in the database, so it survives a restart and applies to every replica.
+    pub async fn set_paused(&self, paused: bool, by: &str) -> Result<()> {
+        atlas_inventory::control_flags::set(
+            &self.pool,
+            atlas_inventory::control_flags::JOBS_PAUSED,
+            if paused { "1" } else { "0" },
+            by,
+        )
+        .await?;
         self.paused.store(paused, Ordering::Relaxed);
         tracing::info!(paused, "job engine maintenance pause toggled");
+        Ok(())
     }
 
-    /// Whether the job worker is currently paused for maintenance.
+    /// Read the stored maintenance pause.
+    pub async fn refresh_paused(&self) -> Result<bool> {
+        read_paused(&self.pool, &self.paused).await
+    }
+
+    /// Whether the job worker was paused for maintenance when the switch was last read.
     pub fn is_paused(&self) -> bool {
         self.paused.load(Ordering::Relaxed)
     }
@@ -253,31 +293,65 @@ impl JobEngine {
     }
 }
 
-/// Recover jobs the in-memory channel lost across a restart: fail-safe any `running` job (it was
-/// interrupted mid-flight and may have applied partial side effects — discovery/reconcilers re-derive
-/// real state) and re-enqueue anything still due (`queued`/`pending` with `next_attempt_at` ready).
+async fn read_paused(pool: &AnyPool, cached: &AtomicBool) -> Result<bool> {
+    let value =
+        atlas_inventory::control_flags::get(pool, atlas_inventory::control_flags::JOBS_PAUSED)
+            .await?;
+    let paused = value.as_deref() == Some("1");
+    cached.store(paused, Ordering::Relaxed);
+    Ok(paused)
+}
+
+/// Whether the worker must hold its job. A switch that cannot be read holds it too: the job could
+/// not be claimed without the database anyway.
+async fn must_hold(pool: &AnyPool, cached: &AtomicBool) -> bool {
+    read_paused(pool, cached).await.unwrap_or_else(|e| {
+        tracing::warn!("cannot read the maintenance pause, holding jobs: {e:#}");
+        true
+    })
+}
+
+/// Recover jobs the in-memory channel lost across a restart: fail-safe any `running` job left by a
+/// process that is gone (it was interrupted mid-flight and may have applied partial side effects —
+/// discovery/reconcilers re-derive real state) and re-enqueue anything still due
+/// (`queued`/`pending` with `next_attempt_at` ready).
 pub async fn recover(pool: &AnyPool, tx: &mpsc::UnboundedSender<String>) -> Result<()> {
     recover_since(pool, tx, chrono::Utc::now()).await
 }
 
-/// [`recover`] for an engine that started at `started_at`: a job this process already claimed
-/// since then is running normally, not interrupted.
+/// [`recover`] for an engine that started at `started_at`: a job claimed or heartbeaten since then
+/// is running normally, not interrupted.
 pub async fn recover_since(
     pool: &AnyPool,
     tx: &mpsc::UnboundedSender<String>,
     started_at: chrono::DateTime<chrono::Utc>,
 ) -> Result<()> {
-    let interrupted = atlas_inventory::jobs::fail_running_claimed_before(
-        pool,
-        "interrupted by control-plane restart",
-        started_at,
-    )
-    .await?;
+    recover_as(pool, tx, "", started_at, DEFAULT_LEASE).await
+}
+
+/// [`recover_since`] for the engine `worker_id`. Only a job with no lock, or one silent for twice
+/// the lease before this engine started, is failed at once. A fresher lock may belong to a live
+/// replica; [`watch_orphans`] fails it if no heartbeat follows.
+async fn recover_as(
+    pool: &AnyPool,
+    tx: &mpsc::UnboundedSender<String>,
+    worker_id: &str,
+    started_at: chrono::DateTime<chrono::Utc>,
+    lease: Duration,
+) -> Result<()> {
+    let long_dead = atlas_inventory::now_rfc3339(started_at - (lease * 2));
+    let mut interrupted = 0;
+    for lock in atlas_inventory::jobs::running_locks_of_others(pool, worker_id).await? {
+        if lock.locked_at.as_ref().is_none_or(|at| *at < long_dead)
+            && atlas_inventory::jobs::fail_if_lock_unchanged(pool, &lock, INTERRUPTED).await?
+        {
+            interrupted += 1;
+        }
+    }
     if interrupted > 0 {
         tracing::warn!("job recovery: reset {interrupted} interrupted running job(s) to failed");
     }
-    let pending =
-        atlas_inventory::jobs::due_ids_created_before(pool, 10_000, started_at).await?;
+    let pending = atlas_inventory::jobs::due_ids_created_before(pool, 10_000, started_at).await?;
     let n = pending.len();
     for id in pending {
         let _ = tx.send(id);
@@ -286,6 +360,65 @@ pub async fn recover_since(
         tracing::info!("job recovery: re-enqueued {n} due pending job(s)");
     }
     Ok(())
+}
+
+/// Fail the `running` jobs of other processes whose lock has not changed for a whole lease, as
+/// measured here: no clock of theirs is compared with ours.
+async fn watch_orphans(pool: AnyPool, worker_id: String, lease: Duration) {
+    let mut seen: HashMap<String, (atlas_inventory::jobs::RunningLock, Instant)> = HashMap::new();
+    let mut tick = tokio::time::interval(heartbeat_period(lease));
+    loop {
+        tick.tick().await;
+        let locks = match atlas_inventory::jobs::running_locks_of_others(&pool, &worker_id).await {
+            Ok(locks) => locks,
+            Err(e) => {
+                tracing::warn!("job recovery: cannot list running jobs: {e:#}");
+                continue;
+            }
+        };
+        let mut still = HashMap::new();
+        for lock in locks {
+            let since = match seen.get(&lock.id) {
+                Some((before, since)) if *before == lock => *since,
+                _ => Instant::now(),
+            };
+            if since.elapsed() >= lease {
+                match atlas_inventory::jobs::fail_if_lock_unchanged(&pool, &lock, INTERRUPTED).await
+                {
+                    Ok(true) => {
+                        tracing::warn!(job = %lock.id, "job recovery: its owner stopped, marked failed")
+                    }
+                    Ok(false) => {}
+                    Err(e) => tracing::warn!(job = %lock.id, "job recovery failed: {e:#}"),
+                }
+            }
+            still.insert(lock.id.clone(), (lock, since));
+        }
+        seen = still;
+    }
+}
+
+/// Renews a job's lock for as long as it is held; dropping it ends the heartbeat.
+struct Lease(tokio::task::JoinHandle<()>);
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+fn keep_lease(pool: AnyPool, job_id: String, worker_id: String, lease: Duration) -> Lease {
+    Lease(tokio::spawn(async move {
+        let mut tick = tokio::time::interval(heartbeat_period(lease));
+        loop {
+            tick.tick().await;
+            match atlas_inventory::jobs::heartbeat(&pool, &job_id, &worker_id).await {
+                Ok(true) => {}
+                Ok(false) => tracing::debug!(job = %job_id, "heartbeat: job is no longer ours"),
+                Err(e) => tracing::warn!(job = %job_id, "job heartbeat failed: {e:#}"),
+            }
+        }
+    }))
 }
 
 /// Periodic DB poller: reclaim stale locks, wake the worker for due jobs. The channel may already
@@ -301,7 +434,7 @@ async fn run_poller(
     let mut tick = tokio::time::interval(Duration::from_secs(poll_secs.max(1)));
     loop {
         tick.tick().await;
-        if paused.load(Ordering::Relaxed) {
+        if must_hold(&pool, &paused).await {
             continue;
         }
         match atlas_inventory::jobs::reclaim_stale_running(&pool, stale_secs as i64).await {
@@ -334,13 +467,14 @@ async fn run_worker(
     imports: ImportRegistry,
     drivers: DriverCell,
     worker_id: String,
+    lease: Duration,
 ) {
     tracing::info!(%worker_id, "atlas-jobs worker started");
     let import_slots = Arc::new(Semaphore::new(import_concurrency()));
     let dedup_slots = Arc::new(Semaphore::new(dedup_concurrency()));
     while let Some(job_id) = rx.recv().await {
         // Maintenance pause: hold the job (leave it `queued`, don't mark_running) until resumed.
-        while paused.load(Ordering::Relaxed) {
+        while must_hold(&pool, &paused).await {
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
         // An image import or a dedup scan can run for hours. Each gets its own task, limited per
@@ -358,6 +492,7 @@ async fn run_worker(
                 slots,
                 drivers.clone(),
                 worker_id.clone(),
+                lease,
                 job_id,
             );
             continue;
@@ -367,7 +502,7 @@ async fn run_worker(
             id: job_id.clone(),
             cancel: cancel.clone(),
         });
-        let outcome = execute_job(&pool, &k8s, &drivers, &job_id, &worker_id, &cancel).await;
+        let outcome = execute_job(&pool, &k8s, &drivers, &job_id, &worker_id, lease, &cancel).await;
         *current.lock().unwrap() = None;
         settle(&pool, &tx, &job_id, outcome).await;
     }
@@ -469,6 +604,7 @@ fn spawn_import(
     slots: Arc<Semaphore>,
     drivers: DriverCell,
     worker_id: String,
+    lease: Duration,
     job_id: String,
 ) {
     // The same id can be delivered twice (the startup recovery and the enqueue both send it). A
@@ -480,7 +616,9 @@ fn spawn_import(
     };
     tokio::spawn(async move {
         let outcome = match slots.acquire_owned().await {
-            Ok(_slot) => execute_job(&pool, &k8s, &drivers, &job_id, &worker_id, &cancel).await,
+            Ok(_slot) => {
+                execute_job(&pool, &k8s, &drivers, &job_id, &worker_id, lease, &cancel).await
+            }
             Err(e) => Err(anyhow!("import slots closed: {e}")),
         };
         imports.lock().unwrap().remove(&job_id);
@@ -533,6 +671,7 @@ async fn execute_job(
     drivers: &DriverCell,
     job_id: &str,
     worker_id: &str,
+    lease: Duration,
     cancel: &Notify,
 ) -> Result<()> {
     // Atomic claim: channel + poller may both wake us for the same id.
@@ -540,6 +679,13 @@ async fn execute_job(
         tracing::debug!(job = %job_id, "skip job — not claimable (already running/done/not due)");
         return Ok(());
     }
+    // Tells other replicas that this job is alive until the dispatch and its bookkeeping end.
+    let _lease = keep_lease(
+        pool.clone(),
+        job_id.to_string(),
+        worker_id.to_string(),
+        lease,
+    );
     let job = atlas_inventory::jobs::get_job(pool, job_id)
         .await?
         .ok_or_else(|| anyhow!("job {job_id} not found"))?;

@@ -29,6 +29,7 @@ Rules: cluster health, pool near-full (75/85%), OSD down, capacity forecast, OSD
 ## Maintenance & cluster ops (admin)
 - **Cordon** `POST /backends/{id}/cordon` · `/uncordon` — a cordoned backend rejects new provisioning (503).
 - **Pause** `GET`/`POST /maintenance {paused}` — the job worker holds jobs (`queued`) until resumed.
+  Stored in the database, so it survives a restart and applies to every replica.
 - **Cancel a wedged job** `POST /jobs/{id}/cancel` — the job worker is single-threaded, so a job
   stuck inside a shelled-out `ceph`/`rbd` call that never returns (e.g. `rbd migration prepare`
   against a degraded pool — verified live) blocks every other job on the gateway for up to

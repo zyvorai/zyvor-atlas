@@ -33,6 +33,12 @@ pub fn volume_id() -> String {
 pub fn snapshot_id() -> String {
     prefixed("snap")
 }
+/// A suffix that tells this process's job engine apart from every other one, including a restart
+/// of itself under the same host name and pid.
+pub fn worker_suffix() -> String {
+    short()
+}
+
 pub fn bucket_id() -> String {
     prefixed("bkt")
 }

@@ -33,6 +33,8 @@ pub struct GrpcActor {
     pub tenant_id: String,
     /// The token id, checked against the revocation deny-list on every call (empty = not revocable).
     pub jti: String,
+    /// The console session claim, checked on every call like the REST edge does.
+    pub session: Option<String>,
 }
 
 /// Build the tonic service with a JWT auth interceptor. When `auth_required` is false (dev), calls
@@ -58,6 +60,7 @@ pub fn service(
                     role: "viewer".into(),
                     tenant_id: "global".into(),
                     jti: String::new(),
+                    session: None,
                 }
             } else {
                 let token = req
@@ -74,6 +77,7 @@ pub fn service(
                         role: "admin".into(),
                         tenant_id: "global".into(),
                         jti: String::new(),
+                        session: None,
                     }
                 } else {
                     match crate::auth::decode_token(token, &secret, secret_previous.as_deref()) {
@@ -88,6 +92,7 @@ pub fn service(
                             role: data.claims.role,
                             tenant_id: data.claims.tenant_id,
                             jti: data.claims.jti,
+                            session: data.claims.session,
                         },
                         Err(e) => {
                             return Err(Status::unauthenticated(format!("invalid token: {e}")))
@@ -132,6 +137,22 @@ impl GrpcService {
                 Ok(true) => return Err(Status::unauthenticated("token has been revoked")),
                 Ok(false) => {}
                 Err(e) => tracing::warn!("grpc token revocation check failed: {e}"),
+            }
+        }
+        if let Some(session) = &ga.session {
+            match crate::session::is_current(&self.state, &ga.id, &ga.role, &ga.tenant_id, session)
+                .await
+            {
+                Ok(true) => {}
+                Ok(false) => {
+                    return Err(Status::unauthenticated("session has ended: sign in again"))
+                }
+                Err(e) => {
+                    tracing::warn!("grpc session check failed: {e:#}");
+                    return Err(Status::unavailable(
+                        "could not check the session, try again",
+                    ));
+                }
             }
         }
         if crate::auth::role_level(&ga.role) >= crate::auth::ROLE_ADMIN {

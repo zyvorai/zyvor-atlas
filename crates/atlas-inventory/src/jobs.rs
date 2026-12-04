@@ -374,32 +374,77 @@ pub async fn reclaim_stale_running(pool: &AnyPool, stale_secs: i64) -> Result<u6
     Ok(res.rows_affected())
 }
 
-/// Fail every job stuck in `running` (a crash/restart left it mid-flight; the side effects may be
-/// partial, so we fail-safe rather than blindly re-run). Returns how many were reset.
-pub async fn fail_running(pool: &AnyPool, error: &str) -> Result<u64> {
-    fail_running_claimed_before(pool, error, chrono::Utc::now()).await
+/// A `running` job as another process sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunningLock {
+    pub id: String,
+    /// When its owner claimed it or last sent a heartbeat; `None` on rows with no lock.
+    pub locked_at: Option<String>,
 }
 
-/// Like [`fail_running`], but spares jobs claimed at or after `cutoff`. Recovery runs on a task
-/// spawned at start-up, so a job enqueued right after start can already be running when it fires;
-/// only work claimed before this process started can be an interrupted leftover.
-pub async fn fail_running_claimed_before(
-    pool: &AnyPool,
-    error: &str,
-    cutoff: chrono::DateTime<chrono::Utc>,
-) -> Result<u64> {
-    let now = now_rfc3339(chrono::Utc::now());
-    let res = sqlx::query(
-        "UPDATE storage_jobs SET state='failed', error=$1, locked_by=NULL, locked_at=NULL,
-         completed_at=$2,
-         updated_at=$2 WHERE state='running' AND (locked_at IS NULL OR locked_at < $3)",
+/// The `running` jobs not locked by `worker_id`: another replica's, or leftovers of an earlier
+/// process.
+pub async fn running_locks_of_others(pool: &AnyPool, worker_id: &str) -> Result<Vec<RunningLock>> {
+    let rows = sqlx::query(
+        "SELECT id, locked_at FROM storage_jobs
+         WHERE state='running' AND (locked_by IS NULL OR locked_by <> $1)",
     )
-    .bind(error)
-    .bind(now)
-    .bind(now_rfc3339(cutoff))
+    .bind(worker_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|r| RunningLock {
+            id: r.get("id"),
+            locked_at: r.get("locked_at"),
+        })
+        .collect())
+}
+
+/// Renew `worker_id`'s lock on a job it is executing. `false` when the job is no longer its
+/// running job. `updated_at` is left alone: it records progress, not liveness.
+pub async fn heartbeat(pool: &AnyPool, id: &str, worker_id: &str) -> Result<bool> {
+    let res = sqlx::query(
+        "UPDATE storage_jobs SET locked_at=$1 WHERE id=$2 AND locked_by=$3 AND state='running'",
+    )
+    .bind(now_rfc3339(chrono::Utc::now()))
+    .bind(id)
+    .bind(worker_id)
     .execute(pool)
     .await?;
-    Ok(res.rows_affected())
+    Ok(res.rows_affected() == 1)
+}
+
+/// Fail an interrupted `running` job (it may have applied partial side effects, so it is not
+/// blindly re-run), but only if its lock is still the one in `seen`: an owner that has renewed it
+/// since is alive. Returns whether the job was failed.
+pub async fn fail_if_lock_unchanged(
+    pool: &AnyPool,
+    seen: &RunningLock,
+    error: &str,
+) -> Result<bool> {
+    let now = now_rfc3339(chrono::Utc::now());
+    // Two fixed statements rather than one with a nullable bind, which Postgres cannot type.
+    let query = match &seen.locked_at {
+        Some(locked_at) => sqlx::query(
+            "UPDATE storage_jobs SET state='failed', error=$1, locked_by=NULL, locked_at=NULL,
+             completed_at=$2, updated_at=$2
+             WHERE id=$3 AND state='running' AND locked_at=$4",
+        )
+        .bind(error)
+        .bind(now)
+        .bind(&seen.id)
+        .bind(locked_at),
+        None => sqlx::query(
+            "UPDATE storage_jobs SET state='failed', error=$1, locked_by=NULL, locked_at=NULL,
+             completed_at=$2, updated_at=$2
+             WHERE id=$3 AND state='running' AND locked_at IS NULL",
+        )
+        .bind(error)
+        .bind(now)
+        .bind(&seen.id),
+    };
+    Ok(query.execute(pool).await?.rows_affected() == 1)
 }
 
 /// A job's retry accounting: `(retry_count, max_retries)`.

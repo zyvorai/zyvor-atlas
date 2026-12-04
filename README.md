@@ -139,7 +139,8 @@ Building from source needs the Rust toolchain pinned in [`rust-toolchain.toml`](
 
 ```bash
 make run          # builds the console, then runs the gateway with a fake Ceph driver; no cluster needed
-# Console: http://127.0.0.1:5110  (plain HTTP on loopback; sign-in is not required unless ATLAS_AUTH_REQUIRED is on)
+# Console: http://127.0.0.1:5110  (plain HTTP on loopback). The console always shows its sign-in page: use
+# admin / Admin@321, the development default. The API asks for a token only when ATLAS_AUTH_REQUIRED is on.
 ```
 
 Atlas Native on Kubernetes: the chart's default images (`ghcr.io/zyvorai/atlas-native-*`) cannot currently be pulled anonymously, so build them first ([`Dockerfile.native`](Dockerfile.native) for the node), make them available to your cluster, and point the chart at them:

@@ -1264,9 +1264,20 @@ fn expand_env(raw: &str, lookup: impl Fn(&str) -> Option<String>) -> Result<Stri
     Ok(out)
 }
 
+/// `ATLAS_NATIVE_DATA_AUTH`: off when unset, empty, `0`, `false`, `no` or `off` (any case).
+/// Everything else turns authentication on, so that no spelling of "yes" leaves it silently off.
+fn data_auth_required(value: Option<&str>) -> bool {
+    let v = value.unwrap_or_default().trim().to_ascii_lowercase();
+    !matches!(v.as_str(), "" | "0" | "false" | "no" | "off")
+}
+
 fn data_client_auth() -> DataAuth {
     DataAuth {
-        required: std::env::var("ATLAS_NATIVE_DATA_AUTH").is_ok_and(|v| v == "1"),
+        required: data_auth_required(
+            std::env::var_os("ATLAS_NATIVE_DATA_AUTH")
+                .map(|v| v.to_string_lossy().into_owned())
+                .as_deref(),
+        ),
         token: std::env::var("ATLAS_NATIVE_DATA_TOKEN")
             .ok()
             .filter(|t| !t.is_empty()),
@@ -2155,6 +2166,16 @@ fn metrics(sh: &NodeShared) -> Response {
 #[cfg(test)]
 mod tests {
     use super::expand_env;
+
+    #[test]
+    fn data_auth_is_never_switched_off_by_spelling() {
+        for on in ["1", "true", "TRUE", "yes", "on", " 1 ", "enabled"] {
+            assert!(super::data_auth_required(Some(on)), "{on:?}");
+        }
+        for off in [None, Some(""), Some("0"), Some("false"), Some("FALSE"), Some("no")] {
+            assert!(!super::data_auth_required(off), "{off:?}");
+        }
+    }
 
     #[test]
     fn expands_environment_references() {

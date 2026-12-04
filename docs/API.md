@@ -253,6 +253,7 @@ Run the alert rules on demand (also runs every `ATLAS_MONITOR_INTERVAL_SECS`).
   backend (existing volumes untouched). A create against a cordoned backend returns **503**.
 - `GET /api/atlas/v1/maintenance` · `POST /api/atlas/v1/maintenance {"paused":true|false}` — pause /
   resume the job engine. Paused jobs stay `queued` (the worker holds them) and drain when resumed.
+  The pause is stored in the database: it survives a restart and applies to every replica.
 - `POST /api/atlas/v1/osds/{osd_id}/out` · `/in` · `/reweight?weight=0.8` — OSD maintenance as async
   jobs (`ceph osd out|in|reweight`); `202 + job id`.
 - `GET /api/atlas/v1/osds/ok-to-stop?ids=0,1` — would stopping these OSDs together leave every placement
@@ -639,8 +640,13 @@ of which path a session came from.
 
 - `POST /api/atlas/v1/auth/login` `{ username, password, ttl_secs? }` — local credentials (an
   admin-created `console_users` row, or the `ATLAS_ADMIN_USERNAME`/`_PASSWORD` bootstrap fallback).
-  `202` → `{ token, jti, subject, role, level, expires_at, ttl_secs }`. `ttl_secs` defaults to 24h,
-  clamped to `[60, 7776000]`.
+  `200` → `{ token, jti, subject, role, level, expires_at, ttl_secs }`. `ttl_secs` defaults to 24h,
+  clamped to `[60, 7776000]`. A password session ends (`401`) as soon as its user is disabled,
+  deleted, given another role or a new password; the bootstrap admin's sessions end when
+  `ATLAS_ADMIN_PASSWORD` changes. Tokens from `POST /auth/tokens` and SSO are not tied to a console
+  user: revoke them by `jti`. Failed attempts are audited (`auth.login`, status `denied`) and limited
+  per source address and username (`ATLAS_LOGIN_RATE_LIMIT_PER_MIN`, default 10 a minute, five times
+  that per address across usernames); over the limit the answer is `429`.
 - **OIDC/SSO** (optional — only mounted when `ATLAS_OIDC_ISSUER_URL`/`_CLIENT_ID`/`_REDIRECT_URL`
   are all set; see `deploy/dex-lab/` for a throwaway test IdP):
   - `GET /api/atlas/v1/auth/oidc/status` — unauthenticated, `{ "enabled": bool }`; the console's
