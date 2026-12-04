@@ -38,8 +38,9 @@ pub(super) const RUN_ID_HEADER: &str = "x-atlas-run-id";
 /// Longest tool name written to the audit trail; a caller can send any string as a tool name.
 const MAX_AUDITED_TOOL_NAME: usize = 64;
 
-/// Tools whose result is a list of volumes, snapshots, workspaces or their audit trail across the
-/// whole inventory. They take no resource to check and cannot be filtered to a scope, so a token with
+/// Tools whose result names volumes, snapshots, workspaces, jobs, buckets, alerts, mirrors or
+/// migrations, or their audit trail, from across the whole inventory. They take no resource to check
+/// and cannot be filtered to a scope, so a token with
 /// a resource scope may not call them (unless the call names an in-scope resource, as `list_backups`
 /// can with `volume_id`).
 const ENUMERATING_TOOLS: &[&str] = &[
@@ -53,6 +54,20 @@ const ENUMERATING_TOOLS: &[&str] = &[
     "orphan_backups",
     "list_events",
     "list_audit",
+    "list_jobs",
+    "list_alerts",
+    "list_buckets",
+    "list_dr_mirrors",
+    "dr_mirror_status",
+    "dr_preflight",
+    "policy_drift",
+    "chargeback",
+    "ops_advisor",
+    "list_incidents",
+    "databridge_plans",
+    "databridge_cdc_streams",
+    "databridge_validations",
+    "databridge_cutovers",
 ];
 
 /// Tools whose generic `id` argument is a volume id.
@@ -430,6 +445,9 @@ mod tests {
     fn enumerating_tools_are_refused_unless_they_name_an_allowed_resource() {
         let s = scope(&["vol_a"], &[]);
         assert!(check_scope(&s, "list_volumes", None).is_err());
+        assert!(check_scope(&s, "list_jobs", None).is_err());
+        assert!(check_scope(&s, "list_alerts", None).is_err());
+        assert!(check_scope(&s, "list_buckets", None).is_err());
         assert!(check_scope(&s, "list_backups", args(json!({})).as_ref()).is_err());
         assert!(check_scope(
             &s,

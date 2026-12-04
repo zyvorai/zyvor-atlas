@@ -61,6 +61,7 @@ pub(crate) async fn create_ceph_pool(
     Json(body): Json<CreatePoolBody>,
 ) -> AppResult<(StatusCode, Json<Value>)> {
     crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
+    super::util::require_platform(&s, &actor, "create Ceph pools")?;
     require_k8s(&s)?;
     super::util::validate_k8s_name(&body.name)?;
     let namespace = body
@@ -163,6 +164,7 @@ pub(crate) async fn create_ceph_filesystem(
     Json(body): Json<CreateFilesystemBody>,
 ) -> AppResult<(StatusCode, Json<Value>)> {
     crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
+    super::util::require_platform(&s, &actor, "create Ceph filesystems")?;
     require_k8s(&s)?;
     super::util::validate_k8s_name(&body.name)?;
     let namespace = body
@@ -252,6 +254,7 @@ pub(crate) async fn create_ceph_object_store(
     Json(body): Json<CreateObjectStoreBody>,
 ) -> AppResult<(StatusCode, Json<Value>)> {
     crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
+    super::util::require_platform(&s, &actor, "create Ceph object stores")?;
     require_k8s(&s)?;
     super::util::validate_k8s_name(&body.name)?;
     let namespace = body

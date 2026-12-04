@@ -18,7 +18,10 @@ use atlas_common::{ids, AppError, AppResult};
 use atlas_driver_core::{DriverError, StorageDriver};
 use atlas_jobs::{JobSpec, OwnerRef};
 
-use super::util::{accepted, validate_k8s_name, CEPH_BACKEND_ID};
+use super::util::{
+    accepted, admit_capacity, check_pvc_namespace, enqueue_claimed, validate_k8s_name,
+    validate_volume_size, volume_create_key, CEPH_BACKEND_ID,
+};
 use crate::auth::Actor;
 use crate::startup::{LONGHORN_BACKEND_ID, NATIVE_BACKEND_ID};
 use crate::state::AppState;
@@ -28,13 +31,14 @@ use crate::state::AppState;
 /// `GET /snapshots[?limit=&offset=]` — `X-Total-Count` carries the unsliced size.
 pub(crate) async fn list_snapshots(
     State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
     Query(page): Query<super::util::Page>,
 ) -> AppResult<Response> {
     page.validate()?;
     let (snaps, total) = atlas_inventory::snapshots::list_snapshots_page(
         &s.pool,
         None,
-        None,
+        crate::auth::tenant_scope(s.config.auth_required, &actor),
         page.limit,
         page.offset_or_zero(),
     )
@@ -64,28 +68,7 @@ pub(crate) async fn create_volume(
         return Err(AppError::Validation("name is required".into()));
     }
     validate_k8s_name(&body.name)?;
-    if body.size_bytes <= 0 {
-        return Err(AppError::Validation("size_bytes must be > 0".into()));
-    }
-
-    // Tenant quota admission (PDF §14): reject a create that would exceed the tenant's limits.
-    match atlas_inventory::tenants::check_admission(&s.pool, &body.tenant_id, body.size_bytes)
-        .await?
-    {
-        atlas_inventory::tenants::QuotaCheck::Ok => {}
-        atlas_inventory::tenants::QuotaCheck::Bytes { limit, would_be } => {
-            return Err(AppError::Conflict(format!(
-                "tenant {} byte quota exceeded: {would_be} > {limit}",
-                body.tenant_id
-            )));
-        }
-        atlas_inventory::tenants::QuotaCheck::Count { limit, current } => {
-            return Err(AppError::Conflict(format!(
-                "tenant {} volume-count quota exceeded: {current} already at limit {limit}",
-                body.tenant_id
-            )));
-        }
-    }
+    validate_volume_size("size_bytes", body.size_bytes)?;
 
     if body
         .kubernetes
@@ -101,6 +84,11 @@ pub(crate) async fn create_volume(
         .as_ref()
         .and_then(|k| k.namespace.clone())
         .unwrap_or_else(|| "default".into());
+    check_pvc_namespace(
+        &s,
+        crate::auth::tenant_scope(s.config.auth_required, &actor),
+        &namespace,
+    )?;
     let sc_override = k8s_opts.as_ref().and_then(|k| k.storage_class.clone());
     // Per-tenant policy override (PDF §14): unless the request pins an explicit StorageClass, a
     // tenant's override for this intent wins over the built-in catalog — and, since
@@ -192,14 +180,36 @@ pub(crate) async fn create_volume(
         resource_id: o.resource_id,
         role: o.role,
     });
-    // Idempotency: a repeat of the same tenant/name/size create returns the same job (PDF §17.4).
-    let idem = ids::stable_id(
-        "idem",
-        &format!(
-            "{}|{}|{}|{}|volume.create",
-            body.tenant_id, body.name, body.size_bytes, backend_id
-        ),
+    // Idempotency: a repeat of the same create returns the same job (PDF §17.4). Looked up before
+    // admission, so that a retry is not refused for the capacity the original already holds.
+    let idem = volume_create_key(
+        &body.tenant_id,
+        backend_id,
+        &namespace,
+        &body.name,
+        body.size_bytes,
+        &placement.storage_class,
     );
+    let created = |job: &atlas_api_types::JobRecord, volume_id: &str| {
+        accepted(
+            job,
+            json!({ "volume_id": volume_id, "storage_class": placement.storage_class,
+                    "namespace": namespace, "pvc": body.name }),
+        )
+    };
+    if let Some(job) = atlas_inventory::jobs::find_by_idempotency(&s.pool, &idem).await? {
+        let original = requested_volume_id(&s.pool, &job.id).await?;
+        return Ok(created(&job, &original));
+    }
+    // Tenant quota admission (PDF §14): reject a create that would exceed the tenant's limits.
+    admit_capacity(
+        &s.pool,
+        &body.tenant_id,
+        &job_id,
+        &volume_id,
+        body.size_bytes,
+    )
+    .await?;
 
     let spec = JobSpec::VolumeCreate {
         volume_id: volume_id.clone(),
@@ -219,11 +229,12 @@ pub(crate) async fn create_volume(
         owner,
     };
 
-    let job = s
-        .jobs
-        .enqueue(&job_id, &body.tenant_id, &actor.id, spec, Some(&idem))
-        .await
-        .map_err(AppError::from)?;
+    let job = enqueue_claimed(&s, &job_id, &body.tenant_id, &actor.id, spec, Some(&idem)).await?;
+    // Lost a race with an identical request: answer with that request's volume.
+    if job.id != job_id {
+        let original = requested_volume_id(&s.pool, &job.id).await?;
+        return Ok(created(&job, &original));
+    }
 
     let _ = atlas_inventory::audit::record(
         &s.pool,
@@ -238,11 +249,15 @@ pub(crate) async fn create_volume(
     )
     .await;
 
-    Ok(accepted(
-        &job,
-        json!({ "volume_id": volume_id, "storage_class": placement.storage_class,
-                "namespace": namespace, "pvc": body.name }),
-    ))
+    Ok(created(&job, &volume_id))
+}
+
+/// The volume id a `volume.create` job was asked to make.
+async fn requested_volume_id(pool: &sqlx::AnyPool, job_id: &str) -> AppResult<String> {
+    atlas_inventory::jobs::request(pool, job_id).await?["volume_id"]
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| AppError::Internal(format!("job {job_id} has no volume id")))
 }
 
 /// The atlas-native driver when `volume_id` lives on that backend.
@@ -310,32 +325,11 @@ async fn create_native_volume(
             "backend {NATIVE_BACKEND_ID} is cordoned for maintenance"
         )));
     }
-    let res = driver
-        .create_volume(body.clone())
-        .await
-        .map_err(driver_error)?;
-    // Discovery records the cluster/pool rows and the volume; then attribute it to the tenant.
-    atlas_discovery::run_discovery(&s.pool, driver, None, None)
-        .await
-        .map_err(|e| AppError::Unavailable(format!("discovery after create: {e:#}")))?;
-    let vol = atlas_inventory::get_volume(&s.pool, &res.volume_id)
-        .await?
-        .ok_or_else(|| AppError::Internal(format!("{} missing after discovery", res.volume_id)))?;
-    atlas_inventory::upsert_volume(&s.pool, NATIVE_BACKEND_ID, &body.tenant_id, &vol, None).await?;
-    if let Some(o) = &body.owner {
-        atlas_inventory::insert_binding(
-            &s.pool,
-            &format!("bind_{}", res.volume_id),
-            &body.tenant_id,
-            &o.product,
-            &o.resource_type,
-            &o.resource_id,
-            "volume",
-            &res.volume_id,
-            &o.role,
-        )
-        .await?;
-    }
+    let claim = ids::job_id();
+    admit_capacity(&s.pool, &body.tenant_id, &claim, &claim, body.size_bytes).await?;
+    let made = provision_native_volume(s, driver, &body, &claim).await;
+    atlas_inventory::tenants::release_claim(&s.pool, &claim).await?;
+    let res = made?;
     audit(
         s,
         Some(&body.tenant_id),
@@ -353,6 +347,87 @@ async fn create_native_volume(
                      "backend_native_id": res.backend_native_id, "state": "available" }),
         ),
     ))
+}
+
+/// Create the volume on the native cluster and record it.
+async fn provision_native_volume(
+    s: &AppState,
+    driver: std::sync::Arc<dyn StorageDriver>,
+    body: &CreateVolumeRequest,
+    claim: &str,
+) -> AppResult<atlas_api_types::CreateVolumeResult> {
+    let res = driver
+        .create_volume(body.clone())
+        .await
+        .map_err(driver_error)?;
+    let recorded: AppResult<()> = async {
+        atlas_inventory::tenants::claim_volume(&s.pool, claim, &res.volume_id).await?;
+        let vol = discover_new_volume(s, driver.clone(), &res.volume_id).await?;
+        atlas_inventory::upsert_volume(&s.pool, NATIVE_BACKEND_ID, &body.tenant_id, &vol, None)
+            .await?;
+        if let Some(o) = &body.owner {
+            atlas_inventory::insert_binding(
+                &s.pool,
+                &format!("bind_{}", res.volume_id),
+                &body.tenant_id,
+                &o.product,
+                &o.resource_type,
+                &o.resource_id,
+                "volume",
+                &res.volume_id,
+                &o.role,
+            )
+            .await?;
+        }
+        Ok(())
+    }
+    .await;
+    match recorded {
+        Ok(()) => Ok(res),
+        Err(e) => Err(discard_native_volume(s, driver, &res, e).await),
+    }
+}
+
+/// Run discovery, which records the cluster/pool rows and a just-created volume, and return it.
+async fn discover_new_volume(
+    s: &AppState,
+    driver: std::sync::Arc<dyn StorageDriver>,
+    volume_id: &str,
+) -> AppResult<atlas_api_types::StorageVolume> {
+    atlas_discovery::run_discovery(&s.pool, driver, None, None)
+        .await
+        .map_err(|e| AppError::Unavailable(format!("discovery after create: {e:#}")))?;
+    atlas_inventory::get_volume(&s.pool, volume_id)
+        .await?
+        .ok_or_else(|| AppError::Internal(format!("{volume_id} missing after discovery")))
+}
+
+/// A volume was made on the cluster but could not be recorded for its owner: delete it again, so
+/// that it is not left behind unowned. Returns the original error.
+async fn discard_native_volume(
+    s: &AppState,
+    driver: std::sync::Arc<dyn StorageDriver>,
+    res: &atlas_api_types::CreateVolumeResult,
+    error: AppError,
+) -> AppError {
+    let volume_id = res.backend_native_id.clone();
+    if let Err(e) = driver
+        .delete_volume(DeleteVolumeRequest { volume_id })
+        .await
+    {
+        tracing::error!(
+            "volume {} was left on the native cluster after a failed create: {e}",
+            res.volume_id
+        );
+        return error;
+    }
+    if let Err(e) = atlas_inventory::delete_volume_row(&s.pool, &res.volume_id).await {
+        tracing::warn!(
+            "remove inventory row of failed create {}: {e:#}",
+            res.volume_id
+        );
+    }
+    error
 }
 
 /// Refuses to delete a volume that has snapshots. The backend keeps a snapshot after its volume is
@@ -393,6 +468,7 @@ pub(crate) async fn delete_volume(
         ));
     }
     refuse_if_snapshots(&s.pool, &id).await?;
+    let resource_tenant = atlas_inventory::volume_tenant(&s.pool, &id).await?;
     if let Some(driver) = native_driver_for_volume(&s, &id).await? {
         let native = vol.backend_native_id.clone().unwrap_or_else(|| id.clone());
         driver
@@ -400,7 +476,16 @@ pub(crate) async fn delete_volume(
             .await
             .map_err(driver_error)?;
         atlas_inventory::delete_volume_row(&s.pool, &id).await?;
-        audit(&s, None, &actor, "volume.delete", "volume", &id, None).await;
+        audit(
+            &s,
+            Some(&resource_tenant),
+            &actor,
+            "volume.delete",
+            "volume",
+            &id,
+            None,
+        )
+        .await;
         return Ok((
             StatusCode::OK,
             Json(json!({ "volume_id": id, "deleted": true })),
@@ -421,13 +506,13 @@ pub(crate) async fn delete_volume(
     };
     let job = s
         .jobs
-        .enqueue(&job_id, "global", &actor.id, spec, None)
+        .enqueue(&job_id, &resource_tenant, &actor.id, spec, None)
         .await
         .map_err(AppError::from)?;
 
     let _ = atlas_inventory::audit::record(
         &s.pool,
-        None,
+        Some(&resource_tenant),
         &actor.id,
         "volume.delete.requested",
         "volume",
@@ -468,16 +553,25 @@ pub(crate) async fn expand_volume(
             "new_size_bytes must be larger than the current size".into(),
         ));
     }
+    validate_volume_size("new_size_bytes", body.new_size_bytes)?;
     if let Some(driver) = native_driver_for_volume(&s, &id).await? {
         let native = vol.backend_native_id.clone().unwrap_or_else(|| id.clone());
-        driver
-            .expand_volume(ExpandVolumeRequest {
-                volume_id: native,
-                new_size_bytes: body.new_size_bytes,
-            })
-            .await
-            .map_err(driver_error)?;
-        atlas_inventory::set_volume_size(&s.pool, &id, body.new_size_bytes).await?;
+        let claim = ids::job_id();
+        admit_capacity(&s.pool, &resource_tenant, &claim, &id, body.new_size_bytes).await?;
+        let grown: AppResult<()> = async {
+            driver
+                .expand_volume(ExpandVolumeRequest {
+                    volume_id: native,
+                    new_size_bytes: body.new_size_bytes,
+                })
+                .await
+                .map_err(driver_error)?;
+            atlas_inventory::set_volume_size(&s.pool, &id, body.new_size_bytes).await?;
+            Ok(())
+        }
+        .await;
+        atlas_inventory::tenants::release_claim(&s.pool, &claim).await?;
+        grown?;
         audit(
             &s,
             Some(&resource_tenant),
@@ -507,11 +601,8 @@ pub(crate) async fn expand_volume(
         pvc_name,
         new_size_bytes: body.new_size_bytes,
     };
-    let job = s
-        .jobs
-        .enqueue(&job_id, "global", &actor.id, spec, None)
-        .await
-        .map_err(AppError::from)?;
+    admit_capacity(&s.pool, &resource_tenant, &job_id, &id, body.new_size_bytes).await?;
+    let job = enqueue_claimed(&s, &job_id, &resource_tenant, &actor.id, spec, None).await?;
     Ok(accepted(
         &job,
         json!({ "volume_id": id, "new_size_bytes": body.new_size_bytes }),
@@ -670,13 +761,13 @@ pub(crate) async fn snapshot_volume(
     };
     let job = s
         .jobs
-        .enqueue(&job_id, "global", &actor.id, spec, None)
+        .enqueue(&job_id, &resource_tenant, &actor.id, spec, None)
         .await
         .map_err(AppError::from)?;
 
     let _ = atlas_inventory::audit::record(
         &s.pool,
-        None,
+        Some(&resource_tenant),
         &actor.id,
         "snapshot.create.requested",
         "volume",
@@ -1082,6 +1173,7 @@ pub(crate) async fn enqueue_clone(
     )?;
     // Defaults come from the source volume.
     let src = atlas_inventory::get_volume(&s.pool, &snap.volume_id).await?;
+    let requested_namespace = body.namespace.clone();
     let namespace = body
         .namespace
         .or_else(|| src.as_ref().and_then(|v| v.kubernetes_namespace.clone()))
@@ -1108,29 +1200,39 @@ pub(crate) async fn enqueue_clone(
         return Err(AppError::Validation("size_bytes must be > 0".into()));
     }
 
-    // Tenant quota admission (PDF §14): a clone/restore provisions a new volume just like
-    // `POST /volumes` does, so it must be admission-checked the same way.
-    match atlas_inventory::tenants::check_admission(&s.pool, &snap.tenant_id, size_bytes).await? {
-        atlas_inventory::tenants::QuotaCheck::Ok => {}
-        atlas_inventory::tenants::QuotaCheck::Bytes { limit, would_be } => {
-            return Err(AppError::Conflict(format!(
-                "tenant {} byte quota exceeded: {would_be} > {limit}",
-                snap.tenant_id
-            )));
-        }
-        atlas_inventory::tenants::QuotaCheck::Count { limit, current } => {
-            return Err(AppError::Conflict(format!(
-                "tenant {} volume-count quota exceeded: {current} already at limit {limit}",
-                snap.tenant_id
-            )));
-        }
+    if size_bytes > 0 {
+        validate_volume_size("size_bytes", size_bytes)?;
     }
 
+    // Tenant quota admission (PDF §14): a clone/restore provisions a new volume just like
+    // `POST /volumes` does, so it must be admission-checked the same way.
     if let Some(driver) = native_driver_for_volume(s, &snap.volume_id).await? {
-        return clone_native_snapshot(
-            s, actor, driver, &snap, mode, new_name, size_bytes, body.owner,
+        let claim = ids::job_id();
+        admit_capacity(&s.pool, &snap.tenant_id, &claim, &claim, size_bytes).await?;
+        let cloned = clone_native_snapshot(
+            s, actor, driver, &snap, mode, new_name, size_bytes, body.owner, &claim,
         )
         .await;
+        atlas_inventory::tenants::release_claim(&s.pool, &claim).await?;
+        return cloned;
+    }
+
+    // A PVC data source is local to its namespace: a PVC elsewhere naming this snapshot would be
+    // populated from whatever VolumeSnapshot of the same name lives there, perhaps another
+    // tenant's.
+    let source_namespace = src.as_ref().and_then(|v| v.kubernetes_namespace.as_deref());
+    match source_namespace {
+        Some(source) if requested_namespace.as_deref().is_some_and(|n| n != source) => {
+            return Err(AppError::Validation(format!(
+                "a snapshot can only be cloned within its volume's namespace '{source}'"
+            )));
+        }
+        Some(_) => {}
+        None => check_pvc_namespace(
+            s,
+            crate::auth::tenant_scope(s.config.auth_required, actor),
+            &namespace,
+        )?,
     }
 
     let new_volume_id = ids::volume_id();
@@ -1156,15 +1258,19 @@ pub(crate) async fn enqueue_clone(
         volume_mode: "Filesystem".into(),
         owner,
     };
-    let job = s
-        .jobs
-        .enqueue(&job_id, &snap.tenant_id, &actor.id, spec, None)
-        .await
-        .map_err(AppError::from)?;
+    admit_capacity(
+        &s.pool,
+        &snap.tenant_id,
+        &job_id,
+        &new_volume_id,
+        size_bytes,
+    )
+    .await?;
+    let job = enqueue_claimed(s, &job_id, &snap.tenant_id, &actor.id, spec, None).await?;
 
     let _ = atlas_inventory::audit::record(
         &s.pool,
-        None,
+        Some(&snap.tenant_id),
         &actor.id,
         &format!("snapshot.{mode}.requested"),
         "snapshot",
@@ -1195,6 +1301,7 @@ async fn clone_native_snapshot(
     new_name: String,
     size_bytes: i64,
     owner: Option<Owner>,
+    claim: &str,
 ) -> AppResult<(StatusCode, Json<Value>)> {
     let native = snap
         .backend_native_id
@@ -1208,28 +1315,33 @@ async fn clone_native_snapshot(
         })
         .await
         .map_err(driver_error)?;
-    atlas_discovery::run_discovery(&s.pool, driver, None, None)
-        .await
-        .map_err(|e| AppError::Unavailable(format!("discovery after {mode}: {e:#}")))?;
-    let vol = atlas_inventory::get_volume(&s.pool, &res.volume_id)
-        .await?
-        .ok_or_else(|| AppError::Internal(format!("{} missing after discovery", res.volume_id)))?;
-    atlas_inventory::upsert_volume(&s.pool, NATIVE_BACKEND_ID, &snap.tenant_id, &vol, None).await?;
-    atlas_inventory::set_volume_source_snapshot(&s.pool, &res.volume_id, &snap.id).await?;
-    if let Some(o) = &owner {
-        atlas_inventory::insert_binding(
-            &s.pool,
-            &format!("bind_{}", res.volume_id),
-            &snap.tenant_id,
-            &o.product,
-            &o.resource_type,
-            &o.resource_id,
-            "volume",
-            &res.volume_id,
-            &o.role,
-        )
-        .await?;
+    let recorded: AppResult<atlas_api_types::StorageVolume> = async {
+        atlas_inventory::tenants::claim_volume(&s.pool, claim, &res.volume_id).await?;
+        let vol = discover_new_volume(s, driver.clone(), &res.volume_id).await?;
+        atlas_inventory::upsert_volume(&s.pool, NATIVE_BACKEND_ID, &snap.tenant_id, &vol, None)
+            .await?;
+        atlas_inventory::set_volume_source_snapshot(&s.pool, &res.volume_id, &snap.id).await?;
+        if let Some(o) = &owner {
+            atlas_inventory::insert_binding(
+                &s.pool,
+                &format!("bind_{}", res.volume_id),
+                &snap.tenant_id,
+                &o.product,
+                &o.resource_type,
+                &o.resource_id,
+                "volume",
+                &res.volume_id,
+                &o.role,
+            )
+            .await?;
+        }
+        Ok(vol)
     }
+    .await;
+    let vol = match recorded {
+        Ok(v) => v,
+        Err(e) => return Err(discard_native_volume(s, driver, &res, e).await),
+    };
     audit(
         s,
         Some(&snap.tenant_id),

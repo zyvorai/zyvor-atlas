@@ -351,10 +351,14 @@ impl AtlasMcp {
     async fn list_alerts(
         &self,
         Parameters(args): Parameters<ListAlertsArgs>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ToolJson<Value>, McpError> {
-        let alerts = atlas_inventory::alerts::list(&self.state.pool, args.state.as_deref())
-            .await
-            .map_err(internal_error)?;
+        let actor = actor_from(&context)?;
+        let tenant = crate::routes::util::confined_tenant(&self.state, &actor);
+        let alerts =
+            atlas_inventory::alerts::list_for(&self.state.pool, args.state.as_deref(), tenant)
+                .await
+                .map_err(internal_error)?;
         Ok(ToolJson(json!(alerts)))
     }
 
@@ -619,6 +623,7 @@ impl AtlasMcp {
         let limit = args.limit.unwrap_or(100);
         let (jobs, total) = atlas_inventory::jobs::list_jobs_page(
             &self.state.pool,
+            crate::auth::tenant_scope(self.state.config.auth_required, &actor),
             args.state.as_deref(),
             limit,
             args.offset.unwrap_or(0),
@@ -646,7 +651,22 @@ impl AtlasMcp {
         let actor = actor_from(&context)?;
         require_role(self.state.config.auth_required, &actor, ROLE_OPERATOR)
             .map_err(|e| McpError::invalid_request(e.to_string(), None))?;
-        rest(observability::get_job(State(self.state.clone()), Path(args.id)).await)
+        // A resource-scoped token has no job resource to name: it may only follow its own jobs.
+        if actor.scope.is_some() {
+            let job = atlas_inventory::jobs::get_job(&self.state.pool, &args.id)
+                .await
+                .map_err(internal_error)?;
+            if job.is_some_and(|j| j.requested_by != actor.id) {
+                return Err(McpError::invalid_request(
+                    format!("this token's scope does not allow job '{}'", args.id),
+                    None,
+                ));
+            }
+        }
+        rest(
+            observability::get_job(State(self.state.clone()), Extension(actor), Path(args.id))
+                .await,
+        )
     }
 
     #[tool(

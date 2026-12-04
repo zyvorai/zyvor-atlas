@@ -33,3 +33,5 @@ hex = "0.4"
 
 [dev-dependencies]
 async-trait = { workspace = true }
+# tests/volume_safety.rs serves a stand-in Kubernetes API.
+axum = { workspace = true }

@@ -67,10 +67,16 @@ pub(crate) struct AlertQuery {
 /// `GET /alerts[?state=open]` — alerts produced by the monitor worker (PDF §15.2).
 pub(crate) async fn list_alerts(
     State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
     Query(q): Query<AlertQuery>,
 ) -> AppResult<Json<Value>> {
     Ok(Json(json!(
-        atlas_inventory::alerts::list(&s.pool, q.state.as_deref()).await?
+        atlas_inventory::alerts::list_for(
+            &s.pool,
+            q.state.as_deref(),
+            super::util::confined_tenant(&s, &actor),
+        )
+        .await?
     )))
 }
 
@@ -88,6 +94,7 @@ pub(crate) async fn ack_alert(
     Path(id): Path<String>,
 ) -> AppResult<Json<Value>> {
     crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
+    super::util::require_alert(&s, &actor, &id).await?;
     if !atlas_inventory::alerts::acknowledge(&s.pool, &id, &actor.id).await? {
         return Err(AppError::NotFound(format!("alert {id}")));
     }
@@ -128,6 +135,7 @@ pub(crate) async fn propose_ack_alert(
     Json(body): Json<AckProposeBody>,
 ) -> AppResult<Json<Value>> {
     crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
+    super::util::require_alert(&s, &actor, &id).await?;
     let reason = body.reason.trim();
     if reason.chars().count() > 512 {
         return Err(AppError::Validation(
@@ -183,6 +191,7 @@ pub(crate) async fn confirm_ack_alert(
     Json(body): Json<AckConfirmBody>,
 ) -> AppResult<Json<Value>> {
     crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
+    super::util::require_alert(&s, &actor, &id).await?;
     atlas_inventory::proposals::begin_confirm(
         &s.pool,
         &body.proposal_id,
@@ -232,6 +241,7 @@ pub(crate) async fn silence_alert(
     Query(q): Query<SilenceQuery>,
 ) -> AppResult<Json<Value>> {
     crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
+    super::util::require_alert(&s, &actor, &id).await?;
     let secs = q.secs.unwrap_or(3600).clamp(1, 30 * 24 * 3600);
     if !atlas_inventory::alerts::silence(&s.pool, &id, secs).await? {
         return Err(AppError::NotFound(format!("alert {id}")));
@@ -258,6 +268,7 @@ pub(crate) async fn resolve_alert(
     Path(id): Path<String>,
 ) -> AppResult<Json<Value>> {
     crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
+    super::util::require_alert(&s, &actor, &id).await?;
     if !atlas_inventory::alerts::resolve_manual(&s.pool, &id).await? {
         return Err(AppError::NotFound(format!("open alert {id}")));
     }
@@ -289,6 +300,7 @@ pub(crate) struct JobsQuery {
 /// (counted in SQL), not just the rows fetched.
 pub(crate) async fn list_jobs(
     State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
     Query(q): Query<JobsQuery>,
 ) -> AppResult<axum::response::Response> {
     let page = super::util::Page { limit: q.limit, offset: q.offset };
@@ -296,6 +308,7 @@ pub(crate) async fn list_jobs(
     page.validate()?;
     let (jobs, total) = atlas_inventory::jobs::list_jobs_page(
         &s.pool,
+        crate::auth::tenant_scope(s.config.auth_required, &actor),
         q.state.as_deref(),
         page.limit.unwrap_or(100),
         page.offset_or_zero(),
@@ -304,14 +317,30 @@ pub(crate) async fn list_jobs(
     Ok(super::util::counted_json(jobs, total))
 }
 
-pub(crate) async fn get_job(
-    State(s): State<AppState>,
-    Path(id): Path<String>,
-) -> AppResult<Json<Value>> {
-    let job = atlas_inventory::jobs::get_job(&s.pool, &id)
+/// A job the actor may see; 404 otherwise.
+async fn visible_job(
+    s: &AppState,
+    actor: &Actor,
+    id: &str,
+) -> AppResult<atlas_api_types::JobRecord> {
+    let job = atlas_inventory::jobs::get_job(&s.pool, id)
         .await?
         .ok_or_else(|| AppError::NotFound(format!("job {id}")))?;
-    Ok(Json(json!(job)))
+    crate::auth::require_tenant(
+        s.config.auth_required,
+        actor,
+        &job.tenant_id,
+        format!("job {id}"),
+    )?;
+    Ok(job)
+}
+
+pub(crate) async fn get_job(
+    State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
+    Path(id): Path<String>,
+) -> AppResult<Json<Value>> {
+    Ok(Json(json!(visible_job(&s, &actor, &id).await?)))
 }
 
 /// `POST /jobs/{id}/cancel` — the operator escape hatch for a wedged job. The job engine's worker
@@ -360,16 +389,20 @@ pub(crate) async fn cancel_job(
 /// (REST parity with the gRPC `WatchJob` stream).
 pub(crate) async fn watch_job_sse(
     State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
     Path(id): Path<String>,
 ) -> axum::response::sse::Sse<
     impl tokio_stream::Stream<Item = Result<axum::response::sse::Event, std::convert::Infallible>>,
 > {
     use axum::response::sse::{Event, KeepAlive, Sse};
     let pool = s.pool.clone();
+    let scope = crate::auth::tenant_scope(s.config.auth_required, &actor).map(str::to_string);
     let stream = async_stream::stream! {
         let mut last = String::new();
         for _ in 0..240 {
-            match atlas_inventory::jobs::get_job(&pool, &id).await {
+            match atlas_inventory::jobs::get_job(&pool, &id).await.map(|j| {
+                j.filter(|j| scope.as_deref().is_none_or(|t| j.tenant_id == t))
+            }) {
                 Ok(Some(j)) => {
                     let terminal = j.state == "succeeded" || j.state == "failed";
                     if j.state != last {
@@ -416,7 +449,7 @@ pub(crate) async fn list_audit(
             return Err(AppError::Validation("run_id is not a valid run id".into()));
         }
     }
-    let rows = atlas_inventory::audit::list_by_run(
+    let mut rows = atlas_inventory::audit::list_by_run(
         &s.pool,
         q.actor.as_deref(),
         q.action.as_deref(),
@@ -426,6 +459,7 @@ pub(crate) async fn list_audit(
         q.limit.unwrap_or(100),
     )
     .await?;
+    confine_rows(&mut rows, super::util::confined_tenant(&s, &actor));
     Ok(Json(json!(rows)))
 }
 
@@ -435,7 +469,8 @@ pub(crate) async fn export_audit_csv(
     Extension(actor): Extension<Actor>,
 ) -> AppResult<axum::response::Response> {
     crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
-    let rows = atlas_inventory::audit::list(&s.pool, None, None, None, None, 1000).await?;
+    let mut rows = atlas_inventory::audit::list(&s.pool, None, None, None, None, 1000).await?;
+    confine_rows(&mut rows, super::util::confined_tenant(&s, &actor));
     let mut csv = String::from("created_at,actor_id,action,resource_type,resource_id,status\n");
     for r in &rows {
         csv.push_str(&format!(
@@ -452,6 +487,13 @@ pub(crate) async fn export_audit_csv(
     Ok(([(axum::http::header::CONTENT_TYPE, "text/csv")], csv).into_response())
 }
 
+/// Keep only the confined tenant's rows; a row that names no tenant is the platform's.
+fn confine_rows(rows: &mut Vec<Value>, tenant: Option<&str>) {
+    if let Some(t) = tenant {
+        rows.retain(|r| r["tenant_id"].as_str() == Some(t));
+    }
+}
+
 /// `GET /chargeback` — per-tenant usage + optional cost (showback). Rate from
 /// `ATLAS_CHARGEBACK_USD_PER_GIB_MONTH` (0 = usage only). Point-in-time snapshot.
 pub(crate) async fn chargeback(
@@ -464,9 +506,11 @@ pub(crate) async fn chargeback(
         .and_then(|v| v.parse().ok())
         .unwrap_or(0.0);
     let gib = 1024.0 * 1024.0 * 1024.0;
+    let own = super::util::confined_tenant(&s, &actor);
     let tenants: Vec<Value> = atlas_inventory::tenants::list_overview(&s.pool)
         .await?
         .into_iter()
+        .filter(|t| own.is_none_or(|own| t.tenant_id == own))
         .map(|t| {
             let used_gib = t.used_bytes as f64 / gib;
             json!({
@@ -491,7 +535,8 @@ pub(crate) async fn policy_drift(
     Extension(actor): Extension<Actor>,
 ) -> AppResult<Json<Value>> {
     crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
-    let drift = atlas_inventory::list_policy_drift(&s.pool).await?;
+    let mut drift = atlas_inventory::list_policy_drift(&s.pool).await?;
+    confine_rows(&mut drift, super::util::confined_tenant(&s, &actor));
     Ok(Json(json!({ "drift": drift, "count": drift.len() })))
 }
 
@@ -508,6 +553,11 @@ pub(crate) async fn list_events(
     Query(q): Query<EventsQuery>,
 ) -> AppResult<Json<Value>> {
     crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
-    let rows = atlas_inventory::events::feed(&s.pool, q.limit.unwrap_or(100)).await?;
+    let rows = atlas_inventory::events::feed_for(
+        &s.pool,
+        q.limit.unwrap_or(100),
+        super::util::confined_tenant(&s, &actor),
+    )
+    .await?;
     Ok(Json(json!(rows)))
 }

@@ -7,7 +7,8 @@ use sqlx::AnyPool;
 use std::sync::Arc;
 
 use super::helpers::{
-    parse_kind, poll_pvc_phase, poll_snapshot_ready, provision_from_snapshot, require_k8s,
+    discard_new_pvc, ensure_own_pvc, parse_kind, poll_pvc_phase, poll_snapshot_ready,
+    provision_from_snapshot, require_k8s,
 };
 use crate::spec::JobSpec;
 
@@ -47,20 +48,7 @@ pub(crate) async fn dispatch_volumes(
                 labels,
                 data_source_snapshot: None,
             };
-            // Idempotent retry: if a prior attempt already created the PVC (e.g. dispatch
-            // succeeded but the job's mark-succeeded write failed, forcing a full re-run), the
-            // k8s API errors on a PVC that already exists — skip it and just verify/record.
-            if k8s
-                .get_pvc(&namespace, &name)
-                .await
-                .ok()
-                .flatten()
-                .is_none()
-            {
-                k8s.create_pvc(&create)
-                    .await
-                    .with_context(|| format!("create PVC {namespace}/{name}"))?;
-            }
+            let created = ensure_own_pvc(&k8s, &create, &volume_id).await?;
 
             // Verify: poll for Bound (Immediate SCs bind quickly; WaitForFirstConsumer stays Pending).
             let phase = poll_pvc_phase(&k8s, &namespace, &name).await;
@@ -101,22 +89,37 @@ pub(crate) async fn dispatch_volumes(
                 pvc_name: Some(name.clone()),
                 storage_class_name: Some(storage_class),
             };
-            atlas_inventory::upsert_volume(pool, &backend_id, tenant_id, &vol, policy.as_deref())
-                .await?;
-
-            if let Some(o) = owner {
-                atlas_inventory::insert_binding(
+            let recorded: Result<()> = async {
+                atlas_inventory::upsert_volume(
                     pool,
-                    &format!("bind_{volume_id}"),
+                    &backend_id,
                     tenant_id,
-                    &o.product,
-                    &o.resource_type,
-                    &o.resource_id,
-                    "volume",
-                    &volume_id,
-                    &o.role,
+                    &vol,
+                    policy.as_deref(),
                 )
                 .await?;
+
+                if let Some(o) = owner {
+                    atlas_inventory::insert_binding(
+                        pool,
+                        &format!("bind_{volume_id}"),
+                        tenant_id,
+                        &o.product,
+                        &o.resource_type,
+                        &o.resource_id,
+                        "volume",
+                        &volume_id,
+                        &o.role,
+                    )
+                    .await?;
+                }
+                Ok(())
+            }
+            .await;
+            if let Err(e) = recorded {
+                return Err(
+                    discard_new_pvc(pool, &k8s, created, &namespace, &name, &volume_id, e).await,
+                );
             }
             Ok(serde_json::json!({
                 "volume_id": volume_id, "pvc": format!("{namespace}/{name}"),
@@ -130,10 +133,17 @@ pub(crate) async fn dispatch_volumes(
             pvc_name,
         } => {
             let k8s = require_k8s(k8s)?;
+            let before = atlas_inventory::get_volume(pool, &volume_id).await?;
             atlas_inventory::set_volume_state(pool, &volume_id, "deleting").await?;
-            // Deleting an absent PVC is not an error (idempotent).
+            // Deleting an absent PVC succeeds; any other failure must fail the job and keep the
+            // volume, which still exists.
             if let Err(e) = k8s.delete_pvc(&namespace, &pvc_name).await {
-                tracing::warn!("delete_pvc {namespace}/{pvc_name}: {e}");
+                if let Some(v) = before.filter(|v| v.state != "deleting") {
+                    atlas_inventory::set_volume_state(pool, &volume_id, &v.state).await?;
+                }
+                return Err(
+                    anyhow::Error::new(e).context(format!("delete PVC {namespace}/{pvc_name}"))
+                );
             }
             atlas_inventory::delete_volume_row(pool, &volume_id).await?;
             Ok(serde_json::json!({ "volume_id": volume_id, "deleted": true }))
@@ -167,6 +177,20 @@ pub(crate) async fn dispatch_volumes(
             snapshot_class,
         } => {
             let k8s = require_k8s(k8s)?;
+            // A VolumeSnapshot of this name made for anything else must not be recorded as this
+            // snapshot: it may hold another tenant's data. Checked before the row exists.
+            let existing = k8s
+                .volume_snapshot_owner(&namespace, &name)
+                .await
+                .with_context(|| format!("look up VolumeSnapshot {namespace}/{name}"))?;
+            if existing
+                .as_ref()
+                .is_some_and(|o| o.as_deref() != Some(snapshot_id.as_str()))
+            {
+                anyhow::bail!(
+                    "VolumeSnapshot {namespace}/{name} already exists and was not created by this request"
+                );
+            }
             // Idempotent retry: only insert the tracking row once — `insert_snapshot` is a plain
             // INSERT, so re-running it after a prior attempt already got this far (e.g. dispatch
             // succeeded but the job's mark-succeeded write failed, forcing a full re-run) would
@@ -189,13 +213,16 @@ pub(crate) async fn dispatch_volumes(
             }
             // Likewise, skip re-creating the VolumeSnapshot if a prior attempt already put it in
             // place — the k8s API errors on a name that already exists.
-            if !matches!(
-                k8s.volume_snapshot_ready(&namespace, &name).await,
-                Ok(Some(_))
-            ) {
-                k8s.create_volume_snapshot(&namespace, &name, &pvc_name, &snapshot_class)
-                    .await
-                    .with_context(|| format!("create VolumeSnapshot {namespace}/{name}"))?;
+            if existing.is_none() {
+                k8s.create_volume_snapshot(
+                    &namespace,
+                    &name,
+                    &pvc_name,
+                    &snapshot_class,
+                    &snapshot_id,
+                )
+                .await
+                .with_context(|| format!("create VolumeSnapshot {namespace}/{name}"))?;
             }
             let ready = poll_snapshot_ready(&k8s, &namespace, &name).await;
             atlas_inventory::snapshots::set_state(
@@ -213,8 +240,19 @@ pub(crate) async fn dispatch_volumes(
             name,
         } => {
             let k8s = require_k8s(k8s)?;
-            if let Err(e) = k8s.delete_volume_snapshot(&namespace, &name).await {
-                tracing::warn!("delete VolumeSnapshot {namespace}/{name}: {e}");
+            let owner = k8s
+                .volume_snapshot_owner(&namespace, &name)
+                .await
+                .with_context(|| format!("look up VolumeSnapshot {namespace}/{name}"))?;
+            match owner {
+                // Another snapshot's object under the same name: drop only this record.
+                Some(Some(other)) if other != snapshot_id => {
+                    tracing::warn!("VolumeSnapshot {namespace}/{name} belongs to {other}; kept");
+                }
+                _ => k8s
+                    .delete_volume_snapshot(&namespace, &name)
+                    .await
+                    .with_context(|| format!("delete VolumeSnapshot {namespace}/{name}"))?,
             }
             atlas_inventory::snapshots::delete_snapshot_row(pool, &snapshot_id).await?;
             Ok(serde_json::json!({ "snapshot_id": snapshot_id, "deleted": true }))

@@ -74,6 +74,59 @@ pub async fn list(pool: &AnyPool, state: Option<&str>) -> Result<Vec<AlertRecord
     Ok(rows.into_iter().map(row_to_alert).collect())
 }
 
+/// The alerts `tenant` may see; `None` means all of them.
+///
+/// Alerts about shared infrastructure (clusters, pools, OSDs, the job-failure rollup) are shown to
+/// everyone. An alert about something a tenant owns is shown to that tenant only.
+pub async fn list_for(
+    pool: &AnyPool,
+    state: Option<&str>,
+    tenant: Option<&str>,
+) -> Result<Vec<AlertRecord>> {
+    let all = list(pool, state).await?;
+    let Some(tenant) = tenant else {
+        return Ok(all);
+    };
+    let mut out = Vec::with_capacity(all.len());
+    for a in all {
+        if concerns_tenant(pool, &a.resource_type, &a.resource_id, tenant).await? {
+            out.push(a);
+        }
+    }
+    Ok(out)
+}
+
+/// Whether the alert `id` exists and `tenant` may see (and so act on) it.
+pub async fn visible(pool: &AnyPool, id: &str, tenant: Option<&str>) -> Result<bool> {
+    Ok(list_for(pool, None, tenant)
+        .await?
+        .iter()
+        .any(|a| a.id == id))
+}
+
+/// Whether a resource is shared infrastructure or belongs to `tenant`.
+pub(crate) async fn concerns_tenant(
+    pool: &AnyPool,
+    resource_type: &str,
+    resource_id: &str,
+    tenant: &str,
+) -> Result<bool> {
+    let owner_sql = match resource_type {
+        "tenant" => return Ok(resource_id == tenant),
+        "volume" => "SELECT tenant_id FROM storage_volumes WHERE id=$1",
+        "snapshot" => "SELECT tenant_id FROM storage_snapshots WHERE id=$1",
+        "bucket" => "SELECT tenant_id FROM storage_buckets WHERE id=$1",
+        "cdc_stream" => "SELECT tenant_id FROM cdc_streams WHERE id=$1",
+        "job" => "SELECT tenant_id FROM storage_jobs WHERE id=$1",
+        _ => return Ok(true),
+    };
+    let owner: Option<String> = sqlx::query_scalar(owner_sql)
+        .bind(resource_id)
+        .fetch_optional(pool)
+        .await?;
+    Ok(owner.as_deref() == Some(tenant))
+}
+
 /// Open alerts that have not yet been pushed to the webhook (drives the notifier). Silenced alerts
 /// (silence window still in the future) are skipped so an operator can mute known-noisy conditions.
 pub async fn list_unnotified_open(pool: &AnyPool) -> Result<Vec<AlertRecord>> {

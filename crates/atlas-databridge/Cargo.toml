@@ -13,6 +13,7 @@ atlas-api-types = { workspace = true }
 atlas-inventory = { workspace = true }
 atlas-driver-k8s = { workspace = true }
 atlas-driver-rgw = { workspace = true }
+url = "2"
 async-trait = { workspace = true }
 futures-util = { workspace = true }
 tokio = { workspace = true }

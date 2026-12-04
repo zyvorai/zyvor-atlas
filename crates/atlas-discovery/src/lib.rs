@@ -43,6 +43,8 @@ pub async fn run_discovery(
     rook_pool_kinds: Option<&RookPoolKinds>,
 ) -> Result<DiscoverySummary> {
     let backend_id = driver.backend_id().to_string();
+    // Taken before listing: anything deleted after this must not be re-inserted from the listing.
+    let listed_at = atlas_inventory::listing_mark();
     let mut discovery = driver
         .discover()
         .await
@@ -83,9 +85,15 @@ pub async fn run_discovery(
         }
     }
 
-    atlas_inventory::upsert_discovery(pool, &backend_id, &discovery, !driver.is_fixture())
-        .await
-        .context("persisting discovery result")?;
+    atlas_inventory::upsert_discovery_since(
+        pool,
+        &backend_id,
+        &discovery,
+        !driver.is_fixture(),
+        &listed_at,
+    )
+    .await
+    .context("persisting discovery result")?;
 
     let summary = DiscoverySummary {
         backend_id: backend_id.clone(),

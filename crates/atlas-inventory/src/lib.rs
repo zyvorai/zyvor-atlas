@@ -458,12 +458,33 @@ pub async fn set_volume_state(pool: &AnyPool, id: &str, state: &str) -> Result<(
     Ok(())
 }
 
-/// Delete a volume row (after the backend resource is gone).
+/// How long a deletion tombstone is kept. It only has to outlive any discovery pass that started
+/// before the deletion.
+const TOMBSTONE_SECS: i64 = 86_400;
+
+/// Delete a volume row (after the backend resource is gone). Leaves a tombstone so that a
+/// discovery pass which listed the backend before the deletion cannot re-insert the volume.
 pub async fn delete_volume_row(pool: &AnyPool, id: &str) -> Result<()> {
+    let now = chrono::Utc::now();
+    let mut tx = pool.begin().await?;
+    sqlx::query("DELETE FROM storage_volume_tombstones WHERE deleted_at < $1 OR volume_id = $2")
+        .bind(now_rfc3339(now - chrono::Duration::seconds(TOMBSTONE_SECS)))
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "INSERT INTO storage_volume_tombstones (volume_id, backend_native_id, deleted_at)
+         SELECT id, backend_native_id, $1 FROM storage_volumes WHERE id = $2",
+    )
+    .bind(now_rfc3339(now))
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
     sqlx::query("DELETE FROM storage_volumes WHERE id=$1")
         .bind(id)
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -659,6 +680,23 @@ pub async fn upsert_discovery(
     d: &DiscoveryResult,
     authoritative: bool,
 ) -> Result<()> {
+    upsert_discovery_since(pool, backend_id, d, authoritative, &listing_mark()).await
+}
+
+/// The time to take before asking a driver to list its backend, for [`upsert_discovery_since`].
+pub fn listing_mark() -> String {
+    now_rfc3339(chrono::Utc::now())
+}
+
+/// [`upsert_discovery`] for a result the driver started listing at `listed_at`
+/// ([`listing_mark`]): volumes deleted since then are left deleted.
+pub async fn upsert_discovery_since(
+    pool: &AnyPool,
+    backend_id: &str,
+    d: &DiscoveryResult,
+    authoritative: bool,
+    listed_at: &str,
+) -> Result<()> {
     let mut tx = pool.begin().await?;
 
     // cluster
@@ -731,6 +769,18 @@ pub async fn upsert_discovery(
     let discovery_ts: String = now_rfc3339(chrono::Utc::now());
 
     for v in &d.volumes {
+        let deleted: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM storage_volume_tombstones
+              WHERE deleted_at >= $1 AND (volume_id = $2 OR backend_native_id = $3)",
+        )
+        .bind(listed_at)
+        .bind(&v.id)
+        .bind(&v.backend_native_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if deleted > 0 {
+            continue;
+        }
         // Resolve to an already-inventoried row's id when this discovered volume is the same real
         // resource under a different id. Driver-derived ids don't always match the id minted at
         // creation time — e.g. `POST /volumes` mints a random id, but discovery derives
@@ -820,10 +870,27 @@ pub async fn upsert_discovery(
         .bind(&discovery_ts)
         .execute(&mut *tx)
         .await?;
-        if pruned.rows_affected() > 0 {
+        // atlas-native filesystems too: its listing holds all of them or fails. Other filesystem
+        // volumes (PVCs, datasets of a pool that may only be unreachable) are left alone. Rows
+        // written since the listing was taken are not in it and stay.
+        let filesystems = sqlx::query(
+            "DELETE FROM storage_volumes
+              WHERE backend_id = $1 AND kind = 'filesystem' AND updated_at < $2
+                AND id LIKE 'vol_native_fs_%' AND backend_native_id LIKE 'fs:%'
+                AND id NOT IN (
+                    SELECT storage_resource_id FROM product_bindings WHERE storage_resource_type = 'volume'
+                )
+                AND id NOT IN (SELECT volume_id FROM storage_snapshots)",
+        )
+        .bind(backend_id)
+        .bind(listed_at)
+        .execute(&mut *tx)
+        .await?;
+        let pruned = pruned.rows_affected() + filesystems.rows_affected();
+        if pruned > 0 {
             tracing::info!(
                 backend = backend_id,
-                pruned = pruned.rows_affected(),
+                pruned,
                 "discovery.pruned_stale_volumes"
             );
         }

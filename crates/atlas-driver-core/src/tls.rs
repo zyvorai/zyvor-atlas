@@ -18,6 +18,23 @@ pub fn trusted_http_client(timeout: Option<Duration>) -> Result<reqwest::Client,
     if let Some(t) = timeout {
         builder = builder.timeout(t);
     }
+    build(builder)
+}
+
+/// [`trusted_http_client`] without a timeout, that resolves `host` to `addresses` only and follows
+/// no redirects.
+pub fn pinned_http_client(
+    host: &str,
+    addresses: &[std::net::SocketAddr],
+) -> Result<reqwest::Client, DriverError> {
+    build(
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .resolve_to_addrs(host, addresses),
+    )
+}
+
+fn build(mut builder: reqwest::ClientBuilder) -> Result<reqwest::Client, DriverError> {
     if let Ok(path) = std::env::var("ATLAS_S3_CA_CERT") {
         if !path.trim().is_empty() {
             let pem = std::fs::read(&path)

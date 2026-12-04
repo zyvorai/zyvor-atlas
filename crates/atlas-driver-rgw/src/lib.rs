@@ -61,6 +61,14 @@ impl S3Target {
         })
     }
 
+    /// Connect only to `addresses` for the endpoint's host, and follow no redirects: for an
+    /// endpoint whose addresses the caller has already vetted.
+    pub fn pinned(mut self, addresses: &[std::net::SocketAddr]) -> Result<Self> {
+        let host = self.bucket.base_url().host_str().unwrap_or_default();
+        self.http = atlas_driver_core::pinned_http_client(host, addresses)?;
+        Ok(self)
+    }
+
     /// PUT an object.
     pub async fn put_object(&self, key: &str, body: Vec<u8>) -> Result<()> {
         let action = self.bucket.put_object(Some(&self.creds), key);

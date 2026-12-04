@@ -1477,3 +1477,51 @@ async fn mcp_list_tools_page_with_a_total() {
     }
     op.cancel().await.unwrap();
 }
+
+/// Jobs read over MCP are limited to the caller's tenant.
+#[tokio::test]
+async fn mcp_jobs_respect_tenants() {
+    use rmcp::model::CallToolRequestParams;
+
+    let secret = "mcp-test-secret-at-least-32-bytes!!";
+    let (addr, pool) = spawn(true, secret).await;
+    for (id, tenant) in [("job_acme", "acme"), ("job_globex", "globex")] {
+        atlas_inventory::jobs::insert_job(
+            &pool,
+            id,
+            tenant,
+            "volume.expand",
+            "someone",
+            &serde_json::json!({}),
+            None,
+        )
+        .await
+        .unwrap();
+    }
+    let client = connect_as(addr, secret, "operator", "acme").await;
+    let listed = client
+        .call_tool(CallToolRequestParams::new("list_jobs"))
+        .await
+        .unwrap();
+    let text = text_of(&listed);
+    assert!(text.contains("job_acme"), "{text}");
+    assert!(
+        !text.contains("job_globex"),
+        "leaked another tenant: {text}"
+    );
+    let theirs = client
+        .call_tool(
+            CallToolRequestParams::new("get_job").with_arguments(
+                serde_json::json!({ "id": "job_globex" })
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            ),
+        )
+        .await;
+    assert!(
+        theirs.map_or(true, |r| r.is_error == Some(true)),
+        "read another tenant's job"
+    );
+    client.cancel().await.unwrap();
+}

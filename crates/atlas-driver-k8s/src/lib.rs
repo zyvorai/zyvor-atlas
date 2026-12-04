@@ -24,6 +24,13 @@ use std::collections::BTreeMap;
 pub mod node_disks;
 pub mod rook;
 
+/// Label naming the Atlas volume a PVC was created for.
+pub const VOLUME_ID_LABEL: &str = "zyvor.dev/volume-id";
+/// Label naming the Atlas bucket an ObjectBucketClaim was created for.
+pub const BUCKET_ID_LABEL: &str = "zyvor.dev/bucket-id";
+/// Label naming the Atlas snapshot a VolumeSnapshot was created for.
+pub const SNAPSHOT_ID_LABEL: &str = "zyvor.dev/snapshot-id";
+
 /// Request to create a PVC (the MVP write path).
 #[derive(Debug, Clone)]
 pub struct PvcCreateSpec {
@@ -92,6 +99,17 @@ impl K8sDriver {
         let client = Client::try_default()
             .await
             .map_err(|e| K8sError::Init(e.to_string()))?;
+        Ok(Self { client })
+    }
+
+    /// A driver for an API server reached without credentials (a local proxy, or a stand-in in
+    /// tests).
+    pub fn for_url(url: &str) -> Result<Self, K8sError> {
+        let url = url
+            .parse()
+            .map_err(|e| K8sError::Init(format!("invalid API server URL: {e}")))?;
+        let client =
+            Client::try_from(kube::Config::new(url)).map_err(|e| K8sError::Init(e.to_string()))?;
         Ok(Self { client })
     }
 
@@ -241,12 +259,17 @@ impl K8sDriver {
         }
     }
 
-    /// Delete a PVC.
+    /// Delete a PVC. A PVC that is already gone counts as deleted.
     pub async fn delete_pvc(&self, ns: &str, name: &str) -> Result<(), K8sError> {
-        self.pvc_api(ns)
+        match self
+            .pvc_api(ns)
             .delete(name, &DeleteParams::default())
-            .await?;
-        Ok(())
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(kube::Error::Api(e)) if e.code == 404 => Ok(()),
+            Err(e) => Err(e.into()),
+        }
     }
 
     /// Expand a PVC to a larger size (merge-patch `spec.resources.requests.storage`).
@@ -266,17 +289,23 @@ impl K8sDriver {
         (Api::namespaced_with(self.client.clone(), ns, &ar), ar)
     }
 
-    /// Create a VolumeSnapshot from a source PVC. Returns the snapshot object name.
+    /// Create a VolumeSnapshot from a source PVC for the Atlas snapshot `snapshot_id`. Returns the
+    /// snapshot object name.
     pub async fn create_volume_snapshot(
         &self,
         ns: &str,
         name: &str,
         source_pvc: &str,
         snapshot_class: &str,
+        snapshot_id: &str,
     ) -> Result<String, K8sError> {
         let (api, ar) = self.volume_snapshot_api(ns);
         let mut obj = DynamicObject::new(name, &ar);
         obj.metadata.namespace = Some(ns.to_string());
+        obj.metadata.labels = Some(BTreeMap::from([(
+            SNAPSHOT_ID_LABEL.to_string(),
+            snapshot_id.to_string(),
+        )]));
         obj.data = serde_json::json!({
             "spec": {
                 "volumeSnapshotClassName": snapshot_class,
@@ -304,11 +333,29 @@ impl K8sDriver {
         }
     }
 
-    /// Delete a VolumeSnapshot.
+    /// The Atlas snapshot a VolumeSnapshot was created for: `None` if there is no such object,
+    /// `Some(None)` if it carries no [`SNAPSHOT_ID_LABEL`].
+    pub async fn volume_snapshot_owner(
+        &self,
+        ns: &str,
+        name: &str,
+    ) -> Result<Option<Option<String>>, K8sError> {
+        let (api, _ar) = self.volume_snapshot_api(ns);
+        Ok(api.get_opt(name).await?.map(|o| {
+            o.metadata
+                .labels
+                .and_then(|mut l| l.remove(SNAPSHOT_ID_LABEL))
+        }))
+    }
+
+    /// Delete a VolumeSnapshot. One that is already gone counts as deleted.
     pub async fn delete_volume_snapshot(&self, ns: &str, name: &str) -> Result<(), K8sError> {
         let (api, _ar) = self.volume_snapshot_api(ns);
-        api.delete(name, &DeleteParams::default()).await?;
-        Ok(())
+        match api.delete(name, &DeleteParams::default()).await {
+            Ok(_) => Ok(()),
+            Err(kube::Error::Api(e)) if e.code == 404 => Ok(()),
+            Err(e) => Err(e.into()),
+        }
     }
 
     // ---- generic custom-resource apply/status/delete (CloudNativePG, MySQL operator, Debezium) ----
@@ -506,12 +553,17 @@ impl K8sDriver {
         &self,
         ns: &str,
         name: &str,
+        bucket_id: &str,
         storage_class: &str,
         additional_config: &BTreeMap<String, String>,
     ) -> Result<(), K8sError> {
         let (api, ar) = self.obc_api(ns);
         let mut obj = DynamicObject::new(name, &ar);
         obj.metadata.namespace = Some(ns.to_string());
+        obj.metadata.labels = Some(BTreeMap::from([(
+            BUCKET_ID_LABEL.to_string(),
+            bucket_id.to_string(),
+        )]));
         let mut spec = serde_json::json!({
             "generateBucketName": name, "storageClassName": storage_class
         });
@@ -541,10 +593,27 @@ impl K8sDriver {
     }
 
     /// Delete an OBC (releases the bucket per its reclaim policy).
+    /// Which Atlas bucket the claim `ns/name` was made for: `None` if there is no such claim,
+    /// `Some(None)` if it carries no [`BUCKET_ID_LABEL`].
+    pub async fn obc_owner(
+        &self,
+        ns: &str,
+        name: &str,
+    ) -> Result<Option<Option<String>>, K8sError> {
+        let (api, _ar) = self.obc_api(ns);
+        Ok(api.get_opt(name).await?.map(|o| {
+            o.metadata
+                .labels
+                .and_then(|mut l| l.remove(BUCKET_ID_LABEL))
+        }))
+    }
     pub async fn delete_obc(&self, ns: &str, name: &str) -> Result<(), K8sError> {
         let (api, _ar) = self.obc_api(ns);
-        api.delete(name, &DeleteParams::default()).await?;
-        Ok(())
+        match api.delete(name, &DeleteParams::default()).await {
+            Ok(_) => Ok(()),
+            Err(kube::Error::Api(e)) if e.code == 404 => Ok(()),
+            Err(e) => Err(e.into()),
+        }
     }
 
     /// Read a ConfigMap's `data` (string values). Used for OBC bucket/endpoint outputs.
@@ -658,6 +727,9 @@ pub struct PvcSummary {
     pub requested: Option<String>,
     pub access_modes: Vec<String>,
     pub volume_mode: Option<String>,
+    /// The Atlas volume the PVC was created for (its `zyvor.dev/volume-id` label).
+    #[serde(skip)]
+    pub atlas_volume_id: Option<String>,
 }
 
 impl From<PersistentVolumeClaim> for PvcSummary {
@@ -668,6 +740,10 @@ impl From<PersistentVolumeClaim> for PvcSummary {
             .and_then(|r| r.requests)
             .and_then(|m| m.get("storage").map(|q| q.0.clone()));
         Self {
+            atlas_volume_id: p
+                .metadata
+                .labels
+                .and_then(|mut l| l.remove(VOLUME_ID_LABEL)),
             name: p.metadata.name.unwrap_or_default(),
             namespace: p.metadata.namespace.unwrap_or_default(),
             phase: p.status.and_then(|s| s.phase),

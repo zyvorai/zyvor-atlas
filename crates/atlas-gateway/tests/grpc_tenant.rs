@@ -8,7 +8,8 @@ use atlas_common::config::CephDriverMode;
 use atlas_common::Config;
 use atlas_gateway::proto::atlas_storage_client::AtlasStorageClient;
 use atlas_gateway::proto::{
-    CreateVolumeRequest, Empty, ExpandVolumeRequest, GetVolumeRequest, HealthRequest,
+    CreateSnapshotRequest, CreateVolumeRequest, Empty, ExpandVolumeRequest, GetJobRequest,
+    GetVolumeRequest, HealthRequest, ListJobsRequest,
 };
 use atlas_gateway::startup::{build_state, BuildOptions};
 use tonic::Request;
@@ -192,6 +193,52 @@ async fn grpc_revocation_and_tenant_isolation() {
         .await
         .unwrap_err();
     assert_eq!(err.code(), tonic::Code::PermissionDenied);
+
+    // A job on a tenant's volume belongs to that tenant, and only it (or an admin) can read it.
+    let job = client
+        .create_snapshot(with_token(
+            CreateSnapshotRequest {
+                volume_id: "vol_acme".into(),
+                name: "s1".into(),
+            },
+            &acme_op,
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    let stored = atlas_inventory::jobs::get_job(&pool, &job.job_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.tenant_id, "acme");
+    let (globex_op, _, _) =
+        atlas_gateway::auth::mint_token(SECRET, "globex-op", "operator", "globex", 3600).unwrap();
+    let get = |token: &str| {
+        with_token(
+            GetJobRequest {
+                id: job.job_id.clone(),
+            },
+            token,
+        )
+    };
+    let list = |token: &str| {
+        with_token(
+            ListJobsRequest {
+                state: String::new(),
+                limit: 0,
+            },
+            token,
+        )
+    };
+    let err = client.get_job(get(&globex_op)).await.unwrap_err();
+    assert_eq!(err.code(), tonic::Code::NotFound);
+    let err = client.watch_job(get(&globex_op)).await.unwrap_err();
+    assert_eq!(err.code(), tonic::Code::NotFound);
+    let theirs = client.list_jobs(list(&globex_op)).await.unwrap();
+    assert!(theirs.into_inner().jobs.is_empty());
+    client.get_job(get(&acme_op)).await.unwrap();
+    let mine = client.list_jobs(list(&acme_op)).await.unwrap();
+    assert_eq!(mine.into_inner().jobs.len(), 1);
 
     // A revoked token is refused on its next call.
     client

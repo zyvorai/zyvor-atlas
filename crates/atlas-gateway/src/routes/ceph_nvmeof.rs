@@ -19,7 +19,10 @@ use atlas_common::{ids, AppError, AppResult};
 use atlas_driver_k8s::rook::PodBrief;
 use atlas_jobs::JobSpec;
 
-use super::util::{accepted, validate_k8s_name, CEPH_BACKEND_ID};
+use super::util::{
+    accepted, admit_capacity, enqueue_claimed, validate_k8s_name, validate_volume_size,
+    volume_create_key, CEPH_BACKEND_ID,
+};
 use crate::auth::Actor;
 use crate::state::AppState;
 
@@ -166,35 +169,36 @@ pub(crate) async fn create_nvmeof_namespace(
             "backend {CEPH_BACKEND_ID} is cordoned for maintenance"
         )));
     }
-    match atlas_inventory::tenants::check_admission(&s.pool, &body.tenant_id, body.size_bytes)
-        .await?
-    {
-        atlas_inventory::tenants::QuotaCheck::Ok => {}
-        atlas_inventory::tenants::QuotaCheck::Bytes { limit, would_be } => {
-            return Err(AppError::Conflict(format!(
-                "tenant {} byte quota exceeded: {would_be} > {limit}",
-                body.tenant_id
-            )));
-        }
-        atlas_inventory::tenants::QuotaCheck::Count { limit, current } => {
-            return Err(AppError::Conflict(format!(
-                "tenant {} volume-count quota exceeded: {current} already at limit {limit}",
-                body.tenant_id
-            )));
-        }
-    }
+    validate_volume_size("size_bytes", body.size_bytes)?;
 
     let namespace = body.namespace.clone().unwrap_or_else(|| "default".into());
     validate_k8s_name(&namespace)?;
     let volume_id = ids::volume_id();
     let job_id = ids::job_id();
-    let idem = ids::stable_id(
-        "idem",
-        &format!(
-            "{}|{}|{}|{}|{}|nvmeof.namespace",
-            body.tenant_id, namespace, body.name, body.size_bytes, body.storage_class
-        ),
+    let idem = volume_create_key(
+        &body.tenant_id,
+        CEPH_BACKEND_ID,
+        &namespace,
+        &body.name,
+        body.size_bytes,
+        &body.storage_class,
     );
+    if let Some(job) = atlas_inventory::jobs::find_by_idempotency(&s.pool, &idem).await? {
+        let original = atlas_inventory::jobs::request(&s.pool, &job.id).await?["volume_id"].clone();
+        return Ok(accepted(
+            &job,
+            json!({ "volume_id": original, "storage_class": body.storage_class,
+                    "namespace": namespace, "pvc": body.name }),
+        ));
+    }
+    admit_capacity(
+        &s.pool,
+        &body.tenant_id,
+        &job_id,
+        &volume_id,
+        body.size_bytes,
+    )
+    .await?;
     let spec = JobSpec::VolumeCreate {
         volume_id: volume_id.clone(),
         backend_id: CEPH_BACKEND_ID.into(),
@@ -208,11 +212,7 @@ pub(crate) async fn create_nvmeof_namespace(
         policy: None,
         owner: None,
     };
-    let job = s
-        .jobs
-        .enqueue(&job_id, &body.tenant_id, &actor.id, spec, Some(&idem))
-        .await
-        .map_err(AppError::from)?;
+    let job = enqueue_claimed(&s, &job_id, &body.tenant_id, &actor.id, spec, Some(&idem)).await?;
     let _ = atlas_inventory::audit::record(
         &s.pool,
         Some(&body.tenant_id),

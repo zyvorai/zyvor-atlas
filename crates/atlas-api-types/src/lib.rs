@@ -8,6 +8,8 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod tenancy;
+
 /// Backend technology kind. Ceph is the first driver; the rest are placeholders for future work.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -367,6 +369,10 @@ pub mod job_state {
     pub const SUCCEEDED: &str = "succeeded";
     pub const FAILED: &str = "failed";
 }
+
+/// The largest volume (create, grow, clone) Atlas accepts: 1 PiB. Far above any real volume, and
+/// low enough that sums of volume sizes stay well inside `i64`.
+pub const MAX_VOLUME_BYTES: i64 = 1 << 50;
 
 /// A job record as surfaced by the API.
 #[derive(Debug, Clone, Serialize, Deserialize)]

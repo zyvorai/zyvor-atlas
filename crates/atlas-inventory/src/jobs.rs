@@ -33,7 +33,11 @@ pub async fn insert_job(
     Ok(())
 }
 
-/// Return an existing job for an idempotency key, if any (PDF §17.4).
+/// Return the job a repeat of an idempotency key stands for, if any (PDF §17.4).
+///
+/// A key only deduplicates while the original request still stands: its job is in flight, or it
+/// succeeded and what it made still exists. After a failed job, or once the created volume has
+/// been deleted, the key is released so that the same request does the work again.
 pub async fn find_by_idempotency(pool: &AnyPool, key: &str) -> Result<Option<JobRecord>> {
     let row = sqlx::query(job_select(
         "WHERE idempotency_key = $1 ORDER BY created_at DESC LIMIT 1",
@@ -41,7 +45,41 @@ pub async fn find_by_idempotency(pool: &AnyPool, key: &str) -> Result<Option<Job
     .bind(key)
     .fetch_optional(pool)
     .await?;
-    Ok(row.map(row_to_job))
+    let Some(job) = row.map(row_to_job) else {
+        return Ok(None);
+    };
+    let spent = match job.state.as_str() {
+        "failed" | "cancelled" => true,
+        "succeeded" if job.job_type == "volume.create" => {
+            match request(pool, &job.id).await?["volume_id"].as_str() {
+                Some(volume_id) => crate::get_volume(pool, volume_id).await?.is_none(),
+                None => false,
+            }
+        }
+        _ => false,
+    };
+    if !spent {
+        return Ok(Some(job));
+    }
+    sqlx::query(
+        "UPDATE storage_jobs SET idempotency_key = NULL WHERE id = $1 AND idempotency_key = $2",
+    )
+    .bind(&job.id)
+    .bind(key)
+    .execute(pool)
+    .await?;
+    Ok(None)
+}
+
+/// The stored request payload of a job (`null` if the job does not exist or it is unreadable).
+pub async fn request(pool: &AnyPool, id: &str) -> Result<serde_json::Value> {
+    let raw: Option<String> = sqlx::query_scalar("SELECT request FROM storage_jobs WHERE id = $1")
+        .bind(id)
+        .fetch_optional(pool)
+        .await?;
+    Ok(raw
+        .and_then(|r| serde_json::from_str(&r).ok())
+        .unwrap_or_default())
 }
 
 pub async fn get_job(pool: &AnyPool, id: &str) -> Result<Option<JobRecord>> {
@@ -83,46 +121,48 @@ pub async fn list_jobs_filtered(
     Ok(rows.into_iter().map(row_to_job).collect())
 }
 
-/// One page of jobs, newest first (`created_at DESC, id`), optionally filtered by `state`, and the
-/// true number of jobs matching that filter before paging.
+/// One page of jobs, newest first (`created_at DESC, id`), optionally filtered by `tenant_id` and
+/// `state`, and the true number of jobs matching those filters before paging.
 pub async fn list_jobs_page(
     pool: &AnyPool,
+    tenant_id: Option<&str>,
     state: Option<&str>,
     limit: i64,
     offset: i64,
 ) -> Result<(Vec<JobRecord>, i64)> {
     let (limit, offset) = crate::page_bounds(Some(limit), offset);
-    let (rows, total) = match state {
-        Some(s) if !s.is_empty() => {
-            let total: i64 =
-                sqlx::query_scalar("SELECT COUNT(*) FROM storage_jobs WHERE state = $1")
-                    .bind(s)
-                    .fetch_one(pool)
-                    .await?;
-            let rows = sqlx::query(job_select(
-                "WHERE state = $1 ORDER BY created_at DESC, id LIMIT $2 OFFSET $3",
-            ))
-            .bind(s)
-            .bind(limit)
-            .bind(offset)
-            .fetch_all(pool)
-            .await?;
-            (rows, total)
+    let state = state.filter(|s| !s.is_empty());
+    // The clause holds only fixed text and `$N` placeholders; values are bound below.
+    let mut conds = Vec::new();
+    let mut binds = Vec::new();
+    for (column, value) in [("tenant_id", tenant_id), ("state", state)] {
+        if let Some(v) = value {
+            binds.push(v);
+            conds.push(format!("{column} = ${}", binds.len()));
         }
-        _ => {
-            let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM storage_jobs")
-                .fetch_one(pool)
-                .await?;
-            let rows = sqlx::query(job_select(
-                "ORDER BY created_at DESC, id LIMIT $1 OFFSET $2",
-            ))
-            .bind(limit)
-            .bind(offset)
-            .fetch_all(pool)
-            .await?;
-            (rows, total)
-        }
+    }
+    let filter = if conds.is_empty() {
+        String::new()
+    } else {
+        format!("WHERE {}", conds.join(" AND "))
     };
+    let n = binds.len();
+    let count_sql = format!("SELECT COUNT(*) FROM storage_jobs {filter}");
+    let mut count = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(count_sql));
+    for v in &binds {
+        count = count.bind(*v);
+    }
+    let total = count.fetch_one(pool).await?;
+    let tail = format!(
+        "{filter} ORDER BY created_at DESC, id LIMIT ${} OFFSET ${}",
+        n + 1,
+        n + 2
+    );
+    let mut query = sqlx::query(job_select(&tail));
+    for v in &binds {
+        query = query.bind(*v);
+    }
+    let rows = query.bind(limit).bind(offset).fetch_all(pool).await?;
     Ok((rows.into_iter().map(row_to_job).collect(), total))
 }
 
@@ -484,8 +524,8 @@ pub async fn bump_retry(pool: &AnyPool, id: &str, delay_secs: i64) -> Result<()>
     Ok(())
 }
 
-// `tail` is only ever a string literal from this module's own call sites (never user input — user
-// data always goes through `$N` bind parameters), so asserting the assembled SQL safe is sound.
+// `tail` is only ever fixed text assembled in this module (never user input — user data always
+// goes through `$N` bind parameters), so asserting the assembled SQL safe is sound.
 fn job_select(tail: &str) -> sqlx::AssertSqlSafe<String> {
     sqlx::AssertSqlSafe(format!(
         "SELECT id, tenant_id, job_type, state, requested_by, progress_percent, error, result, created_at, updated_at

@@ -11,7 +11,10 @@ use serde_json::{json, Value};
 use atlas_common::{ids, AppError, AppResult};
 use atlas_jobs::JobSpec;
 
-use super::util::{accepted, CEPH_BACKEND_ID, DEFAULT_RBD_POOL};
+use super::util::{
+    accepted, admit_capacity, enqueue_claimed, validate_volume_size, CEPH_BACKEND_ID,
+    DEFAULT_RBD_POOL,
+};
 use crate::auth::Actor;
 use crate::state::AppState;
 
@@ -83,9 +86,7 @@ pub(crate) async fn create_rbd_image(
     if body.name.trim().is_empty() {
         return Err(AppError::Validation("name is required".into()));
     }
-    if body.size_bytes <= 0 {
-        return Err(AppError::Validation("size_bytes must be > 0".into()));
-    }
+    validate_volume_size("size_bytes", body.size_bytes)?;
 
     // Maintenance: a cordoned backend rejects new provisioning (existing images are untouched) —
     // this direct-RBD path bypasses CSI, so it needs the same guard the PVC path has.
@@ -125,22 +126,6 @@ pub(crate) async fn create_rbd_image(
         )));
     }
 
-    // Tenant quota admission (PDF §14): this direct-RBD path bypasses CSI, so it needs the same
-    // guard `POST /volumes` has — otherwise a tenant's byte/volume-count quota is pure decoration.
-    match atlas_inventory::tenants::check_admission(&s.pool, &tenant_id, body.size_bytes).await? {
-        atlas_inventory::tenants::QuotaCheck::Ok => {}
-        atlas_inventory::tenants::QuotaCheck::Bytes { limit, would_be } => {
-            return Err(AppError::Conflict(format!(
-                "tenant {tenant_id} byte quota exceeded: {would_be} > {limit}"
-            )));
-        }
-        atlas_inventory::tenants::QuotaCheck::Count { limit, current } => {
-            return Err(AppError::Conflict(format!(
-                "tenant {tenant_id} volume-count quota exceeded: {current} already at limit {limit}"
-            )));
-        }
-    }
-
     // Deterministic, not ids::volume_id(): must match the id a discovery pass would derive for
     // this same pool/image (atlas-driver-ceph real.rs/fake.rs, `vol_{pool}_{name}`). Otherwise the
     // next discovery cycle inserts a *second* row under its own id for the same physical image,
@@ -155,11 +140,10 @@ pub(crate) async fn create_rbd_image(
         image: body.name.clone(),
         size_bytes: body.size_bytes,
     };
-    let job = s
-        .jobs
-        .enqueue(&job_id, &tenant_id, &actor.id, spec, None)
-        .await
-        .map_err(AppError::from)?;
+    // Tenant quota admission (PDF §14): this direct-RBD path bypasses CSI, so it needs the same
+    // guard `POST /volumes` has — otherwise a tenant's byte/volume-count quota is pure decoration.
+    admit_capacity(&s.pool, &tenant_id, &job_id, &volume_id, body.size_bytes).await?;
+    let job = enqueue_claimed(&s, &job_id, &tenant_id, &actor.id, spec, None).await?;
     let _ = atlas_inventory::audit::record(
         &s.pool,
         Some(&tenant_id),
@@ -298,20 +282,6 @@ pub(crate) async fn clone_rbd_image(
         )?;
     }
     let parent_size = parent.map(|v| v.size_bytes).unwrap_or(0);
-    match atlas_inventory::tenants::check_admission(&s.pool, &tenant_id, parent_size).await? {
-        atlas_inventory::tenants::QuotaCheck::Ok => {}
-        atlas_inventory::tenants::QuotaCheck::Bytes { limit, would_be } => {
-            return Err(AppError::Conflict(format!(
-                "tenant {tenant_id} byte quota exceeded: {would_be} > {limit}"
-            )));
-        }
-        atlas_inventory::tenants::QuotaCheck::Count { limit, current } => {
-            return Err(AppError::Conflict(format!(
-                "tenant {tenant_id} volume-count quota exceeded: {current} already at limit {limit}"
-            )));
-        }
-    }
-
     // Deterministic, matching create_rbd_image's reasoning: must be the same id a discovery pass
     // would derive for this clone's pool/image, or the clone's own row gets orphaned/pruned the
     // next time discovery runs.
@@ -325,11 +295,8 @@ pub(crate) async fn clone_rbd_image(
         snap: snap.clone(),
         clone_image: body.name.clone(),
     };
-    let job = s
-        .jobs
-        .enqueue(&job_id, &tenant_id, &actor.id, spec, None)
-        .await
-        .map_err(AppError::from)?;
+    admit_capacity(&s.pool, &tenant_id, &job_id, &volume_id, parent_size).await?;
+    let job = enqueue_claimed(&s, &job_id, &tenant_id, &actor.id, spec, None).await?;
     let _ = atlas_inventory::audit::record(
         &s.pool,
         Some(&tenant_id),
@@ -384,19 +351,34 @@ pub(crate) async fn resize_rbd_image(
         &resource_tenant,
         format!("rbd image {pool_name}/{image}"),
     )?;
+    validate_volume_size("size_bytes", body.size_bytes)?;
     let job_id = ids::job_id();
+    // A grow takes more of the tenant's quota.
+    let grows = atlas_inventory::get_volume(&s.pool, &volume_id)
+        .await?
+        .is_some_and(|v| body.size_bytes > v.size_bytes);
     let spec = JobSpec::RbdResize {
-        volume_id,
+        volume_id: volume_id.clone(),
         pool: pool_name.clone(),
         image: image.clone(),
         new_size_bytes: body.size_bytes,
         allow_shrink: body.allow_shrink,
     };
-    let job = s
-        .jobs
-        .enqueue(&job_id, "global", &actor.id, spec, None)
-        .await
-        .map_err(AppError::from)?;
+    let job = if grows {
+        admit_capacity(
+            &s.pool,
+            &resource_tenant,
+            &job_id,
+            &volume_id,
+            body.size_bytes,
+        )
+        .await?;
+        enqueue_claimed(&s, &job_id, &resource_tenant, &actor.id, spec, None).await?
+    } else {
+        s.jobs
+            .enqueue(&job_id, &resource_tenant, &actor.id, spec, None)
+            .await?
+    };
     let _ = atlas_inventory::audit::record(
         &s.pool,
         None,
@@ -457,7 +439,7 @@ pub(crate) async fn migrate_rbd_image(
     };
     let job = s
         .jobs
-        .enqueue(&job_id, "global", &actor.id, spec, None)
+        .enqueue(&job_id, &resource_tenant, &actor.id, spec, None)
         .await?;
     let _ = atlas_inventory::audit::record(
         &s.pool,
@@ -505,7 +487,7 @@ pub(crate) async fn flatten_rbd_image(
     };
     let job = s
         .jobs
-        .enqueue(&job_id, "global", &actor.id, spec, None)
+        .enqueue(&job_id, &resource_tenant, &actor.id, spec, None)
         .await
         .map_err(AppError::from)?;
     let _ = atlas_inventory::audit::record(
@@ -586,7 +568,7 @@ pub(crate) async fn create_rbd_snap(
     };
     let job = s
         .jobs
-        .enqueue(&job_id, "global", &actor.id, spec, None)
+        .enqueue(&job_id, &resource_tenant, &actor.id, spec, None)
         .await
         .map_err(AppError::from)?;
     let _ = atlas_inventory::audit::record(

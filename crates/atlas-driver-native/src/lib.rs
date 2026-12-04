@@ -25,7 +25,7 @@ use atlas_api_types::{
     CloneSnapshotRequest, CreateSnapshotRequest, CreateSnapshotResult, CreateVolumeRequest,
     CreateVolumeResult, DeleteSnapshotRequest, DeleteVolumeRequest, DiscoveryResult,
     ExpandVolumeRequest, FsChangesPage, Health, MetricSample, StorageCluster, StorageHealth,
-    StoragePool, StorageVolume, VolumeKind,
+    StoragePool, StorageVolume, VolumeKind, MAX_VOLUME_BYTES,
 };
 use atlas_driver_core::{DriverError, StorageDriver};
 use serde::Deserialize;
@@ -300,10 +300,15 @@ fn new_id() -> String {
 }
 
 fn positive(size: i64) -> Result<u64, DriverError> {
+    if size > MAX_VOLUME_BYTES {
+        return Err(DriverError::Backend(format!(
+            "invalid: size_bytes must be at most {MAX_VOLUME_BYTES}"
+        )));
+    }
     u64::try_from(size)
         .ok()
         .filter(|s| *s > 0)
-        .ok_or_else(|| DriverError::Backend("size_bytes must be > 0".into()))
+        .ok_or_else(|| DriverError::Backend("invalid: size_bytes must be > 0".into()))
 }
 
 fn to_i64(v: u64) -> i64 {
@@ -376,7 +381,7 @@ impl<A: NativeApi> NativeDriver<A> {
             vols.iter()
                 .filter_map(|v| Self::used(Some(l), v))
                 .chain(fss.iter().map(|f| to_i64(f.bytes)))
-                .sum()
+                .fold(0i64, i64::saturating_add)
         });
         StoragePool {
             id: self.pool_id(),

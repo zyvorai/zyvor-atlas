@@ -403,7 +403,8 @@ impl AtlasMcp {
         let actor = actor_from(&context)?;
         let s = &self.state;
         write_guard(s, &actor)?;
-        let alert = atlas_inventory::alerts::list(&s.pool, None)
+        let tenant = crate::routes::util::confined_tenant(s, &actor);
+        let alert = atlas_inventory::alerts::list_for(&s.pool, None, tenant)
             .await
             .map_err(internal_error)?
             .into_iter()
@@ -524,7 +525,8 @@ impl AtlasMcp {
                 None,
             ));
         }
-        let alert = atlas_inventory::alerts::list(&s.pool, None)
+        let tenant = crate::routes::util::confined_tenant(s, &actor);
+        let alert = atlas_inventory::alerts::list_for(&s.pool, None, tenant)
             .await
             .map_err(internal_error)?
             .into_iter()

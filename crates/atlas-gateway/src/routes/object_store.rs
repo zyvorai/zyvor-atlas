@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use atlas_common::{ids, AppError, AppResult};
 use atlas_jobs::JobSpec;
 
-use super::util::{accepted, CEPH_BACKEND_ID};
+use super::util::{accepted, admit_capacity, enqueue_claimed, CEPH_BACKEND_ID};
 use super::volumes::ForceParams;
 use crate::auth::Actor;
 use crate::state::AppState;
@@ -572,6 +572,9 @@ pub(crate) async fn delete_bucket(
     Ok(accepted(&job, json!({ "bucket_id": id })))
 }
 
+/// Where a bucket claim goes when the request names no namespace.
+const DEFAULT_OBC_NAMESPACE: &str = "rook-ceph";
+
 #[derive(Debug, Deserialize)]
 pub(crate) struct CreateBucketBody {
     name: String,
@@ -608,6 +611,15 @@ pub(crate) async fn create_bucket(
         )));
     }
     super::util::validate_k8s_name(&body.name)?;
+    // A tenant's claim goes where the platform keeps buckets (the default) or into a namespace the
+    // tenant may provision into; the job and the bucket are the tenant's.
+    let tenant = super::util::confined_tenant(&s, &actor).map(str::to_string);
+    if let Some(ns) = body.namespace.as_deref() {
+        if tenant.is_none() || ns != DEFAULT_OBC_NAMESPACE {
+            super::util::check_pvc_namespace(&s, tenant.as_deref(), ns)?;
+        }
+    }
+    let owner = tenant.unwrap_or_else(|| "global".into());
 
     let backend_id = atlas_policy::resolve_object_backend(body.backend_id.as_deref());
 
@@ -628,7 +640,9 @@ pub(crate) async fn create_bucket(
         ));
     } else if backend_id == CEPH_BACKEND_ID {
         // The OBC (and its Secret/ConfigMap) live where this gateway can read them.
-        let namespace = body.namespace.unwrap_or_else(|| "rook-ceph".into());
+        let namespace = body
+            .namespace
+            .unwrap_or_else(|| DEFAULT_OBC_NAMESPACE.into());
         let storage_class = body
             .storage_class
             .unwrap_or_else(|| "zyvor-rgw-bucket".into());
@@ -657,12 +671,12 @@ pub(crate) async fn create_bucket(
 
     let job = s
         .jobs
-        .enqueue(&job_id, "global", &actor.id, spec, None)
+        .enqueue(&job_id, &owner, &actor.id, spec, None)
         .await
         .map_err(AppError::from)?;
     let _ = atlas_inventory::audit::record(
         &s.pool,
-        None,
+        Some(&owner),
         &actor.id,
         "bucket.create.requested",
         "bucket",
@@ -1023,7 +1037,7 @@ pub(crate) async fn create_backup(
     atlas_inventory::snapshots::insert_snapshot(
         &s.pool,
         &snapshot_id,
-        "global",
+        &volume_tenant,
         &body.volume_id,
         &snapshot_name,
         None,
@@ -1034,7 +1048,7 @@ pub(crate) async fn create_backup(
     atlas_inventory::backups::insert_backup(
         &s.pool,
         &backup_id,
-        "global",
+        &volume_tenant,
         &body.volume_id,
         Some(&snapshot_id),
         &body.bucket_id,
@@ -1063,12 +1077,12 @@ pub(crate) async fn create_backup(
     };
     let job = s
         .jobs
-        .enqueue(&job_id, "global", &actor.id, spec, None)
+        .enqueue(&job_id, &volume_tenant, &actor.id, spec, None)
         .await
         .map_err(AppError::from)?;
     let _ = atlas_inventory::audit::record(
         &s.pool,
-        None,
+        Some(&volume_tenant),
         &actor.id,
         "backup.create.requested",
         "volume",
@@ -1146,24 +1160,6 @@ pub(crate) async fn create_restore(
         )));
     }
 
-    // Tenant quota admission (PDF §14): a restore provisions a new volume just like `POST /volumes`
-    // does, so it must be admission-checked the same way.
-    match atlas_inventory::tenants::check_admission(&s.pool, &backup.tenant_id, size_bytes).await? {
-        atlas_inventory::tenants::QuotaCheck::Ok => {}
-        atlas_inventory::tenants::QuotaCheck::Bytes { limit, would_be } => {
-            return Err(AppError::Conflict(format!(
-                "tenant {} byte quota exceeded: {would_be} > {limit}",
-                backup.tenant_id
-            )));
-        }
-        atlas_inventory::tenants::QuotaCheck::Count { limit, current } => {
-            return Err(AppError::Conflict(format!(
-                "tenant {} volume-count quota exceeded: {current} already at limit {limit}",
-                backup.tenant_id
-            )));
-        }
-    }
-
     // Bucket details to read + verify the manifest.
     let bucket = atlas_inventory::buckets::get_bucket(&s.pool, &backup.bucket_id)
         .await?
@@ -1200,11 +1196,17 @@ pub(crate) async fn create_restore(
         bucket_region,
         mode: body.mode.clone().unwrap_or_else(|| "snapshot".into()),
     };
-    let job = s
-        .jobs
-        .enqueue(&job_id, &backup.tenant_id, &actor.id, spec, None)
-        .await
-        .map_err(AppError::from)?;
+    // Tenant quota admission (PDF §14): a restore provisions a new volume just like `POST /volumes`
+    // does, so it must be admission-checked the same way.
+    admit_capacity(
+        &s.pool,
+        &backup.tenant_id,
+        &job_id,
+        &new_volume_id,
+        size_bytes,
+    )
+    .await?;
+    let job = enqueue_claimed(&s, &job_id, &backup.tenant_id, &actor.id, spec, None).await?;
     let _ = atlas_inventory::audit::record(
         &s.pool,
         None,
