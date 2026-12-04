@@ -376,6 +376,29 @@ impl<B: AlignedIo> BlockStore for RawDevice<B> {
     fn failure(&self) -> Option<String> {
         self.guard.failure()
     }
+
+    fn extend(&self, _fence: u64, len: u64) -> Result<(), NativeError> {
+        self.guard.check()?;
+        let mut a = self
+            .alloc
+            .lock()
+            .map_err(|_| NativeError::Poisoned("device alloc"))?;
+        let end = align_up(len);
+        if end <= a.end {
+            return Ok(());
+        }
+        if self.io.capacity().is_some_and(|cap| end > cap) {
+            return Err(NativeError::Invalid(format!(
+                "the device is too small for what was stored on it: {end} bytes needed"
+            )));
+        }
+        if end > a.hwm {
+            durable::write_atomic(&self.hwm_path, end.to_string().as_bytes())?;
+            a.hwm = end;
+        }
+        a.end = end;
+        Ok(())
+    }
 }
 
 /// How a data node accesses one of its devices.

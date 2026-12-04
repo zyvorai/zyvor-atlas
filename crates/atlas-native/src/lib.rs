@@ -79,7 +79,8 @@ pub use engine::{
     run_folders, CommitPoint, DeltaConfig, DeltaPoint, DrainProgress, EngineConfig, ExportInfo,
     ExportManifest, ExportStats, FileLayout, HostLocality, LayoutExtent, LayoutReplica, Locality,
     MetaBackend, Move, MovePlan, MoveReason, NativeEngine, NativeError, NodeLocality, NodeStatus,
-    ObjectKind, PinReport, RepairStats, TierPolicy, TierStats, VolumeInfo, MAX_FOLD_CONCURRENCY,
+    ObjectKind, PinReport, Rejoin, RepairStats, TierPolicy, TierStats, VolumeInfo,
+    MAX_FOLD_CONCURRENCY,
 };
 pub use gc::GcStats;
 pub use grant::{Grant, GrantKey};

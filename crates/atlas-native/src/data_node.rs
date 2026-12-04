@@ -58,6 +58,8 @@ use crate::{
 };
 
 const MAX_HEADER: usize = 64 << 10;
+/// The offset a grant to lengthen a device names: no write's, so no grant for a write allows it.
+const EXTEND_GRANT_OFFSET: u64 = u64::MAX;
 /// How often at most a data node logs that it has no room for writes.
 const FULL_LOG_EVERY: Duration = Duration::from_secs(60);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -108,6 +110,18 @@ enum Request {
     Granularity {
         #[serde(default, skip_serializing_if = "is_zero")]
         device: usize,
+    },
+    /// Lengthens a device that lost space to at least `len` bytes ([`BlockStore::extend`]).
+    /// Older nodes don't know this op and drop the connection.
+    Extend {
+        fence: u64,
+        len: u64,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        device: usize,
+        #[serde(default, skip_serializing_if = "is_zero_group")]
+        group: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        grant: Option<Grant>,
     },
     /// How many devices the node serves. Older nodes don't know this op and drop the connection,
     /// which is how a client avoids sending a device index they would silently ignore.
@@ -1037,6 +1051,23 @@ fn serve_requests<S: Read + Write>(
                 });
                 write_message(&mut stream, &resp, &[])
             }),
+            Request::Extend {
+                fence,
+                len,
+                device,
+                group,
+                grant,
+            } => {
+                let marker = Some(EXTEND_GRANT_OFFSET);
+                let resp = match sh.authorize(grant.as_ref(), fence, group, device, marker, len) {
+                    Err(refused) => refused,
+                    Ok(()) => sh.fenced(group, fence, || {
+                        sh.device(device)?.extend(fence, len)?;
+                        Ok(Response::Written)
+                    }),
+                };
+                write_message(&mut stream, &resp, &[])
+            }
             Request::Read {
                 offset,
                 len,
@@ -1704,6 +1735,35 @@ impl BlockStore for RemoteDevice {
 
     fn endpoint(&self) -> Option<&str> {
         Some(&self.target)
+    }
+
+    fn extend(&self, fence: u64, len: u64) -> Result<(), NativeError> {
+        let grant = self.grant_key.as_ref().map(|k| {
+            k.mint_own(
+                fence,
+                self.group,
+                self.device,
+                Some(EXTEND_GRANT_OFFSET),
+                len,
+            )
+        });
+        self.check_group()?;
+        let req = Request::Extend {
+            fence,
+            len,
+            device: self.device,
+            group: self.group,
+            grant,
+        };
+        match self.call(&req, &[]) {
+            Ok((Response::Written, _)) => Ok(()),
+            Ok((other, _)) => Err(unexpected(other)),
+            Err(e @ NativeError::Io(_)) => Err(unanswered(
+                e,
+                "lengthening a device (a data node older than this does not know how)".into(),
+            )),
+            Err(e) => Err(e),
+        }
     }
 }
 

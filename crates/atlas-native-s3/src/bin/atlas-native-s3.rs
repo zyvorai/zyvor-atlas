@@ -26,6 +26,9 @@ use s3s::{auth::SimpleAuth, host::MultiDomain, service::S3ServiceBuilder};
 use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
 
+/// How often temporary files that could not be removed are tried again.
+const LEFTOVER_RETRY: Duration = Duration::from_secs(30);
+
 #[derive(Parser)]
 #[command(version, about = "Serve atlas-native filesystems over the S3 API")]
 struct Args {
@@ -122,6 +125,7 @@ fn bucket(args: &Args, spec: &BucketSpec) -> Result<Bucket, String> {
         read_only: spec.read_only,
         uid: args.uid,
         gid: args.gid,
+        leftovers: Default::default(),
     };
     b.stamp_created()
         .map_err(|e| format!("bucket {}: {e}", spec.bucket))?;
@@ -194,6 +198,18 @@ async fn run(args: Args) -> Result<(), String> {
         buckets = specs.len(),
         "serving S3"
     );
+    let sweeper = {
+        let buckets: Vec<_> = gateway.buckets().cloned().collect();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(LEFTOVER_RETRY).await;
+                for b in &buckets {
+                    let b = b.clone();
+                    let _ = tokio::task::spawn_blocking(move || b.remove_leftovers()).await;
+                }
+            }
+        })
+    };
     let http = ConnBuilder::new(TokioExecutor::new());
     let graceful = hyper_util::server::graceful::GracefulShutdown::new();
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
@@ -243,8 +259,13 @@ async fn run(args: Args) -> Result<(), String> {
         () = graceful.shutdown() => {}
         () = tokio::time::sleep(Duration::from_secs(30)) => tracing::warn!("requests still running after 30 s"),
     }
+    sweeper.abort();
     tokio::task::block_in_place(|| {
         for b in gateway.buckets() {
+            let left = b.remove_leftovers();
+            if left > 0 {
+                tracing::warn!(bucket = %b.name, left, "temporary files left behind");
+            }
             if let Err(e) = b.ops.flush_all() {
                 tracing::warn!(bucket = %b.name, errno = e, "flush at shutdown failed");
             }

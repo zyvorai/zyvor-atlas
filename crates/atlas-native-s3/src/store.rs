@@ -17,6 +17,7 @@
 
 use std::{
     collections::BTreeMap,
+    sync::{Arc, Mutex, PoisonError},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -276,11 +277,45 @@ pub struct Upload {
 
 /// Bytes being written to a hidden temporary file, with their MD5.
 pub struct Writer {
-    parent: u64,
     ino: u64,
-    tmp: String,
+    tmp: Temporary,
     offset: u64,
     md5: Md5,
+}
+
+/// Temporary files still to be removed, as `(directory, name)`.
+#[derive(Debug, Default, Clone)]
+pub struct Leftovers(Arc<Mutex<Vec<(u64, String)>>>);
+
+impl Leftovers {
+    fn add(&self, parent: u64, name: String) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((parent, name));
+    }
+
+    fn take(&self) -> Vec<(u64, String)> {
+        std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
+/// The name of a [`Writer`]'s file. Dropped before it was published or removed (the request was
+/// abandoned, or the cluster could not be reached), it is left for [`Bucket::remove_leftovers`].
+struct Temporary {
+    parent: u64,
+    name: String,
+    leftovers: Leftovers,
+    gone: bool,
+}
+
+impl Drop for Temporary {
+    fn drop(&mut self) {
+        if !self.gone {
+            self.leftovers
+                .add(self.parent, std::mem::take(&mut self.name));
+        }
+    }
 }
 
 impl Writer {
@@ -302,6 +337,8 @@ pub struct Bucket {
     /// Owner of the files and directories the gateway creates.
     pub uid: u32,
     pub gid: u32,
+    /// Temporary files this gateway still has to remove.
+    pub leftovers: Leftovers,
 }
 
 impl Bucket {
@@ -665,9 +702,13 @@ impl Bucket {
             )
             .map_err(io)?;
         Ok(Writer {
-            parent,
             ino: a.ino,
-            tmp,
+            tmp: Temporary {
+                parent,
+                name: tmp,
+                leftovers: self.leftovers.clone(),
+                gone: false,
+            },
             offset: 0,
             md5: Md5::new(),
         })
@@ -686,9 +727,33 @@ impl Bucket {
     /// Removes a temporary file that will not be committed.
     pub fn discard(&self, w: Writer) {
         let _ = self.ops.flush(w.ino);
-        if let Err(e) = self.ops.unlink(w.parent, &w.tmp) {
-            tracing::warn!(bucket = %self.name, errno = e, "could not remove a temporary file");
+        self.remove_temporary(w.tmp);
+    }
+
+    fn remove_temporary(&self, mut tmp: Temporary) {
+        match self.ops.unlink(tmp.parent, &tmp.name) {
+            Ok(()) | Err(libc::ENOENT) => tmp.gone = true,
+            Err(e) => {
+                tracing::warn!(bucket = %self.name, errno = e, "could not remove a temporary file; will try again");
+            }
         }
+    }
+
+    /// Tries again to remove the temporary files that could not be, or whose requests were
+    /// abandoned. Returns how many are left. What a gateway that was killed left behind is not
+    /// known here: nothing tells it from the file of an upload another gateway has in progress.
+    pub fn remove_leftovers(&self) -> usize {
+        let mut left = 0;
+        for (parent, name) in self.leftovers.take() {
+            match self.ops.unlink(parent, &name) {
+                Ok(()) | Err(libc::ENOENT) => {}
+                Err(_) => {
+                    left += 1;
+                    self.leftovers.add(parent, name);
+                }
+            }
+        }
+        left
     }
 
     /// Makes the written bytes the object `name` in their directory, replacing any object there
@@ -726,11 +791,7 @@ impl Bucket {
         publish: impl FnOnce(u64, &str, u64) -> Result<(), StoreError>,
     ) -> Result<Object, StoreError> {
         let Writer {
-            parent,
-            ino,
-            tmp,
-            md5,
-            ..
+            ino, mut tmp, md5, ..
         } = w;
         let digest = md5.finalize();
         let result = (|| {
@@ -747,7 +808,7 @@ impl Bucket {
                 headers: headers.clone(),
             };
             self.set_meta(ino, META_XATTR, &meta)?;
-            publish(parent, &tmp, ino)?;
+            publish(tmp.parent, &tmp.name, ino)?;
             Ok(Object {
                 ino,
                 size: a.size,
@@ -756,10 +817,9 @@ impl Bucket {
                 headers,
             })
         })();
-        if result.is_err() {
-            if let Err(e) = self.ops.unlink(parent, &tmp) {
-                tracing::warn!(bucket = %self.name, errno = e, "could not remove a temporary file");
-            }
+        match &result {
+            Ok(_) => tmp.gone = true,
+            Err(_) => self.remove_temporary(tmp),
         }
         result
     }

@@ -95,6 +95,7 @@ const ROUTES: &[Route] = &[
     r("POST",   "v1/repair",                          NONE,        On::Cluster),
     r("POST",   "v1/gc",                              NONE,        On::Cluster),
     r("POST",   "v1/tier",                            NONE,        On::Cluster),
+    r("POST",   "v1/data-nodes/{node}/devices/{index}/rejoin", NONE, On::Cluster),
     r("GET",    "v1/exports",                         READ,        On::Cluster),
     r("GET",    "v1/exports/{name}",                  READ,        On::Cluster),
     r("DELETE", "v1/exports/{name}",                  NONE,        On::Cluster),

@@ -488,15 +488,17 @@ impl NativeEngine {
         let mut tries = 0;
         loop {
             match self.read_view_once(&view) {
-                Err(NativeError::Checksum(id)) if tries < CELL_RETRIES => {
+                Err(e @ (NativeError::Checksum(_) | NativeError::Unreachable(_)))
+                    if tries < CELL_RETRIES =>
+                {
                     let Some(source) = source else {
-                        return Err(NativeError::Checksum(id));
+                        return Err(e);
                     };
                     let now =
                         self.with_catalog(|c| source.cell_view(c, view.base.logical_offset))??;
                     match now {
                         Some(now) if now != view => view = now,
-                        _ => return Err(NativeError::Checksum(id)),
+                        _ => return Err(e),
                     }
                     tries += 1;
                 }

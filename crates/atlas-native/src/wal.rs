@@ -3,14 +3,18 @@
 
 use std::{
     fs::{self, File, OpenOptions},
-    io::{self, BufRead, BufReader, Write},
+    io::{self, Write},
     path::{Path, PathBuf},
     sync::Arc,
 };
 
-use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serde::{
+    de::{DeserializeOwned, IgnoredAny},
+    Deserialize, Serialize,
+};
 
 use crate::{
+    checksum,
     device::{DataSync, DeviceSync},
     durable::{self, sync_dir},
     metrics::{Histogram, HistogramSnapshot},
@@ -38,9 +42,83 @@ pub struct WalRecord<T> {
     pub command: T,
 }
 
+/// One line of the file, parsed strictly: a field it does not know, a missing one or a repeated
+/// one rejects the line. The checksum is recognised by its key, so a line whose key was altered
+/// must not pass as a line that never had one.
 #[derive(Deserialize)]
-struct IndexOnly {
+#[serde(deny_unknown_fields)]
+struct Frame {
+    #[serde(rename = "term")]
+    _term: u64,
     index: u64,
+    #[serde(rename = "command")]
+    _command: IgnoredAny,
+    sum: Option<IgnoredAny>,
+}
+
+/// What introduces the checksum, the last member of a line: the SHA-256, in hex, of every byte
+/// of the line before this.
+const SUM_OPEN: &str = ",\"sum\":\"";
+const SUM_CLOSE: &str = "\"}";
+const SUM_HEX: usize = 64;
+
+fn sum_hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    checksum::sha256(bytes)
+        .iter()
+        .fold(String::with_capacity(SUM_HEX), |mut s, b| {
+            // Writing to a String cannot fail.
+            let _ = write!(s, "{b:02x}");
+            s
+        })
+}
+
+/// `record`, a JSON object without a checksum, as a line with one (no newline).
+fn seal(record: &str) -> Option<String> {
+    let body = record.trim_end().strip_suffix('}')?;
+    Some(format!(
+        "{body}{SUM_OPEN}{}{SUM_CLOSE}",
+        sum_hex(body.as_bytes())
+    ))
+}
+
+/// One record as read: its index and the line to keep for it, which carries a checksum.
+///
+/// A line written before records carried one is accepted as it is, since nothing could tell
+/// whether it was altered; it is given one here, so that the next rewrite protects it.
+fn parse_line(line: &[u8]) -> Result<(u64, String), String> {
+    let line = std::str::from_utf8(line).map_err(|e| e.to_string())?;
+    let frame: Frame = serde_json::from_str(line).map_err(|e| e.to_string())?;
+    if frame.sum.is_none() {
+        // `"sum":null` also ends up here and is refused when the line is sealed a second time.
+        let sealed = seal(line).ok_or("not an object")?;
+        serde_json::from_str::<Frame>(&sealed).map_err(|e| e.to_string())?;
+        return Ok((frame.index, sealed));
+    }
+    let intact = line
+        .strip_suffix(SUM_CLOSE)
+        .filter(|l| l.len() >= SUM_HEX && l.is_char_boundary(l.len() - SUM_HEX))
+        .map(|l| l.split_at(l.len() - SUM_HEX))
+        .and_then(|(l, hex)| Some((l.strip_suffix(SUM_OPEN)?, hex)))
+        .is_some_and(|(body, hex)| sum_hex(body.as_bytes()) == hex);
+    if !intact {
+        return Err("checksum mismatch".into());
+    }
+    Ok((frame.index, line.to_string()))
+}
+
+/// Whether the bytes after the last newline can be what an interrupted append left: part of a
+/// line, never a whole JSON value (a record that is all there but wrong was altered), and
+/// nothing but unwritten (zero) bytes after one.
+fn may_be_torn(tail: &[u8]) -> bool {
+    let mut values = serde_json::Deserializer::from_slice(tail).into_iter::<IgnoredAny>();
+    match values.next() {
+        Some(Ok(_)) => {
+            let rest = &tail[values.byte_offset()..];
+            !rest.is_empty() && rest.iter().all(|b| *b == 0 || b.is_ascii_whitespace())
+        }
+        _ => true,
+    }
 }
 
 /// The log. After any failed write or sync it refuses every later one until it is reopened: a
@@ -161,7 +239,10 @@ impl Wal {
                 next: record.index,
             });
         }
-        let mut line = serde_json::to_vec(record)?;
+        let record_json = serde_json::to_string(record)?;
+        let mut line = seal(&record_json)
+            .ok_or_else(|| WalError::Io(io::Error::other("a record is not a JSON object")))?
+            .into_bytes();
         line.push(b'\n');
         // A partial line must not end up in front of a later record.
         (&*self.file)
@@ -343,38 +424,47 @@ fn open_append(path: &Path) -> Result<File, WalError> {
         .open(path)?)
 }
 
-/// Returns every complete `(index, raw line)` and whether the final line was torn.
+/// Returns every complete `(index, line)`, each line with its checksum ([`parse_line`]), and
+/// whether the file ends in a torn one.
+///
+/// Only the end of the file can be torn: bytes after the last newline that do not make up a
+/// record, or a last line holding zero bytes (which no record contains: the length of the file
+/// reached the disk and part of the data did not). Anything else that does not read back as
+/// written is corruption, and the log does not open.
 fn scan(path: &Path) -> Result<(Vec<(u64, String)>, bool), WalError> {
     if !path.exists() {
         return Ok((Vec::new(), false));
     }
-    let raw: Vec<String> = BufReader::new(File::open(path)?)
-        .lines()
-        .collect::<Result<_, _>>()?;
-    let last_non_empty = raw.iter().rposition(|l| !l.trim().is_empty());
-    let mut out = Vec::with_capacity(raw.len());
+    let bytes = fs::read(path)?;
+    let lines: Vec<&[u8]> = bytes.split(|b| *b == b'\n').collect();
+    let blank = |l: &[u8]| l.iter().all(u8::is_ascii_whitespace);
+    let last_non_empty = lines.iter().rposition(|l| !blank(l));
+    let mut out: Vec<(u64, String)> = Vec::with_capacity(lines.len());
     let mut torn = false;
-    for (n, line) in raw.into_iter().enumerate() {
-        if line.trim().is_empty() {
+    for (n, line) in lines.iter().copied().enumerate() {
+        if blank(line) {
             continue;
         }
-        match serde_json::from_str::<IndexOnly>(&line) {
-            Ok(r) => {
+        // `split` yields what follows the last newline as its last piece.
+        let unterminated = n + 1 == lines.len();
+        match parse_line(line) {
+            Ok((index, sealed)) => {
                 if let Some((prev, _)) = out.last() {
-                    if r.index <= *prev {
+                    if index <= *prev {
                         return Err(WalError::Corrupt {
                             line: n + 1,
-                            reason: format!("index {} after {prev}", r.index),
+                            reason: format!("index {index} after {prev}"),
                         });
                     }
                 }
-                out.push((r.index, line));
+                out.push((index, sealed));
             }
-            Err(_) if Some(n) == last_non_empty => torn = true,
-            Err(e) => {
+            Err(_) if unterminated && may_be_torn(line) => torn = true,
+            Err(_) if Some(n) == last_non_empty && line.contains(&0) => torn = true,
+            Err(reason) => {
                 return Err(WalError::Corrupt {
                     line: n + 1,
-                    reason: e.to_string(),
+                    reason,
                 })
             }
         }
@@ -452,5 +542,160 @@ mod tests {
         assert_eq!((wal.last_index(), wal.synced_index()), (3, 2));
         wal.sync().unwrap();
         assert_eq!(wal.synced_index(), 3);
+    }
+
+    fn path(dir: &Path) -> PathBuf {
+        dir.join("metadata.wal")
+    }
+
+    fn three(dir: &Path) -> String {
+        let mut wal = Wal::open(dir).unwrap();
+        for i in 1..=3 {
+            wal.append(&WalRecord {
+                term: 7,
+                index: i,
+                command: format!("offset={}", i * 1_048_576),
+            })
+            .unwrap();
+        }
+        fs::read_to_string(path(dir)).unwrap()
+    }
+
+    fn refused(dir: &Path, bytes: &[u8]) -> bool {
+        fs::write(path(dir), bytes).unwrap();
+        let refused = matches!(Wal::open(dir), Err(WalError::Corrupt { .. }));
+        // A refused log is left as it was found.
+        refused && fs::read(path(dir)).unwrap() == bytes
+    }
+
+    fn opened(dir: &Path, bytes: &[u8]) -> Vec<u64> {
+        fs::write(path(dir), bytes).unwrap();
+        let wal = Wal::open(dir).unwrap();
+        wal.replay::<String>()
+            .unwrap()
+            .iter()
+            .map(|r| r.index)
+            .collect()
+    }
+
+    #[test]
+    fn a_changed_digit_is_refused_wherever_it_is() {
+        let td = tempfile::tempdir().unwrap();
+        let log = three(td.path());
+        // In the middle, and in the last line, which is complete and so not torn.
+        for value in ["offset=2097152", "offset=3145728"] {
+            let altered = log.replacen(value, &value.replace('7', "8"), 1);
+            assert_ne!(altered, log);
+            assert!(refused(td.path(), altered.as_bytes()), "{value}");
+            // Without the final newline too: the record is all there.
+            assert!(refused(td.path(), altered.trim_end().as_bytes()), "{value}");
+        }
+        assert!(refused(
+            td.path(),
+            log.replacen("\"term\":7", "\"term\":8", 1).as_bytes()
+        ));
+        assert!(refused(
+            td.path(),
+            log.replacen("\"index\":3", "\"index\":9", 1).as_bytes()
+        ));
+    }
+
+    #[test]
+    fn no_single_changed_bit_passes_as_other_data() {
+        let td = tempfile::tempdir().unwrap();
+        let log = three(td.path()).into_bytes();
+        let original = opened(td.path(), &log);
+        let lines = |dir: &Path| fs::read(path(dir)).unwrap();
+        for at in 0..log.len() {
+            for bit in 0..8 {
+                let mut altered = log.clone();
+                altered[at] ^= 1 << bit;
+                fs::write(path(td.path()), &altered).unwrap();
+                let Ok(wal) = Wal::open(td.path()) else {
+                    continue;
+                };
+                // Only the final newline can change without the log being refused, and then
+                // every record still reads as written.
+                assert_eq!(at, log.len() - 1, "bit {bit} of byte {at} was accepted");
+                let replayed: Vec<u64> = wal
+                    .replay::<String>()
+                    .unwrap()
+                    .iter()
+                    .map(|r| r.index)
+                    .collect();
+                assert_eq!(replayed, original);
+                assert_eq!(lines(td.path()), log);
+            }
+        }
+    }
+
+    #[test]
+    fn a_torn_tail_is_dropped() {
+        let td = tempfile::tempdir().unwrap();
+        let log = three(td.path()).into_bytes();
+        let third = log[..log.len() - 1]
+            .iter()
+            .rposition(|b| *b == b'\n')
+            .unwrap()
+            + 1;
+        // Cut anywhere within the last line.
+        for cut in third + 1..log.len() - 1 {
+            assert_eq!(opened(td.path(), &log[..cut]), [1, 2], "cut at {cut}");
+        }
+        // All of it but the newline.
+        assert_eq!(opened(td.path(), &log[..log.len() - 1]), [1, 2, 3]);
+        // The length reached the disk and (part of) the data did not.
+        let mut zeros = log[..third].to_vec();
+        zeros.resize(log.len(), 0);
+        assert_eq!(opened(td.path(), &zeros), [1, 2]);
+        let mut hole = log.clone();
+        hole[third + 5..third + 20].fill(0);
+        assert_eq!(opened(td.path(), &hole), [1, 2]);
+        // Cut within a multi-byte character.
+        let mut cut = log[..third].to_vec();
+        cut.extend_from_slice(b"{\"term\":7,\"index\":3,\"command\":\"\xc3");
+        assert_eq!(opened(td.path(), &cut), [1, 2]);
+        // Zeros in the middle of the log are not a torn tail.
+        let mut middle = log.clone();
+        middle[3..10].fill(0);
+        assert!(refused(td.path(), &middle));
+    }
+
+    /// What released versions wrote: no checksums.
+    const LEGACY: &str = "{\"term\":1,\"index\":1,\"command\":\"c1\"}\n\
+                          {\"term\":1,\"index\":2,\"command\":\"c2\"}\n";
+
+    #[test]
+    fn a_log_without_checksums_opens_and_is_given_them() {
+        let td = tempfile::tempdir().unwrap();
+        assert_eq!(opened(td.path(), LEGACY.as_bytes()), [1, 2]);
+        let now = fs::read_to_string(path(td.path())).unwrap();
+        assert_eq!(now.matches(SUM_OPEN).count(), 2, "{now}");
+        // From then on those records are protected too.
+        assert!(refused(td.path(), now.replacen("c1", "c7", 1).as_bytes()));
+        // A torn legacy tail.
+        let torn = format!("{LEGACY}{{\"term\":1,\"index\":3,\"comm");
+        assert_eq!(opened(td.path(), torn.as_bytes()), [1, 2]);
+        // An earlier release, run again on this log, appends without them.
+        let mixed = format!("{now}{{\"term\":1,\"index\":3,\"command\":\"c3\"}}\n");
+        assert_eq!(opened(td.path(), mixed.as_bytes()), [1, 2, 3]);
+        for bad in [
+            "{\"term\":1,\"index\":1,\"command\":\"c1\",\"sun\":\"00\"}\n",
+            "{\"term\":1,\"index\":1,\"command\":\"c1\",\"sum\":null}\n",
+            "{\"term\":1,\"index\":1}\n",
+        ] {
+            assert!(refused(td.path(), bad.as_bytes()), "{bad}");
+        }
+    }
+
+    /// An earlier release reads a line as a [`WalRecord`], skipping members it does not know.
+    #[test]
+    fn a_line_with_a_checksum_still_reads_as_a_record() {
+        let td = tempfile::tempdir().unwrap();
+        let log = three(td.path());
+        for (i, line) in log.lines().enumerate() {
+            let record: WalRecord<String> = serde_json::from_str(line).unwrap();
+            assert_eq!(record.index, i as u64 + 1);
+        }
     }
 }

@@ -171,6 +171,11 @@ modes and ownership.
   503s and unreachable nodes until `--retry-secs` runs out. Creates reuse their `op_id` and writes
   are absolute, so retrying after an ambiguous failure cannot apply twice; a remove that finds the
   entry already gone after such a failure counts as done.
+- **A hung node**: a node that leaves a request unanswered for 5 s, does not answer a status
+  request either, while other nodes say they lead every metadata group, is given up on, and the
+  request goes to them as after a lost reply. The deposed leader cannot commit what it was asked
+  (its term is over). A node that is only slow answers the status request and is waited for, up to
+  the request timeout of 60 s; so is any node while no other leads, and with a single endpoint.
 - **Write-back**: sequential writes to an open file are buffered per inode and sent when the buffer
   fills, on `fsync`/close, and before a read, truncate or unlink of that file; `getattr`
   already reports the buffered and in-flight size. Full runs go out in the background,
@@ -468,7 +473,8 @@ once, taking nothing from open handles.
   third of `--session-ttl-ms`; the session holds its locks. Closing a file drops its process's
   locks on it, unmounting closes the session, and a mount that dies (or loses the cluster for a
   whole TTL) has its session expired by the metadata leader and its locks released. A mount whose
-  session expired under it logs the loss and starts a new session on its next lock. `flock`
+  session expired under it logs the loss and starts a new session on its next lock, or, with
+  `--cache-leases`, on its next read that asks for a lease. `flock`
   reaches the cluster as a whole-file lock, as on Linux NFS, so it conflicts with `fcntl` locks
   on the same file. `F_SETLKW` polls the leader (10–250 ms backoff) while it waits; at most
   `--fuse-threads` − 1 waits run at once, more fail with ENOLCK, so waiters never take the

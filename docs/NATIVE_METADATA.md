@@ -12,7 +12,7 @@ For every metadata mutation:
 1. build a `MetaCommand`;
 2. under the catalog write lock, apply it in place; a command that fails validation is rejected
    here, leaves the catalog untouched (asserted in debug builds) and is never logged;
-3. append `{term,index,command}` to `metadata.wal`;
+3. append `{term,index,command,sum}` to `metadata.wal`;
 4. `fsync` the WAL;
 5. release the lock, publishing the new state. If the append or its `fsync` fails, the catalog
    goes back to the records acknowledged before it, and the engine commits and places nothing more
@@ -23,9 +23,28 @@ one fsync.
 
 On restart, Atlas loads the catalog store and replays every WAL record whose index is greater than
 `catalog.applied_index`. A torn final WAL line (a record that never finished its fsync, so was never
-acknowledged) is discarded on open; corruption anywhere else is a hard error. Opening the log
+acknowledged) is discarded on open; corruption anywhere else is a hard error: the replica does not
+open, and nothing is rewritten. Opening the log
 writes the records it read to a new file and syncs it, so that nothing counts as durable only
 because the page cache still holds it.
+
+### Record checksums
+
+Each line ends in `"sum"`, the SHA-256 of the bytes before it, so a record changed on disk (a
+single digit included) stops the replica from opening instead of being replayed as other data.
+Only a last line that never got its newline (or that holds NUL bytes, as space allocated but never
+written does) counts as torn; a finished line that does not match its checksum is corruption.
+
+- Logs written without checksums are still read, and are given them when first opened. Their
+  records cannot be checked: damage done before that is not detected.
+- Earlier builds ignore the field, so a replica can be rolled back. What they append has no
+  checksum and is accepted again after an upgrade.
+- A log cut exactly between two lines is not detected. Term and vote, Raft snapshots and the
+  catalog store are not covered by this checksum.
+
+To recover a replica of a Raft group that refuses its log, keep a copy of its data directory,
+then replace the replica (delete its metadata state and let it catch up from the others). Do not
+edit the log. A single-node engine has nothing to catch up from: restore from a backup.
 
 ## Failed writes and syncs
 

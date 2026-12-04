@@ -77,7 +77,12 @@ configured) stops the new pod at startup, and the rollout keeps the old pods ser
 
 - **Atomic writes:** a PUT writes a hidden temporary file next to the object and renames it into
   place. S3, NFS and FUSE readers see the old object or the new one, never part of one. A failed or
-  interrupted upload (bad checksum, quota, client gone) removes its temporary file.
+  interrupted upload (bad checksum, quota, client gone) removes its temporary file; if the cluster
+  cannot be reached for that, the gateway tries again every 30 s and when it shuts down. A gateway
+  that is killed, or stops while the cluster is still unreachable, leaves its hidden
+  `.atlas_s3_tmp_*` files behind. Nothing removes those: they cannot be told from uploads another
+  gateway has in progress. With every gateway of a bucket stopped, they can be deleted through a
+  mount.
 - **Files written by other protocols** are objects too. Their ETag is derived from the inode, size
   and mtime (not an MD5) and changes whenever the file does. The gateway's own ETag (the MD5, or
   `<md5 of part MD5s>-<parts>` for multipart) is kept only while the file's size and mtime still

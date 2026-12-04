@@ -6,7 +6,10 @@
 //! the next endpoint and repeat for up to [`ClientConfig::retry_for`].
 
 use std::{
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        atomic::{AtomicU64, AtomicUsize, Ordering},
+        mpsc, Arc, Mutex, PoisonError,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -49,6 +52,11 @@ pub struct ClientConfig {
     /// `retry_for`.
     pub full_grace: Duration,
     pub request_timeout: Duration,
+    /// Once a node has left a request unanswered for this long, [`Client::request`] looks for
+    /// signs that it hangs: if it does not answer a status request either, and other nodes say
+    /// they lead every metadata group, the request is given up on and sent to them. A node
+    /// that is only slow answers the status request and is waited for. Zero: never.
+    pub hung_after: Duration,
 }
 
 impl ClientConfig {
@@ -61,6 +69,7 @@ impl ClientConfig {
             retry_for: Duration::from_secs(30),
             full_grace: Duration::from_secs(3),
             request_timeout: Duration::from_secs(60),
+            hung_after: Duration::from_secs(5),
         }
     }
 }
@@ -164,6 +173,7 @@ pub struct Client {
     http: blocking::Client,
     cfg: ClientConfig,
     preferred: AtomicUsize,
+    senders: Senders,
 }
 
 impl Client {
@@ -194,6 +204,7 @@ impl Client {
             http,
             cfg,
             preferred: AtomicUsize::new(0),
+            senders: Senders::default(),
         })
     }
 
@@ -272,7 +283,7 @@ impl Client {
         let mut full: Option<Error> = None;
         for k in 0..n {
             let i = (start + k) % n;
-            match self.attempt(i, method, path, body) {
+            match self.attempt_watched(i, method, path, body) {
                 Attempt::Done(bytes) => {
                     self.prefer(i);
                     return Round::Done(bytes);
@@ -351,6 +362,17 @@ impl Client {
     /// One request to endpoint `i` (modulo the endpoint count): no retry, no failover, and the
     /// preferred endpoint is left alone. For callers with their own retry rules.
     pub fn attempt(&self, i: usize, method: &Method, path: &str, body: &Body<'_>) -> Attempt {
+        let (url, req) = self.prepare(i, method, path, body);
+        send(url, req)
+    }
+
+    fn prepare(
+        &self,
+        i: usize,
+        method: &Method,
+        path: &str,
+        body: &Body<'_>,
+    ) -> (String, blocking::RequestBuilder) {
         let base = &self.cfg.endpoints[i % self.cfg.endpoints.len()];
         let url = format!("{}{path}", base.trim_end_matches('/'));
         let mut req = self.http.request(method.clone(), &url);
@@ -362,33 +384,185 @@ impl Client {
             Body::Json(v) => req.json(v),
             Body::Bytes(b) => req.body(b.to_vec()),
         };
-        let resp = match req.send() {
-            Ok(r) => r,
-            Err(e) => {
-                let sent = !e.is_connect() && !e.is_builder();
-                return Attempt::NoAnswer {
-                    sent,
-                    may_still_run: sent,
-                    error: Error::Transport(format!("{url}: {e}")),
+        (url, req)
+    }
+
+    /// [`Self::attempt`], given up on early if node `i` hangs while the cluster has moved on
+    /// without it ([`ClientConfig::hung_after`]). The request is then left to end by itself.
+    fn attempt_watched(&self, i: usize, method: &Method, path: &str, body: &Body<'_>) -> Attempt {
+        let n = self.cfg.endpoints.len();
+        if self.cfg.hung_after.is_zero() || n < 2 {
+            return self.attempt(i, method, path, body);
+        }
+        let (url, req) = self.prepare(i, method, path, body);
+        let (answer, answered) = mpsc::sync_channel(1);
+        let sent_to = url.clone();
+        self.senders.run(Box::new(move || {
+            // Nobody listens any more if the request was given up on.
+            let _ = answer.send(send(sent_to, req));
+        }));
+        let lost = |why: &str| Attempt::NoAnswer {
+            sent: true,
+            may_still_run: true,
+            error: Error::Transport(format!("{url}: {why}")),
+        };
+        let mut wait = self.cfg.hung_after;
+        loop {
+            match answered.recv_timeout(wait) {
+                Ok(a) => return a,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return lost("the request was lost"),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+            if self.superseded(i) {
+                if let Ok(a) = answered.try_recv() {
+                    return a;
+                }
+                // So that the next round does not start with the node that hangs.
+                self.prefer(i + 1);
+                tracing::warn!(url, "node hangs and others lead: request sent elsewhere");
+                return lost("the node does not answer, and others lead");
+            }
+            wait = self.cfg.hung_after.min(Duration::from_secs(1));
+        }
+    }
+
+    /// Whether node `i` does not answer a status request while other nodes say that they lead
+    /// every metadata group, so that nothing it does now can still commit.
+    fn superseded(&self, i: usize) -> bool {
+        let n = self.cfg.endpoints.len();
+        let i = i % n;
+        if self.node_status(i).is_some() {
+            return false;
+        }
+        let mut led = std::collections::BTreeSet::new();
+        for j in (0..n).filter(|j| *j != i) {
+            let Some(Some(v)) = self.node_status(j) else {
+                continue;
+            };
+            let Some(groups) = v["metadata_groups"].as_array() else {
+                continue;
+            };
+            led.extend(
+                groups
+                    .iter()
+                    .filter(|g| g["role"] == "leader")
+                    .filter_map(|g| g["group"].as_u64()),
+            );
+            // Every node lists the same groups.
+            if !groups.is_empty() && led.len() >= groups.len() {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// What node `i` says to a status request, if it answers at all (`Some(None)`: with an
+    /// error, which still shows it is running).
+    fn node_status(&self, i: usize) -> Option<Option<Value>> {
+        let (_, req) = self.prepare(i, &Method::GET, "/v1/status", &Body::Empty);
+        let resp = req
+            .timeout(self.cfg.hung_after.min(Duration::from_secs(2)))
+            .send()
+            .ok()?;
+        if !resp.status().is_success() {
+            return Some(None);
+        }
+        Some(
+            resp.bytes()
+                .ok()
+                .and_then(|b| serde_json::from_slice(&b).ok()),
+        )
+    }
+}
+
+/// Sends `req` and reads its answer.
+fn send(url: String, req: blocking::RequestBuilder) -> Attempt {
+    let resp = match req.send() {
+        Ok(r) => r,
+        Err(e) => {
+            let sent = !e.is_connect() && !e.is_builder();
+            return Attempt::NoAnswer {
+                sent,
+                may_still_run: sent,
+                error: Error::Transport(format!("{url}: {e}")),
+            };
+        }
+    };
+    let status = resp.status();
+    match resp.bytes() {
+        Ok(b) if status.is_success() => Attempt::Done(b.to_vec()),
+        Ok(b) => Attempt::Refused {
+            status,
+            error: api_error(status, &b),
+            cluster_full: serde_json::from_slice::<Value>(&b)
+                .is_ok_and(|v| v["cluster_full"].as_bool() == Some(true)),
+        },
+        // The status arrived, so the node's handler had already returned.
+        Err(e) => Attempt::NoAnswer {
+            sent: true,
+            may_still_run: false,
+            error: Error::Transport(format!("{url}: {e}")),
+        },
+    }
+}
+
+type Job = Box<dyn FnOnce() + Send>;
+
+/// Idle sending threads: each one's id and how to hand it a job.
+type Idle = Arc<Mutex<Vec<(u64, mpsc::Sender<Job>)>>>;
+
+/// How long a sending thread with nothing to do stays around.
+const SENDER_IDLE: Duration = Duration::from_secs(10);
+
+/// Threads that send requests their callers may stop waiting for. One is kept for reuse while
+/// there is work; a request that hangs keeps its own until it ends.
+#[derive(Default)]
+struct Senders {
+    idle: Idle,
+    next: AtomicU64,
+}
+
+impl Senders {
+    fn run(&self, mut job: Job) {
+        loop {
+            let waiting = self
+                .idle
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .pop();
+            let Some((_, thread)) = waiting else { break };
+            match thread.send(job) {
+                Ok(()) => return,
+                Err(mpsc::SendError(back)) => job = back,
+            }
+        }
+        let idle = self.idle.clone();
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        thread::spawn(move || {
+            let (tx, rx) = mpsc::channel::<Job>();
+            loop {
+                job();
+                let list = || idle.lock().unwrap_or_else(PoisonError::into_inner);
+                list().push((id, tx.clone()));
+                job = match rx.recv_timeout(SENDER_IDLE) {
+                    Ok(next) => next,
+                    Err(_) => {
+                        let mut waiting = list();
+                        let before = waiting.len();
+                        waiting.retain(|(i, _)| *i != id);
+                        if waiting.len() < before {
+                            return;
+                        }
+                        drop(waiting);
+                        // Taken off the list by a caller, whose job is on its way.
+                        match rx.recv() {
+                            Ok(next) => next,
+                            Err(_) => return,
+                        }
+                    }
                 };
             }
-        };
-        let status = resp.status();
-        match resp.bytes() {
-            Ok(b) if status.is_success() => Attempt::Done(b.to_vec()),
-            Ok(b) => Attempt::Refused {
-                status,
-                error: api_error(status, &b),
-                cluster_full: serde_json::from_slice::<Value>(&b)
-                    .is_ok_and(|v| v["cluster_full"].as_bool() == Some(true)),
-            },
-            // The status arrived, so the node's handler had already returned.
-            Err(e) => Attempt::NoAnswer {
-                sent: true,
-                may_still_run: false,
-                error: Error::Transport(format!("{url}: {e}")),
-            },
-        }
+        });
     }
 }
 
@@ -702,6 +876,113 @@ mod tests {
         let cut = node_cut_off("HTTP/1.1 200 OK\r\ncontent-length: 9\r\n\r\n{");
         let full = node("503 Service Unavailable", FULL);
         assert_eq!(write_errno(vec![cut, full]), libc::EIO);
+    }
+
+    /// A node whose status requests are answered with `status` (nothing at all when `None`,
+    /// like a frozen process) and whose other requests are answered with `answer` after
+    /// `after` (never when `None`).
+    fn slow_node(status: Option<&'static str>, answer: Option<(Duration, &'static str)>) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                thread::spawn(move || {
+                    let mut request = Vec::new();
+                    let mut chunk = [0u8; 1024];
+                    while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match stream.read(&mut chunk) {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => request.extend_from_slice(&chunk[..n]),
+                        }
+                    }
+                    let reply = if request.starts_with(b"GET /v1/status ") {
+                        status.map(|s| (Duration::ZERO, s))
+                    } else {
+                        answer
+                    };
+                    let Some((after, body)) = reply else {
+                        // Holds the connection open and says nothing.
+                        thread::sleep(Duration::from_secs(60));
+                        return;
+                    };
+                    thread::sleep(after);
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                });
+            }
+        });
+        url
+    }
+
+    const LEADS: &str = r#"{"metadata_groups":[{"group":0,"role":"leader"}]}"#;
+    const FOLLOWS: &str = r#"{"metadata_groups":[{"group":0,"role":"follower"}]}"#;
+
+    fn watched(endpoints: Vec<String>, request_timeout: Duration) -> Client {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        Client::new(ClientConfig {
+            retry_for: Duration::from_secs(1),
+            hung_after: Duration::from_millis(200),
+            request_timeout,
+            ..ClientConfig::new(endpoints)
+        })
+        .unwrap()
+    }
+
+    fn ask(client: &Client, method: Method) -> (Result<Vec<u8>, Error>, Duration) {
+        let began = Instant::now();
+        let answer = client.request(method, "/x", Body::Bytes(b"data"), Retry::Idempotent);
+        (answer, began.elapsed())
+    }
+
+    #[test]
+    fn a_frozen_leader_is_left_once_another_node_leads() {
+        let frozen = slow_node(None, None);
+        let leader = slow_node(Some(LEADS), Some((Duration::ZERO, "new")));
+        let client = watched(vec![frozen, leader], Duration::from_secs(60));
+        for method in [Method::GET, Method::PUT] {
+            client.prefer(0);
+            let (answer, took) = ask(&client, method);
+            assert_eq!(answer.unwrap(), b"new");
+            assert!(took < Duration::from_secs(10), "{took:?}");
+            assert_eq!(client.preferred(), 1);
+        }
+    }
+
+    /// It may yet do what it was asked: sending that elsewhere too could apply it out of order.
+    #[test]
+    fn a_slow_node_that_answers_status_is_waited_for() {
+        let slow = slow_node(Some(LEADS), Some((Duration::from_millis(900), "slow")));
+        let other = slow_node(Some(LEADS), Some((Duration::ZERO, "other")));
+        let client = watched(vec![slow, other], Duration::from_secs(60));
+        assert_eq!(ask(&client, Method::PUT).0.unwrap(), b"slow");
+    }
+
+    #[test]
+    fn a_silent_node_is_waited_for_while_nobody_else_leads() {
+        let silent = slow_node(None, Some((Duration::from_millis(900), "late")));
+        let follower = slow_node(Some(FOLLOWS), Some((Duration::ZERO, "other")));
+        let client = watched(vec![silent, follower], Duration::from_secs(60));
+        assert_eq!(ask(&client, Method::PUT).0.unwrap(), b"late");
+    }
+
+    #[test]
+    fn sending_threads_are_reused() {
+        let senders = Senders::default();
+        let (done, finished) = mpsc::channel();
+        for _ in 0..20 {
+            let done = done.clone();
+            senders.run(Box::new(move || done.send(thread::current().id()).unwrap()));
+            finished.recv().unwrap();
+            while senders.idle.lock().unwrap().is_empty() {
+                thread::yield_now();
+            }
+        }
+        assert_eq!(senders.next.load(Ordering::Relaxed), 1);
     }
 
     #[test]

@@ -9,6 +9,15 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Fixed (atlas-native data safety)
+
+- The metadata log had no checksum: a record changed on disk was replayed as other data. Records now carry a SHA-256; a log that fails it is refused. Logs without checksums are still read, and earlier builds read the new ones ([`NATIVE_METADATA.md`](docs/NATIVE_METADATA.md#record-checksums)). A finished last line that is invalid and holds no NUL bytes is now an error rather than a torn tail.
+- A replaced or wiped data disk could not rejoin (with three data nodes at three replicas, writes then failed for good), and appends to it could take space the catalog still referred to. Such a device now gets no writes until `POST /v1/data-nodes/{node}/devices/{index}/rejoin`; node status gains `awaiting_rejoin`. Upgrade data and metadata nodes.
+- A read whose copies could not be reached was reported as a checksum error (HTTP 500, `EIO`, buffered writes dropped). It is now 503 `unavailable`, which clients retry.
+- A hung metadata leader held FUSE clients for 45 to 60 s. A client now leaves a node that answers nothing once others lead.
+- Reads under cache leases failed with `ENOLCK` when the client's session had expired and its renewal had not noticed yet.
+- The S3 gateway now retries removing temporary files it could not remove, including those of abandoned requests. Files left by a killed gateway are still not removed.
+
 ### Fixed (gateway: sign-in follow-ups)
 
 - **Behaviour change:** service tokens minted from a console admin user's sign-in (and tokens minted with those) now end when that user is demoted, disabled or deleted. A password change leaves them. Tokens minted by the bootstrap admin, the bootstrap secret or SSO, and all tokens minted before this release, are unaffected (migration `0045`).
@@ -501,13 +510,11 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 - MCP: opt-in (`ATLAS_MCP_WRITE_ENABLE=1`) guarded `create_snapshot` tool with a two-phase,
   single-use confirmation token and audit trail; no destructive tools (`docs/API.md`).
 
-
 - `atlas-io-agent`: optional bearer token (`ATLAS_IO_TOKEN`) and, with the `mcp` feature, a read-only
   MCP endpoint at `/mcp`; the gateway sends `ATLAS_IO_AGENT_TOKEN` when fetching `/io/risk`.
 
 - MCP: read-only `io_risk`, `dr_status`, `dr_preflight`, `list_dr_mirrors`, `dr_mirror_status`,
   `list_volume_groups`, `list_snapshots`, `list_jobs`, `get_job` tools (`docs/API.md`).
-
 
 - Helm: optional Envoy front door via the Gateway API (`envoy.*` values, `Gateway` + `HTTPRoute`,
   HTTP→HTTPS redirect, no request timeout for MCP) and `deploy/envoy-lab/up.sh` (Envoy Gateway v1.9.2);

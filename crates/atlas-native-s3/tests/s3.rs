@@ -196,6 +196,7 @@ impl Cluster {
             read_only,
             uid: 0,
             gid: 0,
+            leftovers: Default::default(),
         }
     }
 }
@@ -1402,6 +1403,7 @@ fn a_cluster_without_conditional_renames_refuses_conditions_and_keeps_plain_writ
             read_only: false,
             uid: 0,
             gid: 0,
+            leftovers: Default::default(),
         };
         let addr = serve(&rt, Gateway::new(vec![bucket], None), false);
         let http = reqwest::Client::new();
@@ -1434,4 +1436,36 @@ fn a_cluster_without_conditional_renames_refuses_conditions_and_keeps_plain_writ
     }
     drop(rt);
     no_temporary_files(&c.ops("older"));
+}
+
+/// An abandoned request, or a removal the cluster could not be asked for, leaves nothing behind.
+#[test]
+fn temporary_files_that_were_not_removed_are_removed_later() {
+    let c = Cluster::start();
+    c.create_fs("left");
+    let bucket = c.bucket("left", "left", false);
+    let temporaries = || {
+        let entries = bucket.ops.readdir(ROOT_INO).unwrap();
+        entries
+            .iter()
+            .filter(|e| e.name.starts_with(".atlas_s3_tmp_"))
+            .count()
+    };
+    let mut w = bucket.writer(ROOT_INO).unwrap();
+    bucket.write(&mut w, b"half an upload").unwrap();
+    // What happens to the writer of a request that is dropped.
+    drop(w);
+    assert_eq!(temporaries(), 1);
+    assert_eq!(bucket.remove_leftovers(), 0);
+    assert_eq!(temporaries(), 0);
+    // A published or discarded one is not touched again.
+    let w = bucket.writer(ROOT_INO).unwrap();
+    bucket.discard(w);
+    let w = bucket.writer(ROOT_INO).unwrap();
+    bucket
+        .commit(w, "kept", None, None, Default::default())
+        .unwrap();
+    assert_eq!(bucket.remove_leftovers(), 0);
+    assert_eq!(bucket.head("kept").unwrap().size, 0);
+    assert_eq!(temporaries(), 0);
 }
