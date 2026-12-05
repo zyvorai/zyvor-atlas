@@ -86,13 +86,73 @@ Fake mode skips the `rbd` CLI so drills succeed locally.
 
 ## Upgrades
 - **Pre-flight** `GET /upgrade/preflight` — no HEALTH_ERR cluster / open critical alerts / in-flight
-  jobs / lagging CDC → `{ ready, blockers }`. `scripts/deploy-remote.sh` gates on it and supports
-  `--rollback` (`kubectl rollout undo`) + `--force`.
+  jobs / lagging CDC → `{ ready, blockers }`. `scripts/deploy-remote.sh` gates on it (`--force`
+  overrides). The pre-flight does not take a backup: do that first, see below.
+
+## Rolling back the gateway
+
+An upgrade can add database migrations, and a gateway does not start on a database that has one it
+does not know: it logs `migration N was previously applied but is missing in the resolved
+migrations` and goes into `CrashLoopBackOff`. So after such an upgrade `helm rollback` or
+`kubectl rollout undo` alone does **not** work (seen going back to 0.13.4, 0.10.0 and 0.5.0). The
+old build was never tested against the newer schema; do not edit `_sqlx_migrations` to force it.
+What works is the old build **plus the database backup taken before the upgrade**. Only if both
+builds have the same highest migration number (`migrations/` in the repository) is changing the
+image enough.
+
+Restoring a backup discards what Atlas recorded after it. Volumes, snapshots and buckets created
+since still exist in storage and Kubernetes, but the restored catalog has no record of them (or of
+their tenant and owner). Users, passwords and token revocations revert too: revoke again any token
+revoked since the backup.
+
+### Before every upgrade: back up
+
+- **SQLite** (chart default and `deploy/k8s/`). Stops the gateway for the copy, then starts it again:
+
+  ```bash
+  scripts/gateway-db.sh backup atlas-pre-upgrade.tar
+  # real-Ceph manifest: NAMESPACE=rook-ceph DEPLOY=atlas-gateway-ceph scripts/gateway-db.sh ...
+  ```
+
+  On a host deployed with `deploy-remote.sh`, run it there from `~/.deployment/atlas`, and keep the
+  file outside that directory (the next deploy deletes what it does not know).
+- **Postgres**: `pg_dump --format=custom --file atlas-pre-upgrade.dump "$ATLAS_DATABASE_URL"`.
+
+The optional self-state backup (`ATLAS_STATE_BACKUP_*`) also works if one of its objects predates
+the upgrade: for SQLite, save it as `atlas.db` and wrap it with `tar -cf backup.tar atlas.db`.
+
+### Roll back: Helm, SQLite
+
+```bash
+helm history atlas
+helm rollback atlas <revision>                       # the old pod crash-loops until the restore
+scripts/gateway-db.sh restore atlas-pre-upgrade.tar  # leaves the gateway stopped
+kubectl -n zyvor-system scale deploy atlas-gateway --replicas=1
+```
+
+The restore keeps the replaced database on the volume under `replaced-<time>/`.
+
+### Roll back: Postgres
+
+Stop the gateway (`kubectl -n zyvor-system scale deploy atlas-gateway --replicas=0`), drop and
+recreate the Atlas database, **empty** and with the same owner (restoring over the upgraded one
+would leave the newer tables behind), run
+`pg_restore --no-owner --exit-on-error -d "$ATLAS_DATABASE_URL" atlas-pre-upgrade.dump` as the
+Atlas database user, then `helm rollback` and scale back to the old replica count. With several
+replicas, stop all of them first: any old-build pod that restarts after the upgrade fails the same
+way.
+
+### Roll back: `deploy-remote.sh` / `deploy-ceph-gateway-remote.sh` hosts
+
+Both build one tag (`:dev`, `:ceph`), so `kubectl rollout undo` runs the **new** image again;
+`deploy-remote.sh --rollback` therefore refuses. Instead: on the host,
+`scripts/gateway-db.sh restore <backup>` (skip if the migration numbers match), then check out the
+previous revision locally and run the same deploy script from it.
 
 ## Standard procedures
-- **Rolling upgrade**: `GET /upgrade/preflight` → if `ready:false`, `POST /maintenance {paused:true}`
+- **Rolling upgrade**: back up the database ([above](#before-every-upgrade-back-up)) → `GET /upgrade/preflight` → if `ready:false`, `POST /maintenance {paused:true}`
   and let jobs drain → `scripts/deploy-remote.sh <host> <user>` (auto-gates + rollout-restarts) →
-  `POST /maintenance {paused:false}`. Bad upgrade → `scripts/deploy-remote.sh <host> <user> --rollback`.
+  `POST /maintenance {paused:false}`. Bad upgrade → [Rolling back the gateway](#rolling-back-the-gateway).
 - **Backend maintenance**: `POST /backends/{id}/cordon` → drain → do the work → `/uncordon`.
 - **Leaked credential**: `POST /auth/tokens/{jti}/revoke` (find the jti via the issue response or audit).
 - **Stalled migration**: alert fires on `CDC replication error` → `POST …/cdc/restart` (or wait for the

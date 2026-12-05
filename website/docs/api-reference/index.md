@@ -278,7 +278,7 @@ Run the alert rules on demand (also runs every `ATLAS_MONITOR_INTERVAL_SECS`).
   exists (dangling catalog rows). Clean each via `DELETE /backups/{id}`.
 - `GET /api/atlas/v1/upgrade/preflight` — health-gated "safe to upgrade?" verdict: no HEALTH_ERR
   cluster, no open critical alerts, no in-flight jobs, no lagging CDC → `{ "ready": bool, "checks":
-  [...], "blockers": [...] }`. `scripts/deploy-remote.sh` gates on this (and supports `--rollback`).
+  [...], "blockers": [...] }`. `scripts/deploy-remote.sh` gates on this.
 
 ### Cross-cluster DR (RBD mirroring, admin, day-2)
 > Control-plane catalog + hardened failover API. One-way and two-way (`rx-tx`) `rbd mirror` with

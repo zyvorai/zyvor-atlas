@@ -288,7 +288,8 @@ runbook; summary:
 - **DataBridge self-heal**: `POST /databridge/plans/{id}/cdc/restart` + reconciler auto-restart
   (bounded, 3×) for a stalled CDC stream.
 - **Upgrade pre-flight + rollback**: `GET /upgrade/preflight` gates `deploy-remote.sh`/
-  `deploy-ceph-gateway-remote.sh`; `--rollback` reverts via `kubectl rollout undo`.
+  `deploy-ceph-gateway-remote.sh`. Rollback across a schema migration needs the pre-upgrade
+  database backup (`docs/DAY2.md`); the earlier `--rollback` (`kubectl rollout undo`) is refused.
 - **Cross-cluster DR scaffolding**: peers/mirrors catalog, enable/disable/promote/demote (role
   guards + `force`), preflight checklist, one-click failover runbook (`confirm`/`force`), RPO
   recording. Verified live (control-plane guards + preflight blockers + forced override) against

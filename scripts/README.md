@@ -62,7 +62,6 @@ same-tag `:dev` image actually rolls out) → verify `/health` + `/storage-class
 scripts/deploy-remote.sh <host> <user>                  # e.g. 212.8.248.187 sus
 scripts/deploy-remote.sh <host> <user> --with-ceph      # also run the Rook Ceph lab (DESTRUCTIVE: consumes a disk)
 scripts/deploy-remote.sh <host> <user> --with-k3s-disk  # move the k3s data-dir onto a carved partition
-scripts/deploy-remote.sh <host> <user> --rollback       # revert the gateway to its previous revision (rollout undo)
 scripts/deploy-remote.sh <host> <user> --force          # deploy even if GET /upgrade/preflight reports blockers
 ```
 
@@ -73,6 +72,16 @@ critical alerts / in-flight jobs / lagging CDC) — pass `--force` to override, 
 Needs local `ssh`+`rsync` and remote `podman`+`k3s`+`kubectl`. The built image runs **default cargo
 features** (real Postgres/MySQL/MariaDB + fake for all); SQL Server/Oracle/MongoDB real connectors and
 `kafka-lag` need their features added to the `Dockerfile` build.
+
+There is no `--rollback` (it is refused). Back up first with `scripts/gateway-db.sh backup` and see
+[Rolling back the gateway](../docs/DAY2.md#rolling-back-the-gateway).
+
+## `gateway-db.sh` — back up and restore the gateway's SQLite database on Kubernetes
+```bash
+scripts/gateway-db.sh backup  atlas-pre-upgrade.tar   # stops the gateway, copies, starts it again
+scripts/gateway-db.sh restore atlas-pre-upgrade.tar   # stops it, restores, leaves it stopped
+```
+`NAMESPACE`, `DEPLOY`, `KUBECTL` and `HELPER_IMAGE` select the target.
 
 ## `deploy-ceph-gateway-remote.sh` — real-Ceph gateway on a remote k3s host
 

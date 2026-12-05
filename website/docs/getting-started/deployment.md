@@ -70,8 +70,9 @@ Do not deploy the floating `:latest` tag. What that build is allowed to claim is
 
 Optional flags: `--with-ceph` (also runs `deploy/rook-ceph-lab/up.sh` on the remote — destructive
 to an empty disk, off by default), `--with-k3s-disk` (moves the k3s data-dir onto the disk carved
-by `resize-osd.sh`, off by default), `--rollback` (skip build/deploy and `kubectl rollout undo` the
-gateway Deployment to its previous ReplicaSet — for a bad upgrade).
+by `resize-osd.sh`, off by default). `--rollback` is refused: `kubectl rollout undo` cannot bring back
+the previous `:dev` build, and an older gateway does not start on a migrated database. Back up before
+upgrading and see [Rolling back the gateway](../control-plane/day-2-operations.md#rolling-back-the-gateway).
 
 ## 2. Stand up Rook Ceph (single-node lab)
 
@@ -218,9 +219,10 @@ stays the default; see [HA.md](../control-plane/ha.md)).
 - **Graceful shutdown** — REST + gRPC drain on `SIGTERM` (`terminationGracePeriodSeconds: 30`).
 - **Liveness vs readiness** — `/livez` vs `/readyz` (DB + backend driver + worker heartbeats).
 - **Self-state backup** — optional SQLite → S3/RGW via `ATLAS_STATE_BACKUP_*` (off by default).
-- **Gated rollout + rollback** — `deploy-remote.sh`/`deploy-ceph-gateway-remote.sh` check
-  `GET /upgrade/preflight` before rolling out (no HEALTH_ERR cluster / open critical alerts /
-  in-flight jobs / lagging CDC), and support `--rollback` (`kubectl rollout undo`) for a bad upgrade.
+- **Gated rollout** — `deploy-remote.sh` checks `GET /upgrade/preflight` before rolling out (no
+  HEALTH_ERR cluster / open critical alerts / in-flight jobs / lagging CDC). Rolling back across a
+  database migration needs the pre-upgrade backup; `kubectl rollout undo` or `helm rollback` alone
+  leaves the gateway crash-looping. See [Rolling back the gateway](../control-plane/day-2-operations.md#rolling-back-the-gateway).
 - **Wedged job escape hatch** — `POST /jobs/{id}/cancel` frees the single-worker queue from a job
   stuck inside a hung `ceph`/`rbd` call instead of waiting out `ATLAS_JOB_TIMEOUT_SECS`. See
   [DAY2.md](../control-plane/day-2-operations.md).
