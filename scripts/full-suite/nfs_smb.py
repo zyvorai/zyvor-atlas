@@ -155,15 +155,26 @@ def nfs(image, root, c, containers):
             if vers == "4.2":
                 git_fsck(share, "NFS 4.2")
                 flocks(share, native, "NFS 4.2")
-                with open(share / "held", "w") as f:
-                    f.write("before restart;")
-                    f.flush()
-                    os.fsync(f.fileno())
-                    must("docker", "restart", "-t", "90", gw.name, timeout=200)
+                # A hard mount, as the chart README's: a soft one may give up by itself.
+                held = root / "nfshard"
+                p = mnt("127.0.0.1:/team", held, "nfs", "vers=4.2,hard")
+                if R.ok("NFS: second, hard mount", p.returncode == 0, p.stderr):
+                    code = ("import os,subprocess\n"
+                            f"f=open({str(held / 'held')!r},'w')\n"
+                            "f.write('before restart;'); f.flush(); os.fsync(f.fileno())\n"
+                            f"subprocess.run(['docker','restart','-t','90',{gw.name!r}],check=True,capture_output=True)\n"
+                            "f.write('after restart'); f.flush(); os.fsync(f.fileno()); f.close()\n")
+                    try:
+                        r = run("python3", "-c", code, timeout=300)
+                        detail = r.stderr[-600:]
+                    except subprocess.TimeoutExpired:
+                        r, detail = None, "still blocked after 300 s"
                     gw.listening(2049)
-                    f.write("after restart")
-                R.ok("NFS: an open file survives a gateway restart",
-                     (native / "held").read_text() == "before restart;after restart", (native / "held").read_text())
+                    R.ok("NFS: an open file survives a gateway restart (docs/NATIVE_NFS.md)",
+                         r is not None and r.returncode == 0
+                         and (native / "held").read_text() == "before restart;after restart",
+                         (detail, (native / "held").read_text() if (native / "held").exists() else None))
+                    umount(held)
                 old = c.wait_leader()
                 c.kill(old)
                 (share / "during-failover").write_bytes(b"f" * (4 << 20))
@@ -262,7 +273,11 @@ def smb(image, root, c, containers):
         p = mnt("//127.0.0.1/team", share, "cifs", opts)
         if R.ok("SMB: kernel mount.cifs 3.1.1", p.returncode == 0, p.stderr):
             work = share / "cifs-work"
-            work.mkdir()
+            # Both sides write here: alice's uid through CIFS, this user on the native mount.
+            (native / "cifs-work").mkdir()
+            os.chmod(native / "cifs-work", 0o777)
+            (native / "cifs-work" / "lockfile").touch()
+            os.chmod(native / "cifs-work" / "lockfile", 0o666)
             files(work, native / "cifs-work", "CIFS")
             git_fsck(work, "CIFS")
             flocks(work, native / "cifs-work", "CIFS")
