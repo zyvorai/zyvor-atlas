@@ -13,11 +13,35 @@ custom_edit_url: "https://github.com/zyvorai/zyvor-atlas/edit/main/docs/GETTING_
 
 ## Prerequisites
 
+Exact install commands for Ubuntu/Debian, Fedora, the RHEL 9 family and macOS are in the
+[README](https://github.com/zyvorai/zyvor-atlas/blob/main/README.md#from-source), together with the container and Helm installs.
+
 - Rust: the toolchain is pinned in `rust-toolchain.toml`; rustup selects it automatically.
+- A C/C++ compiler, `make` and CMake.
 - `protoc` (`protobuf-compiler`): the gRPC crates compile `.proto` files at build time.
 - Node.js and npm to build the console (`make run` runs `make ui` first; version in `crates/atlas-gateway/ui/.nvmrc`).
+  Use npm 11 or later: older distribution packages of Node.js are too old.
 - No database server needed — Atlas uses **SQLite** (file created automatically).
 - No Kubernetes/Ceph needed for the fake path.
+
+### Optional packages
+
+Install these only for the feature named. A default build and the fake drivers need none of them.
+
+| For | Ubuntu / Debian | Fedora |
+|---|---|---|
+| `kafka-lag` cargo feature (`atlas-databridge`) | `libcurl4-openssl-dev` | `libcurl-devel` |
+| Mounting a native filesystem (`atlas-native-fuse --features fuse`, Linux) | `fuse3` | `fuse3` |
+| `atlas-native-ublk --features ublk` (Linux) | `clang libclang-dev` | `clang clang-devel` |
+| `atlas-io --features bpf` (Linux) | `clang libbpf-dev` | `clang libbpf-devel` |
+| `rdma` cargo feature (Linux, see [NATIVE_FS.md](../atlas-native/filesystem.md)) | `libibverbs-dev clang libclang-dev` | `rdma-core-devel clang-devel` |
+| Real Ceph driver (`ceph`, `rbd`) | `ceph-common` | `ceph-common` |
+| Real ZFS driver (`zpool`, `zfs`) | `zfsutils-linux` (Debian: enable `contrib`) | [OpenZFS repository](https://openzfs.github.io/openzfs-docs/Getting%20Started/Fedora/index.html) |
+| Real NFS driver (`showmount`) | `nfs-common` | `nfs-utils` |
+
+Match the `ceph-common` major version to your cluster; the distribution package may differ from
+the Squid client in `Dockerfile.ceph`. The `oracle` DataBridge feature builds without extra packages
+but needs Oracle Instant Client at run time.
 
 ## Build
 
@@ -66,6 +90,21 @@ curl -s localhost:5110/api/atlas/v1/pools | jq
 
 Expected fake inventory: 3 pools (`rbd-nvme-prod`, `cephfs-data0`, `.rgw.root`),
 2 volumes, 6 OSDs.
+
+## Sign in from the CLI or API
+
+When authentication is on (the [container and Helm installs](https://github.com/zyvorai/zyvor-atlas/blob/main/README.md#install)), exchange the
+admin password for a token. Set `ATLAS_ADMIN_PASSWORD` in your shell to that password first.
+
+```bash
+curl -s -H 'Content-Type: application/json' \
+  -d "{\"username\":\"admin\",\"password\":\"$ATLAS_ADMIN_PASSWORD\"}" \
+  http://127.0.0.1:5110/api/atlas/v1/auth/login
+export ATLAS_TOKEN='<the "token" field of the answer>'
+cargo run -p atlasctl -- volumes        # atlasctl reads ATLAS_TOKEN
+```
+
+The container image also ships the CLI: `docker exec -e ATLAS_TOKEN atlas atlasctl volumes`.
 
 ## Point the live k8s driver at a cluster
 

@@ -24,7 +24,7 @@
 
 **4 backends + Native** · **150+ REST endpoints** · **REST · gRPC · SSE** · **Two-way DR, clean failback** · **6 DB engines in DataBridge**
 
-[**Quickstart**](#quickstart) · [**Docs**](https://zyvorai.github.io/zyvor-atlas/) · [**Architecture**](docs/ARCHITECTURE.md) · [**API**](docs/API.md) · [**DR**](docs/DR.md) · [**Status**](docs/STATUS.md) · [**atlasctl**](docs/ATLASCTL.md) · [**Configuration**](docs/CONFIGURATION.md)
+[**Install**](#install) · [**Docs**](https://zyvorai.github.io/zyvor-atlas/) · [**Architecture**](docs/ARCHITECTURE.md) · [**API**](docs/API.md) · [**DR**](docs/DR.md) · [**Status**](docs/STATUS.md) · [**atlasctl**](docs/ATLASCTL.md) · [**Configuration**](docs/CONFIGURATION.md)
 
 </div>
 
@@ -133,15 +133,123 @@ What exists today: heuristic I/O shape labels per device from the eBPF sensor (`
 
 Full tour: [Gallery](https://zyvorai.github.io/zyvor-atlas/gallery). Screenshots show the console running in the lab with demo data: the Ceph, NFS, ZFS and database sources are Atlas's fake drivers.
 
-## Quickstart
+## Install
 
-Building from source needs the Rust toolchain pinned in [`rust-toolchain.toml`](rust-toolchain.toml) (rustup picks it up), `protoc` (`protobuf-compiler`) and Node.js with npm for the console (version in [`.nvmrc`](crates/atlas-gateway/ui/.nvmrc)).
+Three ways to run the gateway (REST, gRPC and the console). All three start with the fake Ceph driver, so no storage cluster is needed.
+
+> **Published images:** `0.13.4`, the newest tag, is **amd64 only**, and run without settings it **starts with authentication off**: anyone who can reach the port can use the whole API. Keep the three `ATLAS_*` settings below. Images released after 0.13.4 with [#528](https://github.com/zyvorai/zyvor-atlas/pull/528) turn authentication on themselves and refuse to start without the two secrets; the same commands work. Do not deploy `:latest`.
+
+### Container image
+
+Needs Docker and `openssl`:
 
 ```bash
-make run          # builds the console, then runs the gateway with a fake Ceph driver; no cluster needed
-# Console: http://127.0.0.1:5110  (plain HTTP on loopback). The console always shows its sign-in page: use
-# admin / Admin@321, the development default. The API asks for a token only when ATLAS_AUTH_REQUIRED is on.
+sudo apt-get update && sudo apt-get install -y docker.io openssl                  # Ubuntu / Debian
+sudo dnf install -y moby-engine openssl && sudo systemctl enable --now docker     # Fedora
+brew install colima docker && colima start                                        # macOS (Homebrew)
 ```
+
+Run this once and keep `~/atlas.env`; it holds the generated secrets. On Linux, put `sudo` before `docker` unless your user is in the `docker` group. On Apple Silicon, add `--platform linux/amd64`.
+
+```bash
+(umask 077; cat > ~/atlas.env <<EOF
+ATLAS_AUTH_REQUIRED=1
+ATLAS_JWT_SECRET=$(openssl rand -hex 32)
+ATLAS_ADMIN_PASSWORD=$(openssl rand -hex 16)
+EOF
+)
+docker run -d --name atlas --env-file ~/atlas.env \
+  -p 127.0.0.1:5110:5110 -v atlas-data:/var/lib/atlas \
+  ghcr.io/zyvorai/atlas:0.13.4
+```
+
+`ghcr.io/zyvorai/atlas-ceph` is the same gateway with the Ceph client, for a [real cluster](docs/DEPLOYMENT.md).
+
+### Kubernetes (Helm)
+
+Needs a cluster with amd64 nodes (for `0.13.4`) and a default StorageClass, `kubectl`, `git` and Helm:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-4 | bash   # Ubuntu / Debian
+sudo dnf install -y helm                                                                # Fedora
+brew install helm kubectl                                                               # macOS
+```
+
+The chart is installed from a clone:
+
+```bash
+git clone https://github.com/zyvorai/zyvor-atlas && cd zyvor-atlas
+helm install atlas deploy/helm/atlas -n zyvor-system --create-namespace \
+  --set namespace.create=false --set auth.createSecret=true --set service.type=ClusterIP \
+  --set image.repository=ghcr.io/zyvorai/atlas --set image.tag=0.13.4
+kubectl -n zyvor-system rollout status deploy/atlas-gateway
+kubectl -n zyvor-system port-forward svc/atlas-gateway 5110:5110
+```
+
+`auth.createSecret=true` generates the secrets but also leaves them in the Helm release history; beyond a trial, create the Secret yourself ([chart guide](deploy/helm/atlas/README.md)).
+
+### From source
+
+You need a C/C++ toolchain, `make`, CMake, `protoc`, Node.js 24 with npm 11 ([`.nvmrc`](crates/atlas-gateway/ui/.nvmrc)) and rustup, which picks up the Rust version pinned in [`rust-toolchain.toml`](rust-toolchain.toml). No database server is needed (SQLite).
+
+**Ubuntu / Debian**
+
+```bash
+sudo apt-get update
+sudo apt-get install -y build-essential cmake pkg-config protobuf-compiler git curl ca-certificates openssl
+curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash -
+sudo apt-get install -y nodejs
+```
+
+**Fedora**
+
+```bash
+sudo dnf install -y gcc gcc-c++ make cmake pkgconf-pkg-config protobuf-compiler git curl openssl nodejs24 nodejs24-npm
+```
+
+**RHEL 9 family** (Rocky, Alma; on RHEL itself enable CodeReady Builder with `subscription-manager`)
+
+```bash
+sudo dnf install -y dnf-plugins-core && sudo dnf config-manager --set-enabled crb
+sudo dnf install -y gcc gcc-c++ make cmake pkgconf-pkg-config protobuf-compiler git openssl
+curl -fsSL https://rpm.nodesource.com/setup_24.x | sudo bash -
+sudo dnf install -y nodejs
+```
+
+**macOS** (Xcode Command Line Tools and [Homebrew](https://brew.sh))
+
+```bash
+xcode-select --install          # skip if already installed
+brew install protobuf cmake node@24
+export PATH="$(brew --prefix node@24)/bin:$PATH"
+```
+
+**All of them:** install Rust, then build and run.
+
+```bash
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+. "$HOME/.cargo/env"
+git clone https://github.com/zyvorai/zyvor-atlas && cd zyvor-atlas
+export ATLAS_ADMIN_PASSWORD="$(openssl rand -base64 18)"; echo "$ATLAS_ADMIN_PASSWORD"
+make run          # builds the console, then runs the gateway on 127.0.0.1:5110
+cargo install --locked --path crates/atlasctl      # optional CLI; run it in a second shell
+```
+
+FUSE, eBPF, the real Ceph, ZFS and NFS drivers and other optional features need [more packages](docs/GETTING_STARTED.md#optional-packages).
+
+### First sign-in
+
+Open <http://127.0.0.1:5110> and sign in as `admin`. The password is:
+
+| Install | Password |
+|---|---|
+| Container | `grep ADMIN_PASSWORD ~/atlas.env` |
+| Helm | `kubectl -n zyvor-system get secret atlas-gateway-auth -o jsonpath='{.data.admin-password}' \| base64 -d; echo` |
+| Source | the value printed by the `export` line above |
+
+A source run listens on loopback only and leaves the API itself open. CLI and API tokens: [Getting started](docs/GETTING_STARTED.md#sign-in-from-the-cli-or-api).
+
+### Atlas Native
 
 Atlas Native on Kubernetes: the chart's default images (`ghcr.io/zyvorai/atlas-native-*`) cannot currently be pulled anonymously, so build them first ([`Dockerfile.native`](Dockerfile.native) for the node), make them available to your cluster, and point the chart at them:
 
