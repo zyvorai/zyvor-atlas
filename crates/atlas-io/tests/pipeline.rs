@@ -47,9 +47,15 @@ async fn http_histograms_and_rca() {
         .unwrap();
     let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     let series = v.as_array().unwrap();
-    assert!(!series.is_empty(), "the fake source's I/O shows up as heatmap columns");
+    assert!(
+        !series.is_empty(),
+        "the fake source's I/O shows up as heatmap columns"
+    );
     assert_eq!(series[0]["column_secs"], 60);
-    assert!(!series[0]["columns"][0]["buckets"].as_array().unwrap().is_empty());
+    assert!(!series[0]["columns"][0]["buckets"]
+        .as_array()
+        .unwrap()
+        .is_empty());
 
     let res = app
         .clone()

@@ -1423,32 +1423,55 @@ async fn mcp_list_tools_page_with_a_total() {
     assert_eq!(all.as_array().unwrap().len(), 3, "{t}");
 
     // Paged: the total counts only this tenant's rows.
-    let (err, t) = call("list_buckets", json!({ "limit": 2, "offset": 1 })).await.unwrap();
+    let (err, t) = call("list_buckets", json!({ "limit": 2, "offset": 1 }))
+        .await
+        .unwrap();
     assert_ne!(err, Some(true), "{t}");
     let v: Value = serde_json::from_str(&t).unwrap();
-    assert_eq!((v["total"].as_u64(), v["offset"].as_u64()), (Some(3), Some(1)), "{t}");
+    assert_eq!(
+        (v["total"].as_u64(), v["offset"].as_u64()),
+        (Some(3), Some(1)),
+        "{t}"
+    );
     assert_eq!(v["items"].as_array().unwrap().len(), 2, "{t}");
 
     // Only an offset: `limit` is the effective default (1000), not null.
     let (_, t) = call("list_buckets", json!({ "offset": 1 })).await.unwrap();
     let v: Value = serde_json::from_str(&t).unwrap();
-    assert_eq!((v["total"].as_u64(), v["limit"].as_u64()), (Some(3), Some(1000)), "{t}");
+    assert_eq!(
+        (v["total"].as_u64(), v["limit"].as_u64()),
+        (Some(3), Some(1000)),
+        "{t}"
+    );
     assert_eq!(v["items"].as_array().unwrap().len(), 2, "{t}");
     let (_, t) = call("list_jobs", json!({ "offset": 2 })).await.unwrap();
     let v: Value = serde_json::from_str(&t).unwrap();
-    assert_eq!((v["limit"].as_u64(), v["items"].as_array().map(Vec::len)), (Some(100), Some(1)), "{t}");
+    assert_eq!(
+        (v["limit"].as_u64(), v["items"].as_array().map(Vec::len)),
+        (Some(100), Some(1)),
+        "{t}"
+    );
 
     let (_, t) = call("list_jobs", json!({ "limit": 2 })).await.unwrap();
     let v: Value = serde_json::from_str(&t).unwrap();
     assert_eq!(v["items"].as_array().unwrap().len(), 2, "{t}");
-    let (_, t) = call("list_jobs", json!({ "state": "pending", "limit": 10, "offset": 1 }))
-        .await
-        .unwrap();
+    let (_, t) = call(
+        "list_jobs",
+        json!({ "state": "pending", "limit": 10, "offset": 1 }),
+    )
+    .await
+    .unwrap();
     let v: Value = serde_json::from_str(&t).unwrap();
     let total = v["total"].as_u64().unwrap();
     assert!(total >= 2, "{t}");
-    assert_eq!(v["items"].as_array().unwrap().len() as u64, total - 1, "{t}");
-    let (_, t) = call("list_jobs", json!({ "state": "failed" })).await.unwrap();
+    assert_eq!(
+        v["items"].as_array().unwrap().len() as u64,
+        total - 1,
+        "{t}"
+    );
+    let (_, t) = call("list_jobs", json!({ "state": "failed" }))
+        .await
+        .unwrap();
     assert_eq!(serde_json::from_str::<Value>(&t).unwrap(), json!([]), "{t}");
 
     let (_, t) = call("list_snapshots", json!({ "limit": 5 })).await.unwrap();

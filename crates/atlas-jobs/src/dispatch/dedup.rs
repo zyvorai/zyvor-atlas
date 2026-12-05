@@ -158,7 +158,11 @@ mod tests {
     }
 
     async fn state_of(pool: &AnyPool, id: &str) -> String {
-        atlas_inventory::jobs::get_job(pool, id).await.unwrap().unwrap().state
+        atlas_inventory::jobs::get_job(pool, id)
+            .await
+            .unwrap()
+            .unwrap()
+            .state
     }
 
     async fn wait_until<F: Fn() -> bool>(what: &str, f: F) {
@@ -174,15 +178,28 @@ mod tests {
     #[tokio::test]
     async fn the_heartbeat_touches_a_running_job_and_stops_with_the_dispatch() {
         let pool = migrated_pool().await;
-        atlas_inventory::jobs::insert_job(&pool, "j_beat", "t", "dedup.estimate", "me", &serde_json::json!({}), None)
+        atlas_inventory::jobs::insert_job(
+            &pool,
+            "j_beat",
+            "t",
+            "dedup.estimate",
+            "me",
+            &serde_json::json!({}),
+            None,
+        )
+        .await
+        .unwrap();
+        atlas_inventory::jobs::set_state(&pool, "j_beat", "running", 0)
             .await
             .unwrap();
-        atlas_inventory::jobs::set_state(&pool, "j_beat", "running", 0).await.unwrap();
 
         let beat = start_heartbeat(pool.clone(), "j_beat".into(), Duration::from_millis(40));
         let mut seen = None;
         for _ in 0..100 {
-            let job = atlas_inventory::jobs::get_job(&pool, "j_beat").await.unwrap().unwrap();
+            let job = atlas_inventory::jobs::get_job(&pool, "j_beat")
+                .await
+                .unwrap()
+                .unwrap();
             if job.result["phase"] == "scanning" {
                 seen = Some(job.result);
                 break;
@@ -195,10 +212,19 @@ mod tests {
         // Dropping the guard (cancel, timeout, finish) ends it: the row stops moving.
         drop(beat);
         tokio::time::sleep(Duration::from_millis(120)).await;
-        let a = atlas_inventory::jobs::get_job(&pool, "j_beat").await.unwrap().unwrap();
+        let a = atlas_inventory::jobs::get_job(&pool, "j_beat")
+            .await
+            .unwrap()
+            .unwrap();
         tokio::time::sleep(Duration::from_millis(200)).await;
-        let b = atlas_inventory::jobs::get_job(&pool, "j_beat").await.unwrap().unwrap();
-        assert_eq!(a.updated_at, b.updated_at, "the heartbeat kept running after it was dropped");
+        let b = atlas_inventory::jobs::get_job(&pool, "j_beat")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            a.updated_at, b.updated_at,
+            "the heartbeat kept running after it was dropped"
+        );
     }
 
     #[tokio::test]
@@ -207,11 +233,17 @@ mod tests {
         let started = Arc::new(AtomicBool::new(false));
         let dropped = Arc::new(AtomicBool::new(false));
         let registry = Arc::new(DriverRegistry::new());
-        registry.register(Arc::new(SlowDriver { started: started.clone(), dropped: dropped.clone() }));
+        registry.register(Arc::new(SlowDriver {
+            started: started.clone(),
+            dropped: dropped.clone(),
+        }));
         let engine = JobEngine::start_with(
             pool.clone(),
             None,
-            JobEngineOptions { poll_secs: 0, ..JobEngineOptions::default() },
+            JobEngineOptions {
+                poll_secs: 0,
+                ..JobEngineOptions::default()
+            },
         );
         engine.set_driver_registry(registry);
 
@@ -265,12 +297,23 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        assert_eq!(state_of(&pool, "j_quick").await, "failed", "the shared worker was blocked by the scan");
-        assert_eq!(state_of(&pool, "j_scan").await, "running", "the scan should still be running");
+        assert_eq!(
+            state_of(&pool, "j_quick").await,
+            "failed",
+            "the shared worker was blocked by the scan"
+        );
+        assert_eq!(
+            state_of(&pool, "j_scan").await,
+            "running",
+            "the scan should still be running"
+        );
 
         // Cancel drops the dispatch future, which is what kills zdb/rbd (`kill_on_drop`).
         assert!(engine.cancel_job("j_scan").await.unwrap());
-        wait_until("the driver future to be dropped", || dropped.load(Ordering::SeqCst)).await;
+        wait_until("the driver future to be dropped", || {
+            dropped.load(Ordering::SeqCst)
+        })
+        .await;
         for _ in 0..100 {
             if state_of(&pool, "j_scan").await != "running" {
                 break;
@@ -305,7 +348,10 @@ mod tests {
             block_size: 4096,
             max_secs: 600,
         };
-        owner.enqueue("j_long", "t", "me", spec, None).await.unwrap();
+        owner
+            .enqueue("j_long", "t", "me", spec, None)
+            .await
+            .unwrap();
         wait_until("the scan to start", || started.load(Ordering::SeqCst)).await;
 
         let _watcher = JobEngine::start_with(pool.clone(), None, options);

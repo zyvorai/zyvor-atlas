@@ -180,7 +180,10 @@ pub trait StorageDriver: Send + Sync {
     }
     /// `ceph osd ok-to-stop` — whether stopping these OSDs together leaves every PG available.
     /// The result carries `ok_to_stop` (bool) and, from Ceph, the PG counts behind the answer.
-    async fn ceph_osd_ok_to_stop(&self, _osd_ids: &[i64]) -> Result<serde_json::Value, DriverError> {
+    async fn ceph_osd_ok_to_stop(
+        &self,
+        _osd_ids: &[i64],
+    ) -> Result<serde_json::Value, DriverError> {
         Err(DriverError::NotImplemented("ceph_osd_ok_to_stop"))
     }
     /// `ceph device ls -f json` — every drive Ceph tracks, where it sits, which daemons use it and,

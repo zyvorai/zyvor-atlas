@@ -83,9 +83,12 @@ async fn spawn() -> (SocketAddr, sqlx::AnyPool) {
     (addr, pool)
 }
 
-
 async fn total(r: &reqwest::Response) -> usize {
-    r.headers()["x-total-count"].to_str().unwrap().parse().unwrap()
+    r.headers()["x-total-count"]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap()
 }
 
 #[tokio::test]
@@ -108,13 +111,25 @@ async fn volumes_page_with_total_count() {
     assert_eq!(total(&r).await, 5);
     assert_eq!(r.json::<Vec<Value>>().await.unwrap().len(), 5);
 
-    let r = c.get(format!("{base}/volumes?limit=2&offset=1")).send().await.unwrap();
+    let r = c
+        .get(format!("{base}/volumes?limit=2&offset=1"))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(total(&r).await, 5);
     assert_eq!(r.json::<Vec<Value>>().await.unwrap().len(), 2);
 
-    let r = c.get(format!("{base}/volumes?limit=0")).send().await.unwrap();
+    let r = c
+        .get(format!("{base}/volumes?limit=0"))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(r.status(), 400);
-    let r = c.get(format!("{base}/volumes?offset=-1")).send().await.unwrap();
+    let r = c
+        .get(format!("{base}/volumes?offset=-1"))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(r.status(), 400);
 }
 
@@ -123,13 +138,25 @@ async fn snapshots_and_jobs_accept_paging() {
     let (addr, _pool) = spawn().await;
     let base = format!("http://{addr}/api/atlas/v1");
     let c = reqwest::Client::new();
-    let r = c.get(format!("{base}/snapshots?limit=1")).send().await.unwrap();
+    let r = c
+        .get(format!("{base}/snapshots?limit=1"))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(r.status(), 200);
     assert_eq!(total(&r).await, 0);
-    let r = c.get(format!("{base}/jobs?limit=5&state=succeeded")).send().await.unwrap();
+    let r = c
+        .get(format!("{base}/jobs?limit=5&state=succeeded"))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(r.status(), 200);
     assert!(r.headers().contains_key("x-total-count"));
-    let r = c.get(format!("{base}/jobs?limit=5000")).send().await.unwrap();
+    let r = c
+        .get(format!("{base}/jobs?limit=5000"))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(r.status(), 400);
 }
 
@@ -164,7 +191,11 @@ async fn walk(c: &reqwest::Client, path: &str, size: usize) -> Vec<String> {
 
 fn assert_exact(walked: &[String], expect: usize, what: &str) {
     let uniq: HashSet<&String> = walked.iter().collect();
-    assert_eq!(walked.len(), expect, "{what}: a row was skipped or repeated");
+    assert_eq!(
+        walked.len(),
+        expect,
+        "{what}: a row was skipped or repeated"
+    );
     assert_eq!(uniq.len(), expect, "{what}: duplicate across pages");
 }
 
@@ -214,8 +245,16 @@ async fn identical_created_at_and_name_page_without_duplicates_or_skips() {
         .unwrap();
     }
     for size in [1, 3, 4, 11] {
-        assert_exact(&walk(&c, &format!("{base}/volumes"), size).await, 11, "volumes");
-        assert_exact(&walk(&c, &format!("{base}/snapshots"), size).await, 11, "snapshots");
+        assert_exact(
+            &walk(&c, &format!("{base}/volumes"), size).await,
+            11,
+            "volumes",
+        );
+        assert_exact(
+            &walk(&c, &format!("{base}/snapshots"), size).await,
+            11,
+            "snapshots",
+        );
         assert_exact(&walk(&c, &format!("{base}/jobs"), size).await, 11, "jobs");
         assert_exact(
             &walk(&c, &format!("{base}/jobs?state=succeeded"), size).await,
@@ -231,9 +270,10 @@ async fn identical_created_at_and_name_page_without_duplicates_or_skips() {
     // Buckets (inventory level; the REST list is unpaged).
     let mut seen = Vec::new();
     for page in 0..4 {
-        let (rows, total) = atlas_inventory::buckets::list_buckets_page(&pool, Some("t"), Some(3), page * 3)
-            .await
-            .unwrap();
+        let (rows, total) =
+            atlas_inventory::buckets::list_buckets_page(&pool, Some("t"), Some(3), page * 3)
+                .await
+                .unwrap();
         assert_eq!(total, 11);
         seen.extend(rows.into_iter().map(|b| b.id));
     }
@@ -260,15 +300,31 @@ async fn jobs_total_is_the_true_total_and_respects_the_state_filter() {
     let r = c.get(format!("{base}/jobs?limit=2")).send().await.unwrap();
     assert_eq!(total(&r).await, 7);
     assert_eq!(ids(r).await.len(), 2);
-    let r = c.get(format!("{base}/jobs?limit=2&offset=1")).send().await.unwrap();
+    let r = c
+        .get(format!("{base}/jobs?limit=2&offset=1"))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(total(&r).await, 7);
-    let r = c.get(format!("{base}/jobs?state=succeeded&limit=1")).send().await.unwrap();
+    let r = c
+        .get(format!("{base}/jobs?state=succeeded&limit=1"))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(total(&r).await, 5);
-    let r = c.get(format!("{base}/jobs?state=failed&offset=100")).send().await.unwrap();
+    let r = c
+        .get(format!("{base}/jobs?state=failed&offset=100"))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(total(&r).await, 2);
     assert!(ids(r).await.is_empty());
     // Volumes with a filter: total counts only matching rows.
-    let r = c.get(format!("{base}/volumes?state=nope&limit=2")).send().await.unwrap();
+    let r = c
+        .get(format!("{base}/volumes?state=nope&limit=2"))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(total(&r).await, 0);
 }
 
@@ -280,7 +336,11 @@ async fn oversized_offset_is_a_400() {
     let c = reqwest::Client::new();
     for path in ["volumes", "snapshots", "jobs"] {
         for off in ["1000001", "9223372036854775807"] {
-            let r = c.get(format!("{base}/{path}?offset={off}")).send().await.unwrap();
+            let r = c
+                .get(format!("{base}/{path}?offset={off}"))
+                .send()
+                .await
+                .unwrap();
             assert_eq!(r.status(), 400, "{path} offset={off}");
             let r = c
                 .get(format!("{base}/{path}?limit=1000&offset={off}"))
@@ -289,7 +349,11 @@ async fn oversized_offset_is_a_400() {
                 .unwrap();
             assert_eq!(r.status(), 400, "{path} limit+offset={off}");
         }
-        let r = c.get(format!("{base}/{path}?offset=1000000")).send().await.unwrap();
+        let r = c
+            .get(format!("{base}/{path}?offset=1000000"))
+            .send()
+            .await
+            .unwrap();
         assert_eq!(r.status(), 200, "{path} offset at the cap");
     }
 }

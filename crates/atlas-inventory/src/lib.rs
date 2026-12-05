@@ -1287,7 +1287,9 @@ pub async fn list_volumes_page(
 ) -> Result<(Vec<StorageVolume>, i64)> {
     let (limit, offset) = page_bounds(limit, offset);
     // The only interpolated text is the constant VOLUME_FILTER; all values are binds.
-    let count_sql = sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM storage_volumes {VOLUME_FILTER}"));
+    let count_sql = sqlx::AssertSqlSafe(format!(
+        "SELECT COUNT(*) FROM storage_volumes {VOLUME_FILTER}"
+    ));
     let total: i64 = sqlx::query_scalar(count_sql)
         .bind(state)
         .bind(state)

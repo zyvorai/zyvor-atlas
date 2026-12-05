@@ -8,7 +8,8 @@ use std::{net::TcpListener, time::Duration};
 
 use atlas_native::{
     data_node::{DataAuth, DataNodeServer, DataServe},
-    device::FileDevice, BlockStore, NativeError, RemoteDevice,
+    device::FileDevice,
+    BlockStore, NativeError, RemoteDevice,
 };
 
 #[test]
@@ -39,7 +40,8 @@ fn unauthenticated_client_is_rejected_and_a_bearer_is_accepted() {
         other => panic!("expected unauthenticated, got {other:?}"),
     }
 
-    let authed = RemoteDevice::new(n.local_addr(), Duration::from_secs(2)).with_bearer("data-token");
+    let authed =
+        RemoteDevice::new(n.local_addr(), Duration::from_secs(2)).with_bearer("data-token");
     assert_eq!(authed.len().unwrap(), 0);
 
     let wrong = RemoteDevice::new(n.local_addr(), Duration::from_secs(2)).with_bearer("nope");

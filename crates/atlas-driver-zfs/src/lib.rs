@@ -239,7 +239,9 @@ impl RealZfsDriver {
     /// `zpool list -Hp -o name,size,alloc` (local execution — see module doc for why). Errors
     /// (binary missing, no zpools importable) become `DriverError::Unreachable`, matching
     /// `RealCephDriver`'s convention of propagating rather than silently degrading.
-    async fn zpool_list(&self) -> Result<std::collections::HashMap<String, PoolCapacity>, DriverError> {
+    async fn zpool_list(
+        &self,
+    ) -> Result<std::collections::HashMap<String, PoolCapacity>, DriverError> {
         let output = tokio::process::Command::new("zpool")
             .args(["list", "-Hp", "-o", "name,size,alloc"])
             .kill_on_drop(true)
@@ -315,10 +317,7 @@ impl RealZfsDriver {
             .collect())
     }
 
-    fn cluster(
-        &self,
-        pools: &std::collections::HashMap<String, PoolCapacity>,
-    ) -> StorageCluster {
+    fn cluster(&self, pools: &std::collections::HashMap<String, PoolCapacity>) -> StorageCluster {
         let raw: i64 = pools.values().map(|p| p.size_bytes).sum();
         let used: i64 = pools.values().map(|p| p.alloc_bytes).sum();
         let any = !pools.is_empty();
@@ -362,7 +361,9 @@ impl StorageDriver for RealZfsDriver {
     ) -> Result<atlas_api_types::DedupEstimate, DriverError> {
         // Only pools this driver was configured with: the name goes straight to `zdb`.
         if !self.zpools.iter().any(|p| p == pool) {
-            return Err(DriverError::Backend(format!("not found: unknown zpool '{pool}'")));
+            return Err(DriverError::Backend(format!(
+                "not found: unknown zpool '{pool}'"
+            )));
         }
         let run = tokio::process::Command::new("zdb")
             .args(["-S", pool])
@@ -382,7 +383,11 @@ impl StorageDriver for RealZfsDriver {
             return Err(DriverError::Backend(format!("zdb -S {pool}: {stderr}")));
         }
         let sim = dedup::parse_zdb_simulation(&String::from_utf8_lossy(&output.stdout))?;
-        let alloc = self.zpool_list().await.ok().and_then(|m| m.get(pool).map(|c| c.alloc_bytes.max(0) as u64));
+        let alloc = self
+            .zpool_list()
+            .await
+            .ok()
+            .and_then(|m| m.get(pool).map(|c| c.alloc_bytes.max(0) as u64));
         Ok(dedup::estimate(&self.backend_id, pool, sim, alloc))
     }
 

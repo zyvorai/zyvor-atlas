@@ -288,7 +288,10 @@ fn dcp_is_refused_until_metadata_lands_then_sealed_locked_and_idempotent() {
     assert_eq!(dry.code, 0, "{}{}", dry.stdout, dry.stderr);
     assert_eq!(dry.json()["locked_until_unix"], until);
     assert!(
-        dry.json()["lock"].as_str().unwrap().contains("already locked"),
+        dry.json()["lock"]
+            .as_str()
+            .unwrap()
+            .contains("already locked"),
         "{}",
         dry.stdout
     );
@@ -299,11 +302,18 @@ fn dcp_is_refused_until_metadata_lands_then_sealed_locked_and_idempotent() {
         &["--preset", "dcp", "--lock-days", "30", "--dry-run"],
     );
     assert!(
-        dry_long.json()["lock"].as_str().unwrap().contains("would be locked"),
+        dry_long.json()["lock"]
+            .as_str()
+            .unwrap()
+            .contains("would be locked"),
         "{}",
         dry_long.stdout
     );
-    assert_eq!(snapshots_of(&vol)[0]["locked_until"], until, "dry run locks nothing");
+    assert_eq!(
+        snapshots_of(&vol)[0]["locked_until"],
+        until,
+        "dry run locks nothing"
+    );
 
     // A longer lock is a real extension: the call is made and the reported expiry moves out.
     let longer = seal(
@@ -313,7 +323,11 @@ fn dcp_is_refused_until_metadata_lands_then_sealed_locked_and_idempotent() {
         &["--preset", "dcp", "--lock-days", "5"],
     );
     assert_eq!(longer.code, 0, "{}{}", longer.stdout, longer.stderr);
-    assert!(longer.json()["lock"].get("skipped").is_none(), "{}", longer.stdout);
+    assert!(
+        longer.json()["lock"].get("skipped").is_none(),
+        "{}",
+        longer.stdout
+    );
     let extended = snapshots_of(&vol)[0]["locked_until"].as_i64().unwrap();
     assert!(extended > until + 2 * 86_400, "{extended} vs {until}");
 }

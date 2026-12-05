@@ -26,7 +26,10 @@ pub fn validate_raw_device_path(path: &str) -> Result<(), String> {
         ));
     }
 
-    if let Some(rest) = basename.strip_prefix("sd").or_else(|| basename.strip_prefix("vd")) {
+    if let Some(rest) = basename
+        .strip_prefix("sd")
+        .or_else(|| basename.strip_prefix("vd"))
+    {
         return validate_sd_or_vd(basename, rest);
     }
     if let Some(rest) = basename.strip_prefix("nvme") {

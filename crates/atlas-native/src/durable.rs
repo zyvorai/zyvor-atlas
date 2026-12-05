@@ -91,7 +91,11 @@ mod tests {
         let p = dir.path().join("target");
         fs::create_dir(&p).unwrap(); // rename file -> existing directory fails
         assert!(write_atomic(&p, b"x").is_err());
-        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1, "temp file leaked");
+        assert_eq!(
+            fs::read_dir(dir.path()).unwrap().count(),
+            1,
+            "temp file leaked"
+        );
     }
 
     #[test]

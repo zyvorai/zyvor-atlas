@@ -1013,15 +1013,23 @@ mod tests {
         let mut b = row("a-id", "r", 1, "2026-01-01 00:00:02");
         let c = row("z-id", "r", 1, "2026-01-01 00:00:01");
         let other = row("o", "r", 2, "2025-01-01 00:00:00");
-        assert_eq!(canonical(&[a.clone(), b.clone()], &a.name).unwrap().id, "a-id");
         assert_eq!(
-            canonical(&[a.clone(), b.clone(), c.clone(), other], &a.name).unwrap().id,
+            canonical(&[a.clone(), b.clone()], &a.name).unwrap().id,
+            "a-id"
+        );
+        assert_eq!(
+            canonical(&[a.clone(), b.clone(), c.clone(), other], &a.name)
+                .unwrap()
+                .id,
             "z-id"
         );
         assert!(canonical(&[a.clone()], "nope").is_none());
         a.locked_until = Some(1);
         b.locked_until = Some(2);
-        assert_eq!(canonical(&[a, b], "ckpt.r.step1.0123abcd").unwrap().id, "a-id");
+        assert_eq!(
+            canonical(&[a, b], "ckpt.r.step1.0123abcd").unwrap().id,
+            "a-id"
+        );
     }
 
     #[test]
@@ -1037,10 +1045,20 @@ mod tests {
         assert!(!own_duplicate(&rows, &name, "first", now));
         // Ours is locked in the future: never deleted.
         second.locked_until = Some(now + 60);
-        assert!(!own_duplicate(&[first.clone(), second.clone()], &name, "second", now));
+        assert!(!own_duplicate(
+            &[first.clone(), second.clone()],
+            &name,
+            "second",
+            now
+        ));
         // An expired lock does not protect it.
         second.locked_until = Some(now - 1);
-        assert!(own_duplicate(&[first.clone(), second], &name, "second", now));
+        assert!(own_duplicate(
+            &[first.clone(), second],
+            &name,
+            "second",
+            now
+        ));
         // Alone, or not in the list: nothing to do.
         assert!(!own_duplicate(&[first], &name, "first", now));
         assert!(!own_duplicate(&[], &name, "gone", now));
@@ -1053,9 +1071,16 @@ mod tests {
         let secs = week as u64;
         assert_eq!(lock_plan(None, secs, now), LockPlan::Lock);
         assert_eq!(lock_plan(Some(now + week), secs, now), LockPlan::Covered);
-        assert_eq!(lock_plan(Some(now + week + 5), secs, now), LockPlan::Covered);
+        assert_eq!(
+            lock_plan(Some(now + week + 5), secs, now),
+            LockPlan::Covered
+        );
         assert_eq!(lock_plan(Some(now + week - 1), secs, now), LockPlan::Lock);
-        assert_eq!(lock_plan(Some(now - 10), secs, now), LockPlan::Lock, "expired");
+        assert_eq!(
+            lock_plan(Some(now - 10), secs, now),
+            LockPlan::Lock,
+            "expired"
+        );
         assert_eq!(lock_plan(Some(now + week), 0, now), LockPlan::Off);
         assert_eq!(lock_plan(None, 0, now), LockPlan::Off);
     }

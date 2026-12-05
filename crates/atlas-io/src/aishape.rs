@@ -77,7 +77,12 @@ pub fn classify(hists: &[IoHistogram]) -> Vec<IoShape> {
                     .iter()
                     .find(|h| h.device == device && h.volume_id.as_deref() == volume && h.op == op)
             };
-            shape_of(device, volume, side(pick(IoOp::Read)), side(pick(IoOp::Write)))
+            shape_of(
+                device,
+                volume,
+                side(pick(IoOp::Read)),
+                side(pick(IoOp::Write)),
+            )
         })
         .collect()
 }
@@ -86,17 +91,30 @@ fn shape_of(device: &str, volume: Option<&str>, r: Side, w: Side) -> IoShape {
     let avg = |s: &Side| s.bytes.checked_div(s.ops).unwrap_or(0);
     let (avg_r, avg_w) = (avg(&r), avg(&w));
     let total_bytes = r.bytes.saturating_add(w.bytes);
-    let share = |part: u64| part.saturating_mul(100).checked_div(total_bytes).unwrap_or(0);
+    let share = |part: u64| {
+        part.saturating_mul(100)
+            .checked_div(total_bytes)
+            .unwrap_or(0)
+    };
     let mut evidence = vec![
-        format!("reads: {} ops, {} bytes, avg {} B, p99 {}µs", r.ops, r.bytes, avg_r, r.p99),
-        format!("writes: {} ops, {} bytes, avg {} B, p99 {}µs", w.ops, w.bytes, avg_w, w.p99),
+        format!(
+            "reads: {} ops, {} bytes, avg {} B, p99 {}µs",
+            r.ops, r.bytes, avg_r, r.p99
+        ),
+        format!(
+            "writes: {} ops, {} bytes, avg {} B, p99 {}µs",
+            w.ops, w.bytes, avg_w, w.p99
+        ),
     ];
     let mut finding = None;
     let shape = if r.ops.saturating_add(w.ops) < MIN_OPS {
         evidence.push(format!("fewer than {MIN_OPS} completed requests"));
         "unknown"
     } else if share(w.bytes) >= DOMINANT_PERCENT && avg_w >= LARGE_IO_BYTES {
-        evidence.push(format!("{}% of bytes are writes averaging at least 1 MiB", share(w.bytes)));
+        evidence.push(format!(
+            "{}% of bytes are writes averaging at least 1 MiB",
+            share(w.bytes)
+        ));
         if w.p99 >= SLOW_P99_US {
             finding = Some(format!(
                 "large writes are slow: p99 {}µs; a training checkpoint on this device would stall",
@@ -105,7 +123,10 @@ fn shape_of(device: &str, volume: Option<&str>, r: Side, w: Side) -> IoShape {
         }
         "large_write"
     } else if share(r.bytes) >= DOMINANT_PERCENT && avg_r >= LARGE_IO_BYTES {
-        evidence.push(format!("{}% of bytes are reads averaging at least 1 MiB", share(r.bytes)));
+        evidence.push(format!(
+            "{}% of bytes are reads averaging at least 1 MiB",
+            share(r.bytes)
+        ));
         if r.p99 >= SLOW_P99_US {
             finding = Some(format!(
                 "large reads are slow: p99 {}µs; dataset or model loading would starve",
@@ -114,7 +135,10 @@ fn shape_of(device: &str, volume: Option<&str>, r: Side, w: Side) -> IoShape {
         }
         "bulk_read"
     } else if share(r.bytes) >= DOMINANT_PERCENT && r.ops > 0 && avg_r <= SMALL_IO_BYTES {
-        evidence.push(format!("{}% of bytes are reads averaging at most 64 KiB", share(r.bytes)));
+        evidence.push(format!(
+            "{}% of bytes are reads averaging at most 64 KiB",
+            share(r.bytes)
+        ));
         if r.p99 >= SLOW_SMALL_READ_P99_US {
             finding = Some(format!(
                 "small reads are slow: p99 {}µs; latency-sensitive readers would notice",
@@ -183,7 +207,10 @@ mod tests {
 
     #[test]
     fn big_reads_are_bulk_read_and_small_reads_are_small_read() {
-        assert_eq!(one(&[hist(IoOp::Read, 100, 2 << 20, 500)]).shape, "bulk_read");
+        assert_eq!(
+            one(&[hist(IoOp::Read, 100, 2 << 20, 500)]).shape,
+            "bulk_read"
+        );
         let small = one(&[hist(IoOp::Read, 1000, 4096, 100)]);
         assert_eq!(small.shape, "small_read");
         assert!(small.finding.is_none());

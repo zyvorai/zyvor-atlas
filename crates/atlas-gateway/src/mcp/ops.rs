@@ -591,14 +591,10 @@ impl AtlasMcp {
         let actor = self.operator(&context)?;
         let scope = tenant_scope(self.state.config.auth_required, &actor);
         if args.limit.is_none() && args.offset.is_none() {
-            let (rows, _) = atlas_inventory::buckets::list_buckets_page(
-                &self.state.pool,
-                scope,
-                None,
-                0,
-            )
-            .await
-            .map_err(internal_error)?;
+            let (rows, _) =
+                atlas_inventory::buckets::list_buckets_page(&self.state.pool, scope, None, 0)
+                    .await
+                    .map_err(internal_error)?;
             return Ok(ToolJson(bounded(json!(rows))?));
         }
         // LIMIT/OFFSET and the total are computed in SQL, after the tenant scope.

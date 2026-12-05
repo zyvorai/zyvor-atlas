@@ -414,9 +414,7 @@ impl IoSource for BpfSource {
                 let _ = map.remove(&key);
             }
             Some(volume) => {
-                let mut val = CgroupVal {
-                    volume_id: [0; 64],
-                };
+                let mut val = CgroupVal { volume_id: [0; 64] };
                 let bytes = volume.as_bytes();
                 let n = bytes.len().min(63);
                 val.volume_id[..n].copy_from_slice(&bytes[..n]);

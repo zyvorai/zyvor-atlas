@@ -34,7 +34,8 @@ pub fn init_tracing() {
 /// deployments where 100% sampling would be wasteful). `None` on any setup failure, logged as a
 /// warning rather than failing startup — tracing export is an operational nicety, not something
 /// that should take the gateway down if the collector endpoint is unreachable at boot.
-fn otel_layer_from_env<S>() -> Option<tracing_opentelemetry::OpenTelemetryLayer<S, opentelemetry_sdk::trace::Tracer>>
+fn otel_layer_from_env<S>(
+) -> Option<tracing_opentelemetry::OpenTelemetryLayer<S, opentelemetry_sdk::trace::Tracer>>
 where
     S: tracing::Subscriber + for<'span> tracing_subscriber::registry::LookupSpan<'span>,
 {

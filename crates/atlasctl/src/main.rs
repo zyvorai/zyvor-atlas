@@ -848,7 +848,9 @@ async fn main() -> Result<()> {
     let base = cli.base_url.trim_end_matches('/');
 
     if let Command::Checkpoint { .. } = &cli.command {
-        let Command::Checkpoint { cmd } = cli.command else { unreachable!() };
+        let Command::Checkpoint { cmd } = cli.command else {
+            unreachable!()
+        };
         let code = checkpoint::run(&client, base, cli.token.as_deref(), cmd).await?;
         if code != 0 {
             std::process::exit(code);
@@ -875,7 +877,11 @@ async fn main() -> Result<()> {
         Command::Clusters => ("GET", "/api/atlas/v1/clusters".to_string(), None),
         Command::Pools => ("GET", "/api/atlas/v1/pools".to_string(), None),
         Command::Osds => ("GET", "/api/atlas/v1/osds".to_string(), None),
-        Command::Volumes { limit, offset } => ("GET", paged_path("/api/atlas/v1/volumes", None, *limit, *offset), None),
+        Command::Volumes { limit, offset } => (
+            "GET",
+            paged_path("/api/atlas/v1/volumes", None, *limit, *offset),
+            None,
+        ),
         Command::StorageClasses => ("GET", "/api/atlas/v1/storage-classes".to_string(), None),
         Command::Metrics => ("GET", "/api/atlas/v1/metrics/summary".to_string(), None),
         Command::Alerts { state } => (
@@ -973,7 +979,10 @@ async fn main() -> Result<()> {
                 "/api/atlas/v1/schedules/coverage",
                 &[
                     ("min_keep", min_keep.map(|v| v.to_string())),
-                    ("overdue_intervals", overdue_intervals.map(|v| v.to_string())),
+                    (
+                        "overdue_intervals",
+                        overdue_intervals.map(|v| v.to_string()),
+                    ),
                 ],
             ),
             None,
@@ -986,7 +995,10 @@ async fn main() -> Result<()> {
             ),
             None => (
                 "GET",
-                with_query("/api/atlas/v1/ceph/health-explain", &[("codes", codes.clone())]),
+                with_query(
+                    "/api/atlas/v1/ceph/health-explain",
+                    &[("codes", codes.clone())],
+                ),
                 None,
             ),
         },
@@ -1021,7 +1033,11 @@ async fn main() -> Result<()> {
                 "confirm": yes,
             })),
         ),
-        Command::CephOsdObjectstore => ("GET", "/api/atlas/v1/ceph/osd-objectstore".to_string(), None),
+        Command::CephOsdObjectstore => (
+            "GET",
+            "/api/atlas/v1/ceph/osd-objectstore".to_string(),
+            None,
+        ),
         Command::CephSizing => ("GET", "/api/atlas/v1/ceph/sizing".to_string(), None),
         Command::IoAi => ("GET", "/api/atlas/v1/io/ai".to_string(), None),
         Command::IoGpu => ("GET", "/api/atlas/v1/io/gpu".to_string(), None),
@@ -1232,7 +1248,12 @@ async fn main() -> Result<()> {
             format!("/api/atlas/v1/tenants/{tenant_id}/quota"),
             Some(serde_json::json!({ "max_bytes": max_bytes, "max_volumes": max_volumes })),
         ),
-        Command::Jobs { id, state, limit, offset } => match id {
+        Command::Jobs {
+            id,
+            state,
+            limit,
+            offset,
+        } => match id {
             Some(id) => ("GET", format!("/api/atlas/v1/jobs/{id}"), None),
             None => (
                 "GET",
@@ -1325,12 +1346,22 @@ async fn main() -> Result<()> {
                 None,
             )
         }
-        Command::DedupEstimate { pool_id, max_bytes, max_secs, background: true } => (
+        Command::DedupEstimate {
+            pool_id,
+            max_bytes,
+            max_secs,
+            background: true,
+        } => (
             "POST",
             format!("/api/atlas/v1/pools/{pool_id}/dedup-estimate"),
             Some(serde_json::json!({ "max_bytes": max_bytes, "max_secs": max_secs })),
         ),
-        Command::DedupEstimate { pool_id, max_bytes, max_secs, background: false } => {
+        Command::DedupEstimate {
+            pool_id,
+            max_bytes,
+            max_secs,
+            background: false,
+        } => {
             let mut params = Vec::new();
             if let Some(b) = max_bytes {
                 params.push(format!("max_bytes={b}"));
@@ -1338,8 +1369,16 @@ async fn main() -> Result<()> {
             if let Some(t) = max_secs {
                 params.push(format!("max_secs={t}"));
             }
-            let qs = if params.is_empty() { String::new() } else { format!("?{}", params.join("&")) };
-            ("GET", format!("/api/atlas/v1/pools/{pool_id}/dedup-estimate{qs}"), None)
+            let qs = if params.is_empty() {
+                String::new()
+            } else {
+                format!("?{}", params.join("&"))
+            };
+            (
+                "GET",
+                format!("/api/atlas/v1/pools/{pool_id}/dedup-estimate{qs}"),
+                None,
+            )
         }
         Command::Buckets => ("GET", "/api/atlas/v1/buckets".to_string(), None),
         Command::DeleteBucket { id, force } => (
@@ -1577,31 +1616,31 @@ async fn main() -> Result<()> {
                     None,
                 )
             } else {
-            let path = match stage.as_str() {
-                "assess" => format!("/api/atlas/v1/databridge/plans/{plan_id}/assess"),
-                "provision" => format!("/api/atlas/v1/databridge/plans/{plan_id}/provision"),
-                "full-load" | "fullload" => {
-                    format!("/api/atlas/v1/databridge/plans/{plan_id}/full-load")
-                }
-                "cdc-start" | "cdc/start" => {
-                    format!("/api/atlas/v1/databridge/plans/{plan_id}/cdc/start")
-                }
-                "cdc-stop" | "cdc/stop" => {
-                    format!("/api/atlas/v1/databridge/plans/{plan_id}/cdc/stop")
-                }
-                "cdc-restart" | "cdc/restart" => {
-                    format!("/api/atlas/v1/databridge/plans/{plan_id}/cdc/restart")
-                }
-                "validate" => format!("/api/atlas/v1/databridge/plans/{plan_id}/validate"),
-                "cutover" => format!("/api/atlas/v1/databridge/plans/{plan_id}/cutover"),
-                "rollback" => format!("/api/atlas/v1/databridge/plans/{plan_id}/rollback"),
-                other => {
-                    anyhow::bail!(
+                let path = match stage.as_str() {
+                    "assess" => format!("/api/atlas/v1/databridge/plans/{plan_id}/assess"),
+                    "provision" => format!("/api/atlas/v1/databridge/plans/{plan_id}/provision"),
+                    "full-load" | "fullload" => {
+                        format!("/api/atlas/v1/databridge/plans/{plan_id}/full-load")
+                    }
+                    "cdc-start" | "cdc/start" => {
+                        format!("/api/atlas/v1/databridge/plans/{plan_id}/cdc/start")
+                    }
+                    "cdc-stop" | "cdc/stop" => {
+                        format!("/api/atlas/v1/databridge/plans/{plan_id}/cdc/stop")
+                    }
+                    "cdc-restart" | "cdc/restart" => {
+                        format!("/api/atlas/v1/databridge/plans/{plan_id}/cdc/restart")
+                    }
+                    "validate" => format!("/api/atlas/v1/databridge/plans/{plan_id}/validate"),
+                    "cutover" => format!("/api/atlas/v1/databridge/plans/{plan_id}/cutover"),
+                    "rollback" => format!("/api/atlas/v1/databridge/plans/{plan_id}/rollback"),
+                    other => {
+                        anyhow::bail!(
                         "unknown databridge stage '{other}' (assess|provision|full-load|cdc-start|cdc-stop|cdc-restart|validate|cutover|rollback|rollback-drill)"
                     );
-                }
-            };
-            ("POST", path, None)
+                    }
+                };
+                ("POST", path, None)
             }
         }
     };
@@ -1705,7 +1744,14 @@ mod tests {
     fn with_query_keeps_only_given_params() {
         assert_eq!(with_query("/p", &[("a", None), ("b", None)]), "/p");
         assert_eq!(
-            with_query("/p", &[("a", Some("1".into())), ("b", None), ("c", Some("x".into()))]),
+            with_query(
+                "/p",
+                &[
+                    ("a", Some("1".into())),
+                    ("b", None),
+                    ("c", Some("x".into()))
+                ]
+            ),
             "/p?a=1&c=x"
         );
     }
@@ -1714,7 +1760,14 @@ mod tests {
     fn a_token_is_scoped_only_when_tools_are_given() {
         let plain = issue_token_body("svc", "viewer", 60, &[], &[], None);
         assert!(plain.get("tools").is_none());
-        let scoped = issue_token_body("agent", "viewer", 60, &["ceph_nvme".into(), "io_ai".into()], &[], None);
+        let scoped = issue_token_body(
+            "agent",
+            "viewer",
+            60,
+            &["ceph_nvme".into(), "io_ai".into()],
+            &[],
+            None,
+        );
         assert_eq!(scoped["tools"], serde_json::json!(["ceph_nvme", "io_ai"]));
         assert_eq!(scoped["role"], "viewer");
     }
@@ -1724,11 +1777,29 @@ mod tests {
         let vols = vec!["vol_a".to_string(), "agent-*".to_string()];
         let none: Vec<String> = Vec::new();
         let body = issue_token_body(
-            "agent", "operator", 60, &[], &[("volumes", vols.as_slice()), ("workspaces", none.as_slice())], Some(1 << 30),
+            "agent",
+            "operator",
+            60,
+            &[],
+            &[
+                ("volumes", vols.as_slice()),
+                ("workspaces", none.as_slice()),
+            ],
+            Some(1 << 30),
         );
-        assert_eq!(body["scope"], serde_json::json!({ "volumes": ["vol_a", "agent-*"] }));
+        assert_eq!(
+            body["scope"],
+            serde_json::json!({ "volumes": ["vol_a", "agent-*"] })
+        );
         assert_eq!(body["workspace_bytes"], serde_json::json!(1u64 << 30));
-        let plain = issue_token_body("svc", "viewer", 60, &[], &[("volumes", none.as_slice())], None);
+        let plain = issue_token_body(
+            "svc",
+            "viewer",
+            60,
+            &[],
+            &[("volumes", none.as_slice())],
+            None,
+        );
         assert!(plain.get("scope").is_none() && plain.get("workspace_bytes").is_none());
     }
 }

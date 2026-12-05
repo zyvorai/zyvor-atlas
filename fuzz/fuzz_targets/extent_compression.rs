@@ -17,9 +17,6 @@ fuzz_target!(|input: (u32, Vec<u8>)| {
         assert_eq!(out.len(), raw_len);
     }
     if let Some(stored) = compress(&bytes) {
-        assert_eq!(
-            decompress(&stored, bytes.len()).expect("own output"),
-            bytes
-        );
+        assert_eq!(decompress(&stored, bytes.len()).expect("own output"), bytes);
     }
 });

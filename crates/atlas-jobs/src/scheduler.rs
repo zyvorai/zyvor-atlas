@@ -13,12 +13,7 @@ use crate::spec::JobSpec;
 /// Spawn the protection-schedule worker: every `tick_secs`, run any due `snapshot_schedules` by
 /// enqueueing a snapshot job for their volume, advance `next_run_at`, and prune the volume's
 /// scheduled snapshots to the schedule's `keep`. `tick_secs == 0` disables it.
-pub fn spawn_scheduler(
-    pool: AnyPool,
-    jobs: JobEngine,
-    tick_secs: u64,
-    is_leader: Arc<AtomicBool>,
-) {
+pub fn spawn_scheduler(pool: AnyPool, jobs: JobEngine, tick_secs: u64, is_leader: Arc<AtomicBool>) {
     if tick_secs == 0 {
         tracing::info!("snapshot scheduler disabled (tick = 0)");
         return;
@@ -92,12 +87,7 @@ async fn run_due_schedules(pool: &AnyPool, jobs: &JobEngine) -> Result<()> {
 }
 
 /// Delete the volume's scheduler-created snapshots beyond the newest `keep` (enqueues delete jobs).
-async fn prune_scheduled_snapshots(
-    pool: &AnyPool,
-    jobs: &JobEngine,
-    volume_id: &str,
-    keep: i64,
-) {
+async fn prune_scheduled_snapshots(pool: &AnyPool, jobs: &JobEngine, volume_id: &str, keep: i64) {
     if keep <= 0 {
         return;
     }

@@ -303,7 +303,10 @@ pub(crate) async fn list_jobs(
     Extension(actor): Extension<Actor>,
     Query(q): Query<JobsQuery>,
 ) -> AppResult<axum::response::Response> {
-    let page = super::util::Page { limit: q.limit, offset: q.offset };
+    let page = super::util::Page {
+        limit: q.limit,
+        offset: q.offset,
+    };
     // Validate first so a bad value is a 400 rather than a clamped query.
     page.validate()?;
     let (jobs, total) = atlas_inventory::jobs::list_jobs_page(

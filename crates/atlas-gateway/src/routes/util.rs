@@ -68,7 +68,10 @@ impl Page {
 }
 
 /// A JSON array response that is already one page, with `X-Total-Count` set to `total`.
-pub(crate) fn counted_json<T: serde::Serialize>(items: Vec<T>, total: i64) -> axum::response::Response {
+pub(crate) fn counted_json<T: serde::Serialize>(
+    items: Vec<T>,
+    total: i64,
+) -> axum::response::Response {
     use axum::response::IntoResponse;
     ([("x-total-count", total.to_string())], Json(json!(items))).into_response()
 }
@@ -335,7 +338,9 @@ mod page_tests {
     fn in_range_values_are_accepted() {
         assert!(pg(None, None).validate().is_ok());
         assert!(pg(Some(1), Some(0)).validate().is_ok());
-        assert!(pg(Some(MAX_PAGE_LIMIT), Some(MAX_PAGE_OFFSET)).validate().is_ok());
+        assert!(pg(Some(MAX_PAGE_LIMIT), Some(MAX_PAGE_OFFSET))
+            .validate()
+            .is_ok());
         assert_eq!(pg(None, None).offset_or_zero(), 0);
         assert_eq!(pg(None, Some(7)).offset_or_zero(), 7);
     }

@@ -101,7 +101,9 @@ impl DeviceCheck {
             );
         }
         if let Some(fstype) = &self.fstype {
-            return Some(format!("device already has a filesystem signature: {fstype}"));
+            return Some(format!(
+                "device already has a filesystem signature: {fstype}"
+            ));
         }
         if let Some(pttype) = &self.pttype {
             return Some(format!("device already has a partition table: {pttype}"));
@@ -215,7 +217,13 @@ pub async fn inspect_device(device_path: &str) -> Result<DeviceCheck, DriverErro
     // 1. lsblk: whole-disk shape, existing fs/partition signatures, read-only flag.
     let (ok, stdout, stderr) = run(
         "lsblk",
-        &["-J", "-b", "-o", "NAME,TYPE,MOUNTPOINT,FSTYPE,PTTYPE,RO", device_path],
+        &[
+            "-J",
+            "-b",
+            "-o",
+            "NAME,TYPE,MOUNTPOINT,FSTYPE,PTTYPE,RO",
+            device_path,
+        ],
     )
     .await?;
     if !ok {
@@ -264,7 +272,8 @@ pub async fn inspect_device(device_path: &str) -> Result<DeviceCheck, DriverErro
     // field) isn't mounted anywhere — a device can be a mount source without lsblk's own
     // `mountpoint` column reflecting it in every util-linux version.
     if check.mounted_at.is_none() {
-        let (ok, target, _) = run("findmnt", &["-n", "-o", "TARGET", "--source", device_path]).await?;
+        let (ok, target, _) =
+            run("findmnt", &["-n", "-o", "TARGET", "--source", device_path]).await?;
         if ok && !target.is_empty() {
             check.mounted_at = Some(target);
         }
@@ -312,7 +321,9 @@ pub async fn inspect_device(device_path: &str) -> Result<DeviceCheck, DriverErro
     // pipeline here (arg-arrays only, per PDF §17.3) — `ls -la`'s own output is parsed in Rust.
     let (_, status_stdout, _) = run("zpool", &["status", "-P"]).await?;
     if !status_stdout.is_empty() {
-        let (_, by_id_listing, _) = run("ls", &["-la", "/dev/disk/by-id/"]).await.unwrap_or_default();
+        let (_, by_id_listing, _) = run("ls", &["-la", "/dev/disk/by-id/"])
+            .await
+            .unwrap_or_default();
         // Each symlink line looks like "lrwxrwxrwx ... ata-XXXXX -> ../../sdb" — keep only the
         // link *name* (before " -> "), for entries whose target resolves to this device.
         let by_id_aliases: Vec<String> = by_id_listing
@@ -379,7 +390,12 @@ impl BlockDevice {
 pub async fn list_whole_disks() -> Result<Vec<BlockDevice>, DriverError> {
     let (ok, stdout, stderr) = run(
         "lsblk",
-        &["-J", "-b", "-o", "NAME,SIZE,TYPE,MOUNTPOINT,FSTYPE,PTTYPE,RO"],
+        &[
+            "-J",
+            "-b",
+            "-o",
+            "NAME,SIZE,TYPE,MOUNTPOINT,FSTYPE,PTTYPE,RO",
+        ],
     )
     .await?;
     if !ok {
@@ -408,14 +424,20 @@ pub async fn list_whole_disks() -> Result<Vec<BlockDevice>, DriverError> {
     // zpool membership done once too (see `inspect_device`'s step 5); by-id aliases are re-filtered
     // per device below.
     let (_, status_stdout, _) = run("zpool", &["status", "-P"]).await?;
-    let (_, by_id_listing, _) = run("ls", &["-la", "/dev/disk/by-id/"]).await.unwrap_or_default();
+    let (_, by_id_listing, _) = run("ls", &["-la", "/dev/disk/by-id/"])
+        .await
+        .unwrap_or_default();
 
     let mut out = Vec::new();
     for dev in &devices {
         if dev.get("type").and_then(|v| v.as_str()) != Some("disk") {
             continue;
         }
-        let Some(name) = dev.get("name").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
+        let Some(name) = dev
+            .get("name")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        else {
             continue;
         };
         let path = format!("/dev/{name}");
@@ -604,22 +626,35 @@ pub async fn list_zpool_names() -> Result<Vec<String>, DriverError> {
     if !ok {
         return Err(DriverError::Backend(format!("zpool list: {stderr}")));
     }
-    Ok(stdout.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
+    Ok(stdout
+        .lines()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect())
 }
 
 /// Every dataset/zvol below (and including) `pool_name` (`zfs list -H -r -o name`).
 pub async fn list_pool_datasets(pool_name: &str) -> Result<Vec<String>, DriverError> {
     let (ok, stdout, stderr) = run("zfs", &["list", "-H", "-r", "-o", "name", pool_name]).await?;
     if !ok {
-        return Err(DriverError::Backend(format!("zfs list {pool_name}: {stderr}")));
+        return Err(DriverError::Backend(format!(
+            "zfs list {pool_name}: {stderr}"
+        )));
     }
-    Ok(stdout.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
+    Ok(stdout
+        .lines()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect())
 }
 
 /// Datasets that would be destroyed along with the pool, i.e. everything except the root
 /// dataset itself. Non-empty means the pool holds real data and destroy must be refused.
 pub fn non_root_datasets<'a>(pool_name: &str, datasets: &'a [String]) -> Vec<&'a String> {
-    datasets.iter().filter(|d| d.as_str() != pool_name).collect()
+    datasets
+        .iter()
+        .filter(|d| d.as_str() != pool_name)
+        .collect()
 }
 
 /// `zpool destroy <pool_name>` — **never** passes `-f`: without it zpool itself refuses a pool
@@ -631,7 +666,9 @@ pub async fn zpool_destroy(pool_name: &str) -> Result<(), DriverError> {
     if ok {
         Ok(())
     } else {
-        Err(DriverError::Backend(format!("zpool destroy {pool_name}: {stderr}")))
+        Err(DriverError::Backend(format!(
+            "zpool destroy {pool_name}: {stderr}"
+        )))
     }
 }
 
@@ -660,7 +697,11 @@ mod tests {
 
     #[test]
     fn non_root_datasets_ignores_only_the_root() {
-        let all = vec!["tank0".to_string(), "tank0/data".to_string(), "tank00".to_string()];
+        let all = vec![
+            "tank0".to_string(),
+            "tank0/data".to_string(),
+            "tank00".to_string(),
+        ];
         let extra = non_root_datasets("tank0", &all);
         assert_eq!(extra, vec![&all[1], &all[2]]);
         assert!(non_root_datasets("tank0", &all[..1]).is_empty());
@@ -809,7 +850,10 @@ mod tests {
             is_root_or_boot_disk: true,
             ..Default::default()
         };
-        assert!(root_disk.hard_refusal_reason().unwrap().contains("root or boot"));
+        assert!(root_disk
+            .hard_refusal_reason()
+            .unwrap()
+            .contains("root or boot"));
     }
 
     #[test]
@@ -855,7 +899,10 @@ mod tests {
     fn zpool_membership_does_not_bleed_onto_other_disks() {
         assert_eq!(find_zpool_member(LIVE_STATUS, "/dev/sdc", "sdc", &[]), None);
         // /dev/sdbb is a different disk whose name merely starts with "sdb".
-        assert_eq!(find_zpool_member(LIVE_STATUS, "/dev/sdbb", "sdbb", &[]), None);
+        assert_eq!(
+            find_zpool_member(LIVE_STATUS, "/dev/sdbb", "sdbb", &[]),
+            None
+        );
     }
 
     #[test]
@@ -873,7 +920,8 @@ mod tests {
 
     #[test]
     fn by_id_partition_alias_counts_as_a_member() {
-        let status = "  pool: tank1\nconfig:\n\tNAME STATE\n\t  /dev/disk/by-id/ata-WDC_X-part1  ONLINE\n";
+        let status =
+            "  pool: tank1\nconfig:\n\tNAME STATE\n\t  /dev/disk/by-id/ata-WDC_X-part1  ONLINE\n";
         assert_eq!(
             find_zpool_member(status, "/dev/sdd", "sdd", &["/dev/disk/by-id/ata-WDC_X"]),
             Some("tank1".into())
