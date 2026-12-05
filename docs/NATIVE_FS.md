@@ -185,7 +185,10 @@ modes and ownership.
   on. A send that fails drops its bytes and is reported to every handle of the file; see
   "Durability and write errors".
 - **Read-ahead**: a read that continues where the previous one ended fetches `--readahead-bytes`
-  and serves following reads from it; random reads fetch only what was asked.
+  and serves following reads from it; random reads fetch only what was asked. What was fetched
+  ahead is dropped when the file is opened or changed through the mount, or is seen to have grown
+  past a window that ended at its end; with `--cache-leases` it is also kept only under a lease on
+  the file and dropped when that lease is recalled.
 - **Unlink while open**: removing a file another handle in the same mount still has open renames it
   to a hidden `.atlas_hidden_<ino>_<n>` entry (not listed by `readdir`) and removes it on the last
   close, or at unmount.
@@ -461,7 +464,9 @@ once, taking nothing from open handles.
   leader knows none of its predecessor's leases: while a caching session opened under an earlier
   leader is open, it holds changes back for one lease period (5 s) after taking over. A mount
   that stops answering recalls delays other mounts' changes to what it cached by up to 5 s. File
-  data is still close-to-open.
+  data is close-to-open; in addition the kernel is asked (`FUSE_AUTO_INVAL_DATA`) to check the
+  modification time before serving cached data, so a descriptor held open drops pages another
+  mount rewrote, at the cost of an attribute request to the mount per cached read.
 - Unlink-while-open only protects handles in the same mount; a file removed by another client
   disappears for everyone.
 - **Extended attributes** in the `user.`, `trusted.` and `security.` namespaces are stored on the
@@ -514,8 +519,7 @@ and keeps the cache only if all of these hold:
 - **Freshness**: the tag and, with `--keep-cache`, every data and layout request carry
   `?barrier=1`: whichever replica answers first applies everything committed before the request,
   so a lagging follower or a leader that has been replaced without knowing cannot serve an older
-  tag or older data. The mount's own read-ahead window is dropped at every open that drops the
-  kernel's cache.
+  tag or older data. The mount's own read-ahead window is dropped at every open.
 - **What it does not change**: attributes and names are still cached for `--ttl-ms` (or under
   cache leases). A descriptor already open may read pages cached before another client's write
   or fetched after it, as without the flag; the next open settles it. Changes made behind the

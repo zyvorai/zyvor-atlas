@@ -294,6 +294,16 @@ impl Filesystem for AtlasFs {
         {
             tracing::warn!("kernel lacks FUSE_EXPORT_SUPPORT; the mount cannot be re-exported");
         }
+        // Under cache leases a server may hold a file open for good (NFS-Ganesha does for NFSv3):
+        // have the kernel check the modification time before serving cached data, and drop it
+        // when another mount's change moved it, rather than only at the next open.
+        if self.ops.cfg.cache_leases
+            && config
+                .add_capabilities(InitFlags::FUSE_AUTO_INVAL_DATA)
+                .is_err()
+        {
+            tracing::warn!("kernel lacks FUSE_AUTO_INVAL_DATA; open files may read stale data");
+        }
         if self.posix_acl {
             config
                 .add_capabilities(InitFlags::FUSE_POSIX_ACL | InitFlags::FUSE_DONT_MASK)

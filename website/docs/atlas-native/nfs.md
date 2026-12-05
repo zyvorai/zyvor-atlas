@@ -65,9 +65,14 @@ Changing the exports changes the ConfigMap checksum and replaces the pod.
   them to NFSv4 clients as synthesized NFSv4 ACLs, so `ls -l` shows a `+`. Setting NFSv4 ACLs is
   not supported.
 - **Consistency with native mounts:** each export sets `Attr_Expiration_Time = 0`, so Ganesha
-  re-reads attributes from the FUSE mount on every request. With `--cache-leases`, changes made
-  through native mounts (new names and new data) are visible to NFS clients immediately. NFS
-  clients keep their own attribute cache (`actimeo`), as with any NFS server.
+  re-reads attributes from the FUSE mount on every request. With `--cache-leases`, changes that
+  native mounts have committed (new names, and data once the writer has closed or fsynced) are
+  seen by the next request the gateway serves, also on a file the server holds open (NFSv3): a
+  recalled lease drops the mount's read-ahead, and the kernel drops its cached pages when the
+  modification time has moved. The one exception: a rewrite that keeps the size and then puts the
+  old modification time back is seen only once the gateway opens the file again, which for NFSv3
+  may be much later. NFS clients keep their own attribute and data caches (`actimeo`,
+  close-to-open), as with any NFS server.
 - **File handles survive restarts:** each export has a fixed `Filesystem_id` (`fsid_override`),
   and its `Export_Id` and `Filesystem_id` are derived from the filesystem id. Reordering the
   export list, or restarting the pod, never maps a client's handle to a different filesystem.
