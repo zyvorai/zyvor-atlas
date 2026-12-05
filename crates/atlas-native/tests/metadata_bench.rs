@@ -5,7 +5,11 @@
 //! from one thread and from several, and whether the rate holds as the namespace grows.
 //! `BENCH_WAL_COMPACT_AFTER` overrides the local engine's checkpoint interval (0: never) and
 //! `BENCH_CACHE_INODES` its catalog cache.
-//! `BENCH_FILES=20000 cargo test --release -p atlas-native --test metadata_bench -- --ignored --nocapture`
+//! `BENCH_FILES=20000 cargo test --release -p atlas-native --test metadata_bench -- --ignored --nocapture --test-threads=1`
+//!
+//! Release builds only. With debug assertions every command serializes the whole catalog first,
+//! to check that a rejected one changes nothing, so a create costs more the more files there
+//! already are and a run of the default size takes hours.
 
 use std::{
     collections::BTreeMap,
@@ -20,7 +24,17 @@ use atlas_native::{
     NativeEngine, Node, NodeType, RaftConfig, RaftServer, ROOT_INO,
 };
 
+/// The node's default Raft tick (`metadata.tick_ms`). With the 10 ms this bench used to run,
+/// the leader's check-quorum window is only 100 ms.
+const RAFT_TICK: Duration = Duration::from_millis(50);
+
+/// Also refuses a debug build, whose rates mean nothing (see the module docs).
 fn files() -> usize {
+    assert!(
+        !cfg!(debug_assertions),
+        "this benchmark needs a release build: cargo test --release -p atlas-native \
+         --test metadata_bench -- --ignored --nocapture --test-threads=1"
+    );
     std::env::var("BENCH_FILES")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -100,8 +114,7 @@ fn raft_file_creates_per_second() {
             peers.keys().cloned().collect(),
             td.path().join(&id).join("raft"),
         );
-        let server =
-            Arc::new(RaftServer::start(rcfg, l, peers, Duration::from_millis(10)).unwrap());
+        let server = Arc::new(RaftServer::start(rcfg, l, peers, RAFT_TICK).unwrap());
         let stores = (1..=3)
             .map(|i| {
                 let dev = FileDevice::open(td.path().join(&id).join(format!("n{i}.data"))).unwrap();

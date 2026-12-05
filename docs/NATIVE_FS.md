@@ -757,6 +757,8 @@ everything paged.
 
 Engine-level create rates without FUSE or HTTP (`crates/atlas-native/tests/metadata_bench.rs`, one
 host, tmpfs) are ~9k/s from one proposer and ~12k/s from eight on a 3-voter group at 20k files.
+The bench runs only in release builds: with debug assertions every command serializes the whole
+catalog, so a run of the default size takes hours.
 The table below predates pipelined replication and the catalog store.
 
 Measured 2026-10-04, file creates through the node API with 16 concurrent clients on a 3-node
