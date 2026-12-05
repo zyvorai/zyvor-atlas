@@ -117,6 +117,7 @@ All routes need the API token (and client certificate where configured), like th
 | `DELETE /v1/fs/{fs}/inodes/{ino}/xattrs/{name}` | 204; 404 `no_attr` if unset. |
 | `GET /v1/fs/{fs}/inodes/{ino}/data?offset=N&len=M` | Raw bytes; short at end of file. |
 | `PUT /v1/fs/{fs}/inodes/{ino}/data?offset=N` | Raw body written at `offset` (extends the file) → attributes. |
+| `POST /v1/fs/{fs}/inodes/{ino}/append?writer=&seq=` | Raw body written at the end of the file → `{"offset", "attr"}`. `writer` (1 to 64 bytes, one per client) and `seq` (larger for each of its appends, one in flight per file) name the request: repeated, it is answered, not applied again. 409 `unsupported` until every metadata node can decode it. See "Appends". |
 | `GET /v1/fs/{fs}/inodes/{ino}/content-tag` | `{"tag"}`: a hex string that changes with every change to the file and never comes back, or null if a client must not keep the file's data (not a regular file, a replica filesystem, more than 65536 extents and deltas). See "Keeping the page cache". |
 | `POST /v1/fs/{fs}/sessions` | `{"session", "ttl_ms", "cache"?}` (TTL 1000–300000): opens a client session, or renews it with a new TTL → `{session, ttl_ms, expires_ms}`. Session ids are client-chosen (the mount uses a UUID). `cache: true` if the session will hold cache leases. |
 | `GET /v1/fs/{fs}/sessions/{id}/recalls?wait_ms=` | `{"inos": [...]}`: cache leases the session must give back, waiting up to `wait_ms` (at most 25 s) for one. Leader only. |
@@ -446,10 +447,9 @@ once, taking nothing from open handles.
   cached for up to `--ttl-ms` (set 0 for no caching), but an open has the file's attributes read
   again, so a reader sees the new size too, at the cost of a request per open. A `stat` that
   opens nothing may report the old size and times until that TTL runs out. A name another
-  mount has renamed over may still lead to the old file for the TTL, and an `O_APPEND` open does
-  not by itself refresh the size the kernel appends at: appenders sharing a file across mounts need
-  `--cache-leases` and a lock. Unlocked concurrent writers to the same
-  file range see last-writer-wins at the extent level.
+  mount has renamed over may still lead to the old file for the TTL. Unlocked concurrent writers
+  to the same file range see last-writer-wins at the extent level; appends are not such writes
+  (see "Appends").
 - **Cache leases** (`--cache-leases`): attributes and names are cached for as long as the
   cluster's lease on them lasts (5 s, re-taken on the next miss) instead of for `--ttl-ms`, and
   never go stale: before any change to an inode commits, the leader recalls every other mount's
@@ -482,6 +482,50 @@ once, taking nothing from open handles.
 - `O_DIRECT` reads and writes skip the caches; see "Direct I/O".
 - The kernel drops a file's cached data at every open, unless the mount runs with
   `--keep-cache` (below), which keeps it only for an unchanged file.
+
+## Appends
+
+A write through a descriptor opened with `O_APPEND` goes to the end of the file **as the cluster
+has it**, not where the writing machine believes the end is: the mount sends the bytes as an
+append (`POST .../inodes/{ino}/append`) and the leader picks the offset and commits data and size
+as one command. Several mounts can append to one file, with or without `--cache-leases`, and keep
+every byte.
+
+- **When others see them** is unchanged: appended bytes are held back like other writes and sent
+  on `fsync`, `close`, a truncate or a read of the file that reaches the same mount, or once
+  `--writeback-bytes` are buffered (with `O_DIRECT` or `O_SYNC`, before `write` returns). They
+  land in the order the sends reach the leader, not the order of the `write` calls on different
+  machines. Until a mount has sent them, its `stat` counts them where its kernel put them; once
+  they land elsewhere the mount has the kernel drop what it cached of the file.
+- **A descriptor opened with `O_APPEND` bypasses the kernel's page cache** (`FOPEN_DIRECT_IO`):
+  its reads reach the mount, and mapping it shared needs Linux 6.6 or later.
+- **Records stay whole** if the `write` call reaches the mount as one request. Through a
+  descriptor opened with `O_APPEND`, a call of up to 64 KiB does (current kernels send up to
+  about 1 MiB in one); the kernel splits larger ones, and another mount's append can then land
+  between the pieces. A descriptor given `O_APPEND` later with `fcntl` writes through the page
+  cache, where the kernel may split even a small call at a page boundary: no bytes are lost, but
+  its records can be interleaved with other mounts'.
+- **Repeats**: each request names its mount and carries a number, and the file remembers the last
+  one of its 64 most recent appending mounts, so a request repeated after a lost reply (also to a
+  new leader) is applied once. If 64 other mounts append to that file between a request and its
+  repeat, it is applied twice.
+- **Not covered**: writes without `O_APPEND` at an offset a program took from the file's size,
+  including `pwritev2(RWF_APPEND)` on a descriptor opened without `O_APPEND` (the kernel does not
+  tell the mount); mounts older than this behaviour, which still write at their own idea of the
+  end and can overwrite others' appends; and NFS and SMB clients, whose protocols carry an offset
+  the client chose, so two of them appending to one file can overwrite each other whatever the
+  gateway does. S3 has no append.
+- **Cost**: appends are sent from the call that fills the buffer or syncs, one at a time per
+  file, without background write-back or direct writes, and the leader places an append's data
+  while holding its write lock, as it does for other partial-extent writes. Each rewrites the
+  file's last extent; with `metadata.delta_writes` on, appends are not stored as deltas. A
+  program that syncs after every line pays a request per line, as it did before. Not measured.
+- **Upgrades**: upgrade every metadata node, then the mounts. Until every metadata node can decode
+  the command (and, after an election, has answered the new leader, unless the cluster has
+  appended before), the mount falls back to writing at the size it has just read and logs a
+  warning once: another mount's append in between is overwritten. Once an append has committed,
+  an older metadata build cannot replay a log that holds it: do not downgrade a metadata node, or
+  add an older one, until every node's log has compacted past the last append.
 
 ## Keeping the page cache
 

@@ -20,7 +20,7 @@ use std::{
 
 use atlas_native::{
     checksum,
-    engine::{Attr, DirEntry, FileLayout, FsStat, LayoutExtent, NewNode},
+    engine::{Appended, Attr, DirEntry, FileLayout, FsStat, LayoutExtent, NewNode},
     BlockStore, ConditionalRename, NodeType, RdmaConfig, RdmaSnapshot, RemoteDevice, SetAttr,
     TlsIdentity,
 };
@@ -28,6 +28,7 @@ use reqwest::Method;
 use serde_json::json;
 
 use crate::{
+    appends::{Appends, Pending},
     cache::TtlCache,
     client::{encode, Body, Client, Error, Retry},
     direct_write::{DirectWriter, DirectWrites},
@@ -79,6 +80,11 @@ impl Losses {
         if let Ok(mut r) = self.readahead.lock() {
             r.drop_file(ino);
         }
+        self.drop_outside(ino);
+    }
+
+    /// Drops the copies of a file held outside this layer.
+    fn drop_outside(&self, ino: u64) {
         if let Some(hook) = self.hook.get() {
             hook(ino);
         }
@@ -227,6 +233,7 @@ pub struct Ops {
     /// a reply to a request sent before that is not cached.
     recalled: Arc<Mutex<HashMap<u64, Instant>>>,
     dirty: Mutex<WriteBack>,
+    appends: Appends,
     /// Set by [`Self::end_write_back`], and read under the `dirty` lock.
     write_through: AtomicBool,
     /// Sends full runs in the background (with `writeback_parallel` > 0).
@@ -394,6 +401,7 @@ impl Ops {
             names,
             recalled,
             dirty: Mutex::new(WriteBack::new(cfg.writeback_bytes)),
+            appends: Appends::new(uuid::Uuid::new_v4().to_string()),
             write_through: AtomicBool::new(false),
             readahead,
             last_read_end: Mutex::new(TtlCache::new(Duration::from_secs(10))),
@@ -619,6 +627,9 @@ impl Ops {
         if let Some(end) = self.dirty.lock().ok().and_then(|d| d.end(a.ino)) {
             a.size = a.size.max(end);
         }
+        if let Some(end) = self.appends.end(a.ino) {
+            a.size = a.size.max(end);
+        }
         if let Some(end) = self.pipeline.as_ref().and_then(|p| p.end(a.ino)) {
             a.size = a.size.max(end);
         }
@@ -757,8 +768,8 @@ impl Ops {
     }
 
     /// Calls `hook` with the inode of every loss from now on, so copies of the lost bytes
-    /// outside this layer (the kernel's page cache) can be dropped. It must not block. Only
-    /// the first hook is kept.
+    /// outside this layer (the kernel's page cache) can be dropped, and of every append that
+    /// went elsewhere than the kernel put it. It must not block. Only the first hook is kept.
     pub fn on_lost_writes(&self, hook: impl Fn(u64) + Send + Sync + 'static) {
         let _ = self.losses.hook.set(Box::new(hook));
     }
@@ -1444,6 +1455,169 @@ impl Ops {
         }
     }
 
+    /// A write on a handle opened with `O_APPEND`. `offset` is where the kernel put it, from
+    /// the size it believes; the bytes go to the end of the file as the cluster has it. With
+    /// `direct` (`O_DIRECT`) they are committed before the call returns; otherwise they are
+    /// sent on fsync, close, a read, or once enough are buffered.
+    pub fn handle_append(
+        &self,
+        handle: u64,
+        offset: u64,
+        data: &[u8],
+        direct: bool,
+    ) -> Result<usize, Errno> {
+        if self.read_only() {
+            return Err(libc::EROFS);
+        }
+        let ino = self.handles.ino(handle)?;
+        self.local_change(ino);
+        self.handles.refuse_write(handle)?;
+        self.buffer_append(ino, offset, data, direct)
+    }
+
+    /// Appends accepted in this call and before it, at most as many bytes as one request
+    /// carries; a write call is never split between two requests unless it is larger than one.
+    fn buffer_append(
+        &self,
+        ino: u64,
+        offset: u64,
+        data: &[u8],
+        direct: bool,
+    ) -> Result<usize, Errno> {
+        self.drop_readahead(ino);
+        // What was written in place before goes first.
+        self.drain_runs(ino)?;
+        let file = self.appends.file(ino).ok_or(libc::EIO)?;
+        let mut pending = file.lock().map_err(|_| libc::EIO)?;
+        let limit = self.cfg.writeback_bytes.min(self.cfg.max_io_bytes);
+        if !pending.data.is_empty() && pending.data.len() + data.len() > limit {
+            // Earlier calls' bytes: recorded as their loss if they cannot be stored.
+            let _ = self.send_pending(ino, &mut pending, false);
+        }
+        // Sent with nothing buffered before it, a failure concerns this caller alone.
+        let own = pending.data.is_empty();
+        if own {
+            pending.at = offset;
+        }
+        pending.data.extend_from_slice(data);
+        self.appends.grow(ino, offset + data.len() as u64);
+        if direct || pending.data.len() >= limit || self.write_through.load(Ordering::SeqCst) {
+            self.send_pending(ino, &mut pending, own)?;
+        }
+        Ok(data.len())
+    }
+
+    /// Sends the pending appends of `ino`, if any, waiting for a send of them in progress.
+    fn send_appends(&self, ino: u64) -> Result<(), Errno> {
+        let Some(file) = self.appends.existing(ino) else {
+            return Ok(());
+        };
+        {
+            let mut pending = file.lock().map_err(|_| libc::EIO)?;
+            // Recorded by `send_pending`; the reports are made from that record.
+            let _ = self.send_pending(ino, &mut pending, false);
+        }
+        drop(file);
+        self.appends.tidy(ino);
+        Ok(())
+    }
+
+    /// Sends what `pending` holds. A failure is recorded for the file's handles unless the
+    /// bytes are the caller's `own`, who is told by the error.
+    fn send_pending(&self, ino: u64, pending: &mut Pending, own: bool) -> Result<(), Errno> {
+        if pending.data.is_empty() {
+            return Ok(());
+        }
+        self.local_change(ino);
+        let data = std::mem::take(&mut pending.data);
+        let sent = self.send_append(ino, &data);
+        self.appends.sent(ino);
+        self.drop_readahead(ino);
+        match sent {
+            Ok(at) => {
+                if at != pending.at {
+                    // The kernel cached the bytes where it put them, and a size to match.
+                    self.losses.drop_outside(ino);
+                }
+                Ok(())
+            }
+            Err(e) => {
+                if own {
+                    self.losses.forget(ino);
+                } else {
+                    self.losses.record((ino, pending.at, data.len()), e);
+                }
+                Err(e)
+            }
+        }
+    }
+
+    /// Appends `data` in requests of at most `max_io_bytes`; returns where the first went. Each
+    /// request carries a number the cluster applies once, so it is safe to repeat.
+    fn send_append(&self, ino: u64, data: &[u8]) -> Result<u64, Errno> {
+        let mut first = None;
+        for chunk in data.chunks(self.cfg.max_io_bytes.max(1)) {
+            let path = self.path(&format!(
+                "/inodes/{ino}/append?writer={}&seq={}",
+                self.appends.writer,
+                self.appends.next_seq()
+            ));
+            let mut ambiguous = false;
+            let reply = self.client.request_noting(
+                Method::POST,
+                &path,
+                Body::Bytes(chunk),
+                Retry::Idempotent,
+                &mut ambiguous,
+            );
+            let at = match reply {
+                Ok(b) => {
+                    let done: Appended = serde_json::from_slice(&b).map_err(|_| libc::EIO)?;
+                    if let Ok(mut c) = self.attrs.lock() {
+                        c.put(ino, done.attr);
+                    }
+                    done.offset
+                }
+                // Refused before anything was proposed, by a cluster that cannot append yet.
+                // After an attempt of unknown outcome that would risk appending twice.
+                Err(Error::Api {
+                    status, ref code, ..
+                }) if !ambiguous
+                    && ((status == 404 && code.is_empty()) || code == "unsupported") =>
+                {
+                    self.write_at_end(ino, chunk)?
+                }
+                Err(e) => return Err(errno(e)),
+            };
+            first.get_or_insert(at);
+        }
+        first.ok_or(libc::EIO)
+    }
+
+    /// An append against a cluster that does not have the command: a write at the size the file
+    /// has now. Another mount's append between the two is overwritten.
+    fn write_at_end(&self, ino: u64, data: &[u8]) -> Result<u64, Errno> {
+        if !self.appends.warned.swap(true, Ordering::Relaxed) {
+            tracing::warn!(
+                "the cluster cannot append yet (upgrade every metadata node): appends from \
+                 several mounts to one file can overwrite each other"
+            );
+        }
+        let a: Attr = decode(self.call(
+            Method::GET,
+            &format!("/inodes/{ino}?barrier=1"),
+            Body::Empty,
+            Retry::Idempotent,
+        )?)?;
+        let run = Dirty {
+            ino,
+            offset: a.size,
+            data: data.to_vec(),
+        };
+        self.send(&run)?;
+        Ok(a.size)
+    }
+
     /// A buffered write by inode number, for callers without a handle. Fails while the file
     /// has a loss that no fsync has reported.
     pub fn write(&self, ino: u64, offset: u64, data: &[u8]) -> Result<usize, Errno> {
@@ -1468,6 +1642,7 @@ impl Ops {
     fn buffer(&self, ino: u64, offset: u64, data: &[u8]) -> Result<usize, Errno> {
         self.local_change(ino);
         self.drop_readahead(ino);
+        self.send_appends(ino)?;
         let end = offset + data.len() as u64;
         // Runs are queued under the lock, so runs of one inode queue in write order.
         let mut d = self.dirty.lock().map_err(|_| libc::EIO)?;
@@ -1528,9 +1703,15 @@ impl Ops {
         sent.inspect_err(|e| self.losses.record(lost, *e))
     }
 
-    /// Sends any buffered bytes of `ino` and waits for its runs in flight. Losses are recorded
-    /// for the handles; an error here is only a failure to wait.
+    /// Sends any buffered bytes of `ino`, appended or written in place, and waits for its runs
+    /// in flight. Losses are recorded for the handles; an error here is only a failure to wait.
     fn drain(&self, ino: u64) -> Result<(), Errno> {
+        self.send_appends(ino)?;
+        self.drain_runs(ino)
+    }
+
+    /// [`Self::drain`] of what was written in place.
+    fn drain_runs(&self, ino: u64) -> Result<(), Errno> {
         {
             let mut d = self.dirty.lock().map_err(|_| libc::EIO)?;
             if let Some(run) = d.take(ino) {
@@ -1571,6 +1752,9 @@ impl Ops {
         let mark = self.handles.mark()?;
         // Before the lock: a write that takes it after the runs are taken sees the flag.
         self.write_through.store(true, Ordering::SeqCst);
+        for ino in self.appends.inos() {
+            self.send_appends(ino)?;
+        }
         {
             let mut d = self.dirty.lock().map_err(|_| libc::EIO)?;
             for run in d.take_all() {
@@ -1588,6 +1772,9 @@ impl Ops {
     /// Fails, logging each file, if a loss was never reported to an fsync.
     pub fn flush_all(&self) -> Result<(), Errno> {
         let mut result = Ok(());
+        for ino in self.appends.inos() {
+            self.send_appends(ino)?;
+        }
         {
             let mut d = self.dirty.lock().map_err(|_| libc::EIO)?;
             for run in d.take_all() {

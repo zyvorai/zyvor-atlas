@@ -346,6 +346,7 @@ fn inode_record(i: &Inode) -> io::Result<Vec<u8>> {
                 },
                 op_id: i.op_id.clone(),
                 xattrs: i.xattrs.clone(),
+                appends: i.appends.clone(),
                 ..*i
             })
             .map_err(io::Error::other)?;
@@ -992,6 +993,7 @@ mod tests {
             },
             op_id: root.op_id.clone(),
             xattrs: root.xattrs.clone(),
+            appends: Vec::new(),
             ..*root
         })
         .unwrap();

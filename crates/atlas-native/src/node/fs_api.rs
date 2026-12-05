@@ -620,6 +620,22 @@ fn inode_route(
             let _change = change(&[ino])?;
             attr(e.write_file(fs, ino, offset, &req.body)?)
         }
+        // A route of its own: a node that predates it answers 404, never a write somewhere.
+        ("POST", ["append"]) => {
+            let writer = req
+                .query
+                .get("writer")
+                .ok_or_else(|| NativeError::Invalid("query parameter writer is required".into()))?;
+            let seq = match query_u64(req, "seq") {
+                Ok(s) => s,
+                Err(r) => return Ok(r),
+            };
+            let _change = change(&[ino])?;
+            Ok(Response::json(
+                200,
+                &json!(e.append_file(fs, ino, &req.body, writer, seq)?),
+            ))
+        }
         _ => Ok(Response::text(404, "no such route")),
     }
 }
