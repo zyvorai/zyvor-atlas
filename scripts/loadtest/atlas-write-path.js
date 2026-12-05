@@ -86,7 +86,8 @@ export default function () {
   // k8s cluster attached in this environment) are both a clean end state; only an unexpected
   // status counts as a script/environment problem worth failing the run over.
   if (volumeId) {
-    const delRes = http.del(`${BASE_URL}/api/atlas/v1/volumes/${volumeId}`, null, {
+    // `database` volumes are a protected class: without confirm=true the delete is refused.
+    const delRes = http.del(`${BASE_URL}/api/atlas/v1/volumes/${volumeId}?confirm=true`, null, {
       headers: authHeaders(),
     });
     errorRate.add(![202, 404].includes(delRes.status));
