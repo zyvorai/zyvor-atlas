@@ -495,6 +495,23 @@ impl Ops {
         }
     }
 
+    /// How long the kernel may keep a reply about `ino`, and for a lookup about the name `entry`:
+    /// no longer than this mount still keeps it itself. A reply served from this mount's cache
+    /// and given a whole TTL again would let the two caches add up to twice the TTL.
+    pub fn reply_ttl(&self, ino: u64, entry: Option<(u64, &str)>) -> Duration {
+        let attrs = self.attrs.lock().ok().and_then(|mut c| c.expiry(&ino));
+        let mut until = attrs;
+        if let Some((parent, name)) = entry {
+            let key = (parent, name.to_string());
+            let named = self.names.lock().ok().and_then(|mut n| n.expiry(&key));
+            until = until.zip(named).map(|(a, n)| a.min(n));
+        }
+        until.map_or(Duration::ZERO, |u| {
+            u.saturating_duration_since(Instant::now())
+                .min(self.kernel_ttl())
+        })
+    }
+
     fn path(&self, rest: &str) -> String {
         fs_path(&self.fs, &self.locks, rest)
     }
