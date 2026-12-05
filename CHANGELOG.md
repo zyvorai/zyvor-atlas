@@ -9,11 +9,23 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+
 ### Fixed (atlas-native mounts: stale data after another client's write)
 
 - The mount's read-ahead window survived both an open and a cache-lease recall, so for up to a second a file rewritten through another mount could read as its old bytes, and once it had grown as the old bytes followed by NULs (seen through the NFS gateway with `--cache-leases`). The window is now dropped when the file is opened, when its lease is recalled, and when the file is seen to be longer than a window that ended at its end; with cache leases it is only kept under a lease. Upgrade the mounts and the NFS and SMB gateways.
 - Without `--cache-leases`, attributes cached for `--ttl-ms` outlived an open, so a file another mount had grown was read cut at its old length. An open now has the attributes read again, here and in the kernel (one more request per open).
 - Over NFSv3, where Ganesha keeps a file open, a rewrite of the same size could be served stale by the gateway's page cache for as long as the file stayed open. Mounts with `--cache-leases` now ask the kernel to drop cached data when the modification time changes (`FUSE_AUTO_INVAL_DATA`), which adds an attribute request to the mount per cached read.
+
+### Security (gateway: no unauthenticated network access) — breaking
+
+Up to 0.13.4 the `atlas` and `atlas-ceph` images, run without settings, listened on all interfaces with authentication off: anyone who could reach the port could use the whole API, including creating an admin user. The gateway also had a built-in default admin password. Upgrade steps: [`CONFIGURATION.md`](docs/CONFIGURATION.md#upgrading-from-0134-or-earlier).
+
+- **Breaking:** the gateway refuses to start when a REST, HTTPS or gRPC listener is not on a loopback address and authentication is off. Set `ATLAS_AUTH_REQUIRED=1`, `ATLAS_JWT_SECRET` (32+ bytes) and `ATLAS_ADMIN_PASSWORD` (12+ characters).
+- **Breaking:** the images turn authentication on, so they need those two secrets to start.
+- **Breaking:** the built-in admin password is gone. With authentication on, `ATLAS_ADMIN_PASSWORD` is required. With it off (loopback only, as `make run`), an unset password lets the console sign the admin in with any password.
+- **Breaking:** secrets left at the `REPLACE-WITH...` values of the example Secret are refused, and the Helm chart no longer renders with `authRequired=false`.
+- The bootstrap admin was never stored in the database. Console users and tokens created while a gateway was open do survive the upgrade: rotate `ATLAS_JWT_SECRET` and review the users. The gateway logs enabled accounts that were created while authentication was off.
+
 
 ### Fixed (gateway: rolling back an upgrade)
 

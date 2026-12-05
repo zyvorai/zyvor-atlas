@@ -247,7 +247,7 @@ Open <http://127.0.0.1:5110> and sign in as `admin`. The password is:
 | Helm | `kubectl -n zyvor-system get secret atlas-gateway-auth -o jsonpath='{.data.admin-password}' \| base64 -d; echo` |
 | Source | the value printed by the `export` line above |
 
-A source run listens on loopback only and leaves the API itself open. CLI and API tokens: [Getting started](docs/GETTING_STARTED.md#sign-in-from-the-cli-or-api).
+There is no built-in password. A source run listens on loopback only and leaves the API itself open; without the `export` line it signs `admin` in with any password. CLI and API tokens: [Getting started](docs/GETTING_STARTED.md#sign-in-from-the-cli-or-api).
 
 ### Atlas Native
 

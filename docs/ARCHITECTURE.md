@@ -196,7 +196,7 @@ secret-redacting `Debug`:
 | `ATLAS_STATE_BACKUP_SECS` | *(unset)* | Interval for periodic self-state backup to any S3-compatible endpoint (the bucket is created on first use) |
 | `ATLAS_KUBECONFIG` | *(unset)* | Explicit kubeconfig; else in-cluster/default |
 | `ATLAS_JWT_SECRET` | dev default | HS256 secret (≥32 bytes required when auth is on) |
-| `ATLAS_AUTH_REQUIRED` | `0` (local) / `1` (k8s) | Require JWT on `/api` routes |
+| `ATLAS_AUTH_REQUIRED` | `0` (local) / `1` (k8s, images) | Require JWT on `/api` routes; mandatory for listeners beyond loopback |
 | `ATLAS_BOOTSTRAP_ADMIN_TOKEN` | *(unset)* | One-shot admin bearer for first mint |
 | `ATLAS_AI_BASE_URL` / `ATLAS_AI_MODEL` | *(unset)* | Optional OpenAI-compatible provider for the AI Ops Advisor — see [AI_ADVISOR.md](AI_ADVISOR.md) |
 | `RUST_LOG` | `info` | tracing filter |

@@ -1,5 +1,8 @@
 # Copyright (c) 2026 ZyvorAI Labs Private Limited.
 # SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
+{{- if not .Values.authRequired }}
+{{- fail "authRequired=false is not supported: the gateway listens on the pod network and refuses to start without authentication. Remove the setting and give the auth Secret jwt-secret and admin-password keys." }}
+{{- end }}
 {{- if and .Values.disks.enabled (gt (int .Values.replicaCount) 1) }}
 {{- fail "disks.enabled requires replicaCount: 1 (ZFS/raw disks are node-local; pin the pod with nodeSelector)" }}
 {{- end }}
@@ -119,7 +122,7 @@ spec:
             - name: ATLAS_CEPH_DRIVER_MODE
               value: {{ .Values.ceph.enabled | ternary "real" "fake" | quote }}
             - name: ATLAS_AUTH_REQUIRED
-              value: {{ .Values.authRequired | ternary "1" "0" | quote }}
+              value: "1"
             - name: ATLAS_JWT_SECRET
               valueFrom:
                 secretKeyRef:

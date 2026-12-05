@@ -2,12 +2,10 @@
 # Copyright (c) 2026 ZyvorAI Labs Private Limited.
 # SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 # Ensure Secret `atlas-gateway-auth` exists in NAMESPACE with a strong jwt-secret, an optional
-# bootstrap-admin-token, and a strong admin-password (replaces the shipped Admin@321 dev default —
-# see crates/atlas-common/src/config.rs's admin_password_is_weak()/validate_for_start()).
+# bootstrap-admin-token, and a strong random admin-password (the gateway has no built-in one —
+# see validate_for_start() in crates/atlas-common/src/config.rs).
 # Idempotent: never rotates a key that already exists — but an existing Secret from before
-# admin-password was added here gets that one key patched in (a missing key would otherwise
-# silently fall through to Config's weak dev default and refuse to boot under
-# ATLAS_AUTH_REQUIRED=1). Never touches jwt-secret/bootstrap-admin-token on an existing Secret.
+# admin-password was added here gets that one key patched in (without it the pod cannot start). Never touches jwt-secret/bootstrap-admin-token on an existing Secret.
 #
 # Usage (on a host with kubectl):
 #   NAMESPACE=zyvor-system bash scripts/ensure-atlas-auth-secret.sh

@@ -260,13 +260,20 @@ pub(crate) async fn login(
             .await;
     }
 
-    // 2) Bootstrap env admin (default admin / Admin@321).
-    let ok = crate::auth::verify_console_credentials(
-        user,
-        &body.password,
-        &s.config.admin_username,
-        &s.config.admin_password,
-    );
+    // 2) Bootstrap env admin (ATLAS_ADMIN_USERNAME / ATLAS_ADMIN_PASSWORD; no built-in password).
+    // With authentication off and no password set, any password signs the admin in: every route is
+    // already open, and `Config::validate_for_start` keeps such a gateway on loopback.
+    let open = !s.config.auth_required && s.config.admin_password.is_empty();
+    let ok = if open {
+        user == s.config.admin_username
+    } else {
+        crate::auth::verify_console_credentials(
+            user,
+            &body.password,
+            &s.config.admin_username,
+            &s.config.admin_password,
+        )
+    };
     if !ok {
         return Err(reject_login(&s, peer, user).await);
     }

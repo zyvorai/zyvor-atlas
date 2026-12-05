@@ -43,8 +43,12 @@ async fn spawn(database_url: &str, admin_password: &str) -> Gateway {
 
 /// [`spawn`] with an API request limit of `rpm` a minute (0 = off).
 async fn spawn_limited(database_url: &str, admin_password: &str, rpm: u32) -> Gateway {
+    serve(config(database_url, admin_password), rpm).await
+}
+
+async fn serve(config: Config, rpm: u32) -> Gateway {
     let mut state = build_state(
-        config(database_url, admin_password),
+        config,
         BuildOptions {
             enable_k8s: false,
             initial_discovery: false,
@@ -392,4 +396,59 @@ async fn failed_sign_ins_are_throttled_and_audited() {
     let text = rows.to_string();
     assert!(text.contains("127.0.0.1"));
     assert!(!text.contains(&wrong) && !text.contains(&right));
+}
+
+/// A gateway with authentication off, as a local `make run` has it.
+async fn spawn_open(database_url: &str, admin_password: &str) -> Gateway {
+    let mut open = config(database_url, admin_password);
+    open.auth_required = false;
+    serve(open, 0).await
+}
+
+#[tokio::test]
+async fn an_unset_admin_password_signs_nobody_in_when_auth_is_on() {
+    let db = common::fresh_database_url("sessions-nopassword").await;
+    let gw = spawn(&db, "").await;
+    assert_eq!(gw.login("admin", &new_password()).await.0, 401);
+    // No console account is seeded either: the bootstrap admin exists only in the configuration.
+    assert!(atlas_inventory::users::list(&gw.state.pool)
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
+async fn without_auth_or_a_password_the_console_signs_the_admin_in() {
+    let db = common::fresh_database_url("sessions-open").await;
+    let gw = spawn_open(&db, "").await;
+    assert_eq!(gw.login("admin", &new_password()).await.0, 200);
+    assert_eq!(gw.login("someone", &new_password()).await.0, 401);
+    // A password that is set is still checked.
+    let admin_pw = new_password();
+    let gw = spawn_open(&db, &admin_pw).await;
+    assert_eq!(gw.login("admin", &new_password()).await.0, 401);
+    assert_eq!(gw.login("admin", &admin_pw).await.0, 200);
+}
+
+#[tokio::test]
+async fn accounts_created_without_auth_are_reported() {
+    let db = common::fresh_database_url("sessions-leftover").await;
+    let open = spawn_open(&db, "").await;
+    let r = open
+        .http
+        .post(format!("{}/auth/users", open.base))
+        .json(&json!({ "username": "stranger", "password": new_password(), "role": "admin" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 201);
+
+    let closed = spawn(&db, &new_password()).await;
+    closed.create_user("kim", &new_password(), "viewer").await;
+    assert_eq!(
+        atlas_gateway::startup::accounts_created_without_auth(&closed.state.pool)
+            .await
+            .unwrap(),
+        ["stranger (admin)"]
+    );
 }

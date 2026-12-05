@@ -134,8 +134,8 @@ auth:
 rateLimitRpm: 600
 logLevel: "info,atlas_gateway=debug"
 
-# Auth-required is on by default for any real deployment (a bare `make run` outside k8s is the
-# only supported open-dev path — see CLAUDE.md's "Run locally" section).
+# Authentication is always on in this chart (see authRequired below). The only open-dev path is a
+# gateway listening on loopback, e.g. a bare `make run`.
 # Kubernetes namespaces that belong to each tenant, `tenant-a=ns1,ns2;tenant-b=ns3`
 # (ATLAS_TENANT_NAMESPACES, docs/CONFIGURATION.md). A tenant not listed may name no Secret in
 # DataBridge records.
@@ -145,6 +145,8 @@ tenantNamespaces: ""
 # networks: "10.42.0.0/16,10.43.0.0/16" (ATLAS_TENANT_ENDPOINT_DENY, docs/CONFIGURATION.md).
 tenantEndpointDeny: ""
 
+# Must stay true: the pod listens on the network, and the gateway refuses to start there without
+# authentication. Rendering fails when it is false.
 authRequired: true
 
 # Self-state backup (periodic SQLite/pg_dump snapshot to any S3-compatible endpoint) — off by

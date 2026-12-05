@@ -60,8 +60,8 @@ hr{border:none;border-top:1px solid #e5e7eb;margin:1.2em 0}
 <p>Always document hosts as <code>&lt;host&gt;</code> — never paste lab IPs into customer runbooks.</p>
 <h2>Auth</h2>
 <ul>
-<li>Lab: <code>ATLAS_AUTH_REQUIRED=0</code> (open).</li>
-<li>Production: <code>ATLAS_AUTH_REQUIRED=1</code> + JWT secret (<code>atlas-gateway-auth</code>); weak defaults rejected at start.</li>
+<li>Lab: <code>ATLAS_AUTH_REQUIRED=0</code> (open), loopback listeners only.</li>
+<li>Production: <code>ATLAS_AUTH_REQUIRED=1</code> + JWT secret and admin password (<code>atlas-gateway-auth</code>); required for any listener beyond loopback.</li>
 <li>Mint tokens: <code>POST /api/atlas/v1/auth/tokens</code>, or paste into the rail <strong>key</strong> icon.</li>
 <li>Local users: <strong>GOVERNANCE → Access → Create user</strong>.</li>
 <li>CLI: <code>--token</code> / <code>ATLAS_TOKEN</code>; API base <code>/api/atlas/v1/...</code>.</li>

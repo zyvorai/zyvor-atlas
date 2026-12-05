@@ -12,6 +12,12 @@ use serde_json::Value;
 
 mod common;
 
+/// A password made up at run time, so none is written into the source.
+fn admin_password() -> &'static str {
+    static PASSWORD: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    PASSWORD.get_or_init(|| format!("{:032x}", rand::random::<u128>()))
+}
+
 async fn spawn_auth(secret: &str) -> String {
     spawn_auth_with(secret, None).await
 }
@@ -29,7 +35,7 @@ async fn spawn_auth_with(secret: &str, bootstrap: Option<&str>) -> String {
         auth_required: true,
         bootstrap_admin_token: bootstrap.map(|s| s.to_string()),
         admin_username: "admin".into(),
-        admin_password: "Admin@321".into(),
+        admin_password: admin_password().into(),
         monitor_interval_secs: 0,
         ceph_prometheus_url: None,
         alert_webhook_url: None,
@@ -228,7 +234,7 @@ async fn console_password_login_mints_admin_jwt() {
 
     let minted: Value = c
         .post(format!("{base}/auth/login"))
-        .json(&serde_json::json!({ "username": "admin", "password": "Admin@321" }))
+        .json(&serde_json::json!({ "username": "admin", "password": admin_password() }))
         .send()
         .await
         .unwrap()
@@ -255,7 +261,7 @@ async fn admin_can_create_user_with_privilege_and_they_can_login() {
 
     let admin: Value = c
         .post(format!("{base}/auth/login"))
-        .json(&serde_json::json!({ "username": "admin", "password": "Admin@321" }))
+        .json(&serde_json::json!({ "username": "admin", "password": admin_password() }))
         .send()
         .await
         .unwrap()
