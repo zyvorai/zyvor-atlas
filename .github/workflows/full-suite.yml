@@ -18,7 +18,7 @@ permissions:
 
 concurrency:
   group: full-suite-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
@@ -36,9 +36,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@ce678459e9fc7500d337468f904b95f1b5c10b5e # 1.98.1
       - run: sudo apt-get update && sudo apt-get install -y protobuf-compiler cmake libcurl4-openssl-dev
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          key: full-suite-release
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: full-suite-release-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
       - name: Build the release binaries
         run: |
           cargo build --release --locked -p atlas-gateway -p atlasctl -p atlas-native-s3 -p atlas-native-csi
@@ -238,7 +242,9 @@ jobs:
         with:
           name: bin
       - run: mkdir -p "$RUNNER_TEMP/bin" && tar xzf bin.tgz -C "$RUNNER_TEMP/bin" && rm bin.tgz
-      - run: sudo apt-get update && sudo apt-get install -y fuse3 nfs-common smbclient cifs-utils "linux-modules-extra-$(uname -r)"
+      - run: |
+          sudo apt-get update && sudo apt-get install -y fuse3 nfs-common smbclient cifs-utils
+          sudo modprobe cifs || sudo apt-get install -y linux-modules-extra-azure
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -422,9 +428,13 @@ jobs:
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
       - uses: dtolnay/rust-toolchain@ce678459e9fc7500d337468f904b95f1b5c10b5e # 1.98.1
       - run: sudo apt-get update && sudo apt-get install -y protobuf-compiler cmake libcurl4-openssl-dev
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          key: full-suite-test
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: full-suite-test-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
       - name: The workspace tests, five times over
         run: |
           cargo test --workspace --locked --no-run

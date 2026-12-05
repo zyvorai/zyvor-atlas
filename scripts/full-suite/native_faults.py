@@ -128,8 +128,10 @@ class Writer(threading.Thread):
 
     def progress(self, more=3, timeout=90):
         target = self.done + more
-        wait_for(f"{more} more completed writes (errors: {self.errors[-3:]})",
-                 lambda: self.done >= target, timeout)
+        try:
+            wait_for(f"{more} more completed writes", lambda: self.done >= target, timeout)
+        except TimeoutError as e:
+            raise TimeoutError(f"{e}; {self.done} done, last errors: {self.errors[-3:]}") from None
 
 
 def converged(c):

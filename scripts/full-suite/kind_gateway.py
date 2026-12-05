@@ -19,6 +19,8 @@ R = Results()
 REPO = Path(__file__).resolve().parents[2]
 TAG = os.environ.get("RELEASE_TAG", "0.13.4")
 NS = "zyvor-system"
+# The chart names its objects <chart name>-gateway, whatever the release is called.
+APP_NAME = "atlas-gateway"
 
 
 def run(*args, check=True, timeout=600):
@@ -93,11 +95,12 @@ def release_install_upgrade_rollback():
     if not R.ok(f"helm install of the published {TAG} image, as in the chart README", p.returncode == 0, p.stderr):
         return
     print(p.stdout)
-    if not R.ok("the release becomes ready", ready(NS, "atlas")):
-        diagnose(NS, "atlas")
+    if not R.ok("the release becomes ready", ready(NS, APP_NAME)):
+        diagnose(NS, APP_NAME)
+        uninstall("atlas", NS)
         return
-    password = secret(NS, "atlas-auth", "admin-password")
-    f = Forward(NS, "svc/atlas", 5110)
+    password = secret(NS, "atlas-gateway-auth", "admin-password")
+    f = Forward(NS, "svc/atlas-gateway", 5110)
     code, page = http("GET", f.url + "/")
     R.ok("the console page is served", code == 200 and b"<div id=" in page, (code, page[:200]))
     token = login(f, password)
@@ -122,21 +125,21 @@ def release_install_upgrade_rollback():
             R.ok("the PVC exists in the cluster", False, call(f, "GET", f"/api/atlas/v1/jobs/{job['job_id']}", token))
     f.close()
 
-    uid = kubectl("-n", NS, "get", "pods", "-l", "app=atlas", "-o", "jsonpath={.items[0].metadata.uid}")
+    uid = kubectl("-n", NS, "get", "pods", "-l", "app=atlas-gateway", "-o", "jsonpath={.items[0].metadata.uid}")
     run("helm", "upgrade", "atlas", "./deploy/helm/atlas", "--set", "auth.createSecret=true",
         "-f", "deploy/helm/atlas/values-release.yaml", "--set", f"image.tag={TAG}")
     time.sleep(10)
     R.ok("an unchanged helm upgrade restarts nothing",
-         kubectl("-n", NS, "get", "pods", "-l", "app=atlas", "-o", "jsonpath={.items[0].metadata.uid}") == uid)
+         kubectl("-n", NS, "get", "pods", "-l", "app=atlas-gateway", "-o", "jsonpath={.items[0].metadata.uid}") == uid)
 
     # ---- upgrade to this tree
     p = run("helm", "upgrade", "atlas", "./deploy/helm/atlas", "--set", "auth.createSecret=true", check=False)
     R.ok("helm upgrade from the published release to this tree's image", p.returncode == 0, p.stderr)
-    if not R.ok("the upgraded gateway becomes ready", ready(NS, "atlas")):
-        diagnose(NS, "atlas")
+    if not R.ok("the upgraded gateway becomes ready", ready(NS, APP_NAME)):
+        diagnose(NS, APP_NAME)
     else:
-        R.ok("the admin password is unchanged by the upgrade", secret(NS, "atlas-auth", "admin-password") == password)
-        f = Forward(NS, "svc/atlas", 5110)
+        R.ok("the admin password is unchanged by the upgrade", secret(NS, "atlas-gateway-auth", "admin-password") == password)
+        f = Forward(NS, "svc/atlas-gateway", 5110)
         token = login(f, password)
         code, users = call(f, "GET", "/api/atlas/v1/auth/users", token)
         R.ok("the console user survives the upgrade", "kind-user" in json.dumps(users), users)
@@ -144,16 +147,16 @@ def release_install_upgrade_rollback():
         R.ok("the volume survives the upgrade", "kind-vol" in json.dumps(vols), vols)
         print("      version after upgrade:", call(f, "GET", "/version")[1])
         f.close()
-        kubectl("-n", NS, "delete", "pod", "-l", "app=atlas", "--wait=true")
-        R.ok("the pod comes back after being deleted", ready(NS, "atlas"))
+        kubectl("-n", NS, "delete", "pod", "-l", "app=atlas-gateway", "--wait=true")
+        R.ok("the pod comes back after being deleted", ready(NS, APP_NAME))
 
     # ---- rollback, the way Helm users do it
     p = run("helm", "rollback", "atlas", "1", check=False)
     R.ok("helm rollback to revision 1 is accepted", p.returncode == 0, p.stderr)
-    ok = ready(NS, "atlas", 150)
+    ok = ready(NS, APP_NAME, 150)
     if not R.ok("ROLLBACK: the previous release becomes ready again after helm rollback", ok,
-                kubectl("-n", NS, "logs", "deploy/atlas", "--tail=8", check=False)):
-        diagnose(NS, "atlas")
+                kubectl("-n", NS, "logs", "deploy/atlas-gateway", "--tail=8", check=False)):
+        diagnose(NS, APP_NAME)
     uninstall("atlas", NS)
     kubectl("-n", "default", "delete", "pvc", "kind-vol", "--ignore-not-found", "--wait=false", check=False)
 
@@ -164,11 +167,11 @@ def quickstart_default_values():
             check=False)
     if not R.ok("README quickstart verbatim (fresh install of this tree)", p.returncode == 0, p.stderr):
         return
-    if not R.ok("fresh install becomes ready", ready(NS, "atlas")):
-        diagnose(NS, "atlas")
+    if not R.ok("fresh install becomes ready", ready(NS, APP_NAME)):
+        diagnose(NS, APP_NAME)
     else:
-        f = Forward(NS, "svc/atlas", 5110)
-        login(f, secret(NS, "atlas-auth", "admin-password"))
+        f = Forward(NS, "svc/atlas-gateway", 5110)
+        login(f, secret(NS, "atlas-gateway-auth", "admin-password"))
         R.ok("fresh install: sign in", True)
         f.close()
         node = kubectl("get", "nodes", "-o", "jsonpath={.items[0].status.addresses[0].address}")
@@ -192,11 +195,11 @@ def postgres_ha():
             "--set", "service.type=ClusterIP", check=False)
     if not R.ok("helm install with database.kind=postgres, replicaCount=3", p.returncode == 0, p.stderr):
         return
-    if not R.ok("three replicas become ready", ready("atlas-ha", "atlas")):
-        diagnose("atlas-ha", "atlas")
+    if not R.ok("three replicas become ready", ready("atlas-ha", APP_NAME)):
+        diagnose("atlas-ha", APP_NAME)
         return
-    password = secret("atlas-ha", "atlas-auth", "admin-password")
-    pods = kubectl("-n", "atlas-ha", "get", "pods", "-l", "app=atlas", "-o", "jsonpath={.items[*].metadata.name}").split()
+    password = secret("atlas-ha", "atlas-gateway-auth", "admin-password")
+    pods = kubectl("-n", "atlas-ha", "get", "pods", "-l", "app=atlas-gateway", "-o", "jsonpath={.items[*].metadata.name}").split()
     forwards = [Forward("atlas-ha", f"pod/{n}", 5110) for n in pods]
     token = login(forwards[0], password)
     code, _ = call(forwards[0], "POST", "/api/atlas/v1/auth/users", token,
@@ -213,9 +216,9 @@ def postgres_ha():
     R.ok("12 volume creates spread over the replicas are accepted", all(jobs), jobs)
     for f in forwards:
         f.close()
-    kubectl("-n", "atlas-ha", "rollout", "restart", "deploy/atlas")
-    R.ok("rolling restart completes", ready("atlas-ha", "atlas"))
-    f = Forward("atlas-ha", "svc/atlas", 5110)
+    kubectl("-n", "atlas-ha", "rollout", "restart", "deploy/atlas-gateway")
+    R.ok("rolling restart completes", ready("atlas-ha", APP_NAME))
+    f = Forward("atlas-ha", "svc/atlas-gateway", 5110)
     token = login(f, password)
 
     def settled():

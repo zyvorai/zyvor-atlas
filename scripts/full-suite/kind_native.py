@@ -239,11 +239,11 @@ def gateway():
             "--set", "native.tokenSecret=atlas-native-api", check=False)
     if not R.ok("helm install the gateway with native.enabled pointing at the atlas-native release", p.returncode == 0, p.stderr):
         return
-    if not R.ok("the gateway becomes ready", ready("zyvor-system", "atlas")):
-        diagnose("zyvor-system", "atlas")
+    if not R.ok("the gateway becomes ready", ready("zyvor-system", "atlas-gateway")):
+        diagnose("zyvor-system", "atlas-gateway")
         return
-    password = secret("zyvor-system", "atlas-auth", "admin-password")
-    f = Forward("zyvor-system", "svc/atlas", 5110)
+    password = secret("zyvor-system", "atlas-gateway-auth", "admin-password")
+    f = Forward("zyvor-system", "svc/atlas-gateway", 5110)
     jwt = login(f, password)
     code, backends = call(f, "GET", "/api/atlas/v1/backends", jwt)
     R.ok("bkd_native is discovered", "bkd_native" in json.dumps(backends), backends)
@@ -262,14 +262,15 @@ def gateway():
            "driver": "native.atlas.zyvor.ai", "deletionPolicy": "Delete"})
     env = {**os.environ, "ATLAS_LIVE": "1", "ATLAS_BASE_URL": f.url, "ATLAS_BOOTSTRAP_TOKEN": boot,
            "ATLAS_ADMIN_PASSWORD": password, "ATLAS_JOB_TIMEOUT": "150"}
-    p = subprocess.run(["bash", "scripts/live/run-all.sh"], cwd=REPO, env=env, capture_output=True, text=True, timeout=1800)
+    p = subprocess.run(["bash", "scripts/live/run-all.sh"], cwd=REPO, env=env, capture_output=True, text=True, errors="replace",
+                       timeout=1800)
     out = p.stdout.replace(boot, "***").replace(password, "***")
     fails = [ln for ln in out.splitlines() if "FAIL" in ln]
     print("\n".join(ln[:400] for ln in out.splitlines() if "token" not in ln.lower()))
     print(p.stderr[-2000:])
     R.ok("scripts/live suite (Tier 3) against the installed gateway", p.returncode == 0,
          "\n".join(x[:300] for x in fails[:40]))
-    print(kubectl("-n", "zyvor-system", "logs", "deploy/atlas", "--tail=30", check=False)[-3000:])
+    print(kubectl("-n", "zyvor-system", "logs", "deploy/atlas-gateway", "--tail=30", check=False)[-3000:])
     f.close()
 
 

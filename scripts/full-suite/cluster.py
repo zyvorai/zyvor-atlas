@@ -184,8 +184,15 @@ class Cluster:
                 raise TimeoutError(f"{method} {path}: no success within {timeout}s")
             time.sleep(0.2)
 
-    def create_fs(self, name, **kw):
-        return self.api("POST", "/v1/fs", {"name": name, **kw})["id"]
+    def create_fs(self, name, own=True, **kw):
+        fs = self.api("POST", "/v1/fs", {"name": name, **kw})["id"]
+        if own:
+            self.chown_root(fs)
+        return fs
+
+    def chown_root(self, fs):
+        """A new filesystem's root directory is root:root 0755; hand it to the test's user."""
+        self.api("POST", f"/v1/fs/{fs}/inodes/1/attr", {"uid": os.getuid(), "gid": os.getgid()})
 
     # ---- mounts ------------------------------------------------------------
     def mount(self, fs, target, *extra, snapshot=None, sudo=False):

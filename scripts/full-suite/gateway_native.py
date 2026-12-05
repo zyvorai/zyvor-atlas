@@ -94,6 +94,7 @@ def run(c, g, root):
     # -- filesystem volume through FUSE
     fsv = ctl(g, "create-volume", "e2e-fs", "--kind", "filesystem", "--backend", "bkd_native")["volume_id"]
     fsid = fsv[len("vol_native_fs_"):]
+    c.chown_root(fsid)
     mnt = root / "mnt"
     p = c.mount(fsid, mnt)
     original = os.urandom(2 << 20)

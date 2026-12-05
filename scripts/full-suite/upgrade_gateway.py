@@ -95,6 +95,13 @@ def seed(g):
     return done, vol and vol.get("volume_id")
 
 
+def pg_tool(root, *args):
+    """pg_dump/pg_restore of the server's own major version: a newer client writes settings an
+    older server refuses."""
+    subprocess.run(["docker", "run", "--rm", "--network", "host", "-v", f"{root}:/work",
+                    "postgres:16-alpine", *args], check=True)
+
+
 def main(old_image, db, root):
     auth = Auth()
     url = None
@@ -124,7 +131,7 @@ def main(old_image, db, root):
         if db == "sqlite":
             shutil.copytree(root / "state" / "data", backup)
         else:
-            subprocess.run(["pg_dump", url, "-Fc", "-f", str(root / "backup.dump")], check=True)
+            pg_tool(root, "pg_dump", url, "-Fc", "-f", "/work/backup.dump")
 
         # ---- upgrade
         try:
@@ -175,8 +182,7 @@ def main(old_image, db, root):
             admin, name = os.environ["PG_ADMIN_URL"], url.rsplit("/", 1)[1]
             subprocess.run(["psql", admin, "-qc", f"DROP DATABASE {name} WITH (FORCE)"], check=True)
             subprocess.run(["psql", admin, "-qc", f"CREATE DATABASE {name}"], check=True)
-            subprocess.run(["pg_restore", "--no-owner", "--exit-on-error", "-d", url,
-                            str(root / "backup.dump")], check=True)
+            pg_tool(root, "pg_restore", "--no-owner", "--exit-on-error", "-d", url, "/work/backup.dump")
         old.start()
         R.ok(f"{label}: ROLLBACK with the pre-upgrade backup restored works",
              not missing(before, snapshot_state(old)), missing(before, snapshot_state(old)))

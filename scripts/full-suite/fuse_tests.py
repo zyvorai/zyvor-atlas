@@ -31,7 +31,7 @@ def sh(*args, **kw):
 
 def pjdfstest(c, root):
     suite_dir = Path(os.environ["PJDFSTEST"]).resolve()
-    fs = c.create_fs("pjd")
+    fs = c.create_fs("pjd", own=False)
     mnt = root / "pjd"
     p = c.mount(fs, mnt, "--allow-other", sudo=True)
     try:
