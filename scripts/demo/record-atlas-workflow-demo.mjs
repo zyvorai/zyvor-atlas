@@ -15,7 +15,8 @@
  * Usage:
  *   node scripts/demo/record-atlas-workflow-demo.mjs http://<gateway-host>:<port>
  *
- * Env overrides: ATLAS_USER, ATLAS_PASSWORD, ATLAS_DEMO_OUT (default: /tmp/atlas-workflow-demo).
+ * Env: ATLAS_PASSWORD (required), ATLAS_USER (default admin), ATLAS_DEMO_OUT (default:
+ * /tmp/atlas-workflow-demo).
  */
 import { mkdirSync, readdirSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
@@ -24,7 +25,11 @@ import { chromium } from 'playwright'
 
 const BASE = (process.argv.find((a) => a.startsWith('http')) || 'http://127.0.0.1:5110').replace(/\/$/, '')
 const USER = process.env.ATLAS_USER || 'admin'
-const PASS = process.env.ATLAS_PASSWORD || 'Admin@321'
+const PASS = process.env.ATLAS_PASSWORD
+if (!PASS) {
+  console.error('set ATLAS_PASSWORD to the gateway admin password (any value for a loopback gateway with auth off and no ATLAS_ADMIN_PASSWORD)')
+  process.exit(2)
+}
 const OUT = process.env.ATLAS_DEMO_OUT || '/tmp/atlas-workflow-demo'
 const RAW = join(OUT, 'raw')
 const SHOTS = join(OUT, 'shots')

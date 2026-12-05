@@ -29,7 +29,6 @@ describe("Login", () => {
     );
     expect(help).toHaveTextContent("ATLAS_ADMIN_PASSWORD");
     expect(help).toHaveTextContent("rollout restart deploy/atlas-gateway");
-    expect(help.textContent).not.toContain("Admin@321");
     expect(help.textContent?.toLowerCase()).not.toContain("default password");
   });
 });

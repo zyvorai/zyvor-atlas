@@ -16,9 +16,10 @@ make run
 cargo run -p atlasctl -- --base-url http://127.0.0.1:5110 health
 ```
 
-The console always shows its sign-in page: use `admin` / `Admin@321`, the development default, or on a
-deployment the gateway's `ATLAS_ADMIN_PASSWORD`. The API asks for a token only when
-`ATLAS_AUTH_REQUIRED` is on.
+The console always shows its sign-in page. `make run` listens on loopback with authentication off, so
+it signs in `admin` with any password unless `ATLAS_ADMIN_PASSWORD` is set. A gateway that listens
+beyond loopback must have authentication on; there is no built-in password (see
+[Deployment](./deployment.md)).
 
 ## Deploy to k3s
 

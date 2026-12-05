@@ -32,7 +32,7 @@ This is the customer-facing onboarding guide — how to access the product, your
 - **Web:** "Storage Center" React console served from the gateway binary at `http://127.0.0.1:5110/` (local `make run`), or `http://:30511/` on a Ceph-mode NodePort deploy.
 - **CLI:** `atlasctl` headless REST client — `cargo run -p atlasctl -- ` (health, ready, discover, pools, volumes, snapshots, backups, buckets, tenants, tokens, ceph-status …); global flags `--base-url` (`ATLAS_BASE_URL`) and `--token` (`ATLAS_TOKEN`).
 - **API:** REST base `/api/atlas/v1/...` (all JSON); a `tonic` gRPC edge (`atlas.v1.AtlasStorage`) on `ATLAS_GRPC_ADDR` (`:5111`, NodePort 30512) with server-streaming `WatchJob`; async writes return `202 + job_id`, streamable over SSE at `/api/atlas/v1/jobs/{id}/watch`.
-- **Login:** Auth is off by default (dev; actor is `anonymous`). Set `ATLAS_AUTH_REQUIRED=1` to require an HS256 JWT (`Authorization: Bearer `); mint one via `POST /api/atlas/v1/auth/tokens`.
+- **Login:** Auth is off by default for a loopback-only dev gateway (actor is `anonymous`); listening beyond loopback, as the container images do, requires it. Set `ATLAS_AUTH_REQUIRED=1` to require an HS256 JWT (`Authorization: Bearer `); mint one via `POST /api/atlas/v1/auth/tokens`.
 - **Needs:** A Ceph (RBD/CephFS/RGW), NFS, ZFS, or Longhorn backend. For evaluation you need no cluster at all — run the fake driver with `ATLAS_CEPH_DRIVER_MODE=fake` (this is what `make run` does).
 
 **Your first workflows**

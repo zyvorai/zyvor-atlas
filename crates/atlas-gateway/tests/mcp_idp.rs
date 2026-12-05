@@ -240,7 +240,7 @@ async fn spawn_gw(issuer: &str, extra: &[(&str, &str)], t: Timing) -> Gw {
         auth_required: true,
         bootstrap_admin_token: None,
         admin_username: "admin".into(),
-        admin_password: "Admin@321".into(),
+        admin_password: String::new(),
         monitor_interval_secs: 0,
         ceph_prometheus_url: None,
         alert_webhook_url: None,

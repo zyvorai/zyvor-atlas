@@ -5,7 +5,7 @@
 # scripts/deploy-remote.sh already imported into k3s (localhost/atlas-gateway:dev). See
 # deploy/helm/atlas/values-lab.yaml. Never prints Secret contents.
 #
-# Usage: scripts/helm-lab-remote.sh <host> <user> [extra helm args, e.g. --set authRequired=true]
+# Usage: scripts/helm-lab-remote.sh <host> <user> [extra helm args, e.g. --set auth.createSecret=true]
 #        scripts/helm-lab-remote.sh <host> <user> --uninstall
 set -euo pipefail
 HOST="${1:?usage: helm-lab-remote.sh <host> <user> [helm args]}"

@@ -59,6 +59,11 @@ ATLAS_CEPH_DRIVER_MODE=fake ATLAS_BIND_ADDR=127.0.0.1:5110 \
   cargo run -p atlas-gateway
 ```
 
+The default listeners are on loopback, where authentication is off. The console still shows its
+sign-in page and signs in `admin` with any password unless `ATLAS_ADMIN_PASSWORD` is set. Listening
+beyond loopback needs authentication
+([CONFIGURATION.md](https://github.com/zyvorai/zyvor-atlas/blob/main/docs/CONFIGURATION.md#network-listeners-require-authentication)).
+
 On startup the gateway:
 1. opens/creates the SQLite DB and runs migrations,
 2. registers the Ceph backend (`bkd_ceph_lab`) + its driver,

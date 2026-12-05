@@ -801,6 +801,7 @@ pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 /// Verify console username/password. Both comparisons always run (`&`, not `&&`) to limit timing leaks.
+/// An unset (empty) expected password matches nothing.
 pub(crate) fn verify_console_credentials(
     username: &str,
     password: &str,
@@ -809,7 +810,7 @@ pub(crate) fn verify_console_credentials(
 ) -> bool {
     let user_ok = constant_time_eq(username.trim().as_bytes(), expected_user.as_bytes());
     let pass_ok = constant_time_eq(password.as_bytes(), expected_pass.as_bytes());
-    user_ok & pass_ok
+    user_ok & pass_ok & !expected_pass.is_empty()
 }
 
 /// Hash a password as a standard Argon2id PHC string (`$argon2id$v=19$m=...,t=...,p=...$salt$hash`)
@@ -943,6 +944,16 @@ fn too_many_requests(actor: &str) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unset_console_password_matches_nothing() {
+        let unset = atlas_common::Config::default().admin_password;
+        for given in [unset.clone(), format!("{:032x}", rand::random::<u128>())] {
+            assert!(!verify_console_credentials(
+                "admin", &given, "admin", &unset
+            ));
+        }
+    }
 
     #[test]
     fn rate_keys_keep_kinds_of_caller_apart() {

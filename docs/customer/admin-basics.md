@@ -16,8 +16,8 @@ Always document hosts as `<host>` — never paste lab IPs into customer runbooks
 
 ## Auth
 
-- Lab: `ATLAS_AUTH_REQUIRED=0` (open).
-- Production: `ATLAS_AUTH_REQUIRED=1` + JWT secret (`atlas-gateway-auth`); weak defaults rejected at start.
+- Lab: `ATLAS_AUTH_REQUIRED=0` (open), loopback listeners only.
+- Production: `ATLAS_AUTH_REQUIRED=1` + JWT secret and admin password (`atlas-gateway-auth`); required for any listener beyond loopback.
 - Mint tokens: `POST /api/atlas/v1/auth/tokens`, or paste into the rail **key** icon.
 - Local users: **GOVERNANCE → Access → Create user**.
 - CLI: `--token` / `ATLAS_TOKEN`; API base `/api/atlas/v1/...`.

@@ -13,8 +13,8 @@
  * Usage:
  *   node scripts/demo/record-atlas-demo.mjs http://<gateway-host>:<port>
  *
- * Env overrides: ATLAS_USER, ATLAS_PASSWORD (defaults: admin / Admin@321 — the deploy-remote.sh
- * bootstrap credentials, see deploy/k8s/atlas-gateway.yaml).
+ * Env: ATLAS_PASSWORD (required; on a cluster the admin-password key of the atlas-gateway-auth
+ * Secret), ATLAS_USER (default admin).
  */
 import { mkdirSync, readdirSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
@@ -23,7 +23,11 @@ import { chromium } from 'playwright'
 
 const BASE = (process.argv.find((a) => a.startsWith('http')) || 'http://127.0.0.1:5110').replace(/\/$/, '')
 const USER = process.env.ATLAS_USER || 'admin'
-const PASS = process.env.ATLAS_PASSWORD || 'Admin@321'
+const PASS = process.env.ATLAS_PASSWORD
+if (!PASS) {
+  console.error('set ATLAS_PASSWORD to the gateway admin password (any value for a loopback gateway with auth off and no ATLAS_ADMIN_PASSWORD)')
+  process.exit(2)
+}
 const OUT = process.env.ATLAS_DEMO_OUT || '/tmp/atlas-wow-reel'
 const RAW = join(OUT, 'raw')
 const SHOTS = join(OUT, 'shots')

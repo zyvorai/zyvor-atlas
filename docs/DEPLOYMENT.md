@@ -187,8 +187,25 @@ kubectl -n rook-ceph patch secret atlas-gateway-auth --type=json \
 kubectl -n rook-ceph rollout restart deploy/atlas-gateway-ceph
 ```
 
-Local `make run` stays open (`ATLAS_AUTH_REQUIRED` unset). The gateway **refuses to start** if auth
-is required and `ATLAS_JWT_SECRET` is the weak shipped default.
+Local `make run` stays open (`ATLAS_AUTH_REQUIRED` unset, loopback listeners). The gateway **refuses
+to start** if it would listen beyond loopback without authentication, or if authentication is on and
+`ATLAS_JWT_SECRET` or `ATLAS_ADMIN_PASSWORD` is missing or weak
+([CONFIGURATION.md](CONFIGURATION.md#network-listeners-require-authentication)).
+
+## Running a container image directly
+
+The `atlas` and `atlas-ceph` images turn authentication on, so they need both secrets:
+
+```bash
+export ATLAS_JWT_SECRET="$(openssl rand -base64 48)"
+export ATLAS_ADMIN_PASSWORD="$(openssl rand -base64 18)"
+docker run -p 127.0.0.1:5110:5110 -v atlas-data:/var/lib/atlas \
+  -e ATLAS_JWT_SECRET -e ATLAS_ADMIN_PASSWORD ghcr.io/zyvorai/atlas:<version>
+echo "$ATLAS_ADMIN_PASSWORD"   # sign in as admin; keep both values for the next run
+```
+
+Images up to 0.13.4 do **not** do this: run without settings, they serve the API to anyone who can
+reach the port.
 
 ## Durable database
 

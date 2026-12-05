@@ -21,7 +21,7 @@
 
 | Mode | What you do |
 |------|-------------|
-| Open (lab) | No token when `ATLAS_AUTH_REQUIRED=0` |
+| Open (lab) | No token when `ATLAS_AUTH_REQUIRED=0` (loopback listeners only) |
 | JWT | Paste bearer token from the top-bar **Account** menu, or `POST /api/atlas/v1/auth/tokens` |
 | Local user | **GOVERNANCE → Access** → Create user, then sign in on the login page |
 | CLI | `atlasctl --token …` or `ATLAS_TOKEN` |

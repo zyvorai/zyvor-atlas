@@ -19,17 +19,55 @@ Read by `atlas-gateway` through `Config::from_env()` in [`crates/atlas-common/sr
 
 | Variable | Type | Default | Required | Meaning |
 |---|---|---|---|---|
-| `ATLAS_BIND_ADDR` | host:port | `127.0.0.1:5110` | no | Plain-HTTP REST listen address. |
+| `ATLAS_BIND_ADDR` | host:port | `127.0.0.1:5110` | no | Plain-HTTP REST listen address. Anything but a loopback IP address requires authentication ([below](#network-listeners-require-authentication)). |
 | `ATLAS_GRPC_ADDR` | host:port | `127.0.0.1:5111` | no | gRPC listen address; an empty value disables the gRPC edge. |
 | `ATLAS_DATABASE_URL` | URL | `sqlite://atlas.db?mode=rwc` | no | `sqlite://...` or `postgres://...`, chosen by URL scheme at startup (Postgres for HA). May embed a password. See [HA.md](HA.md). **(sensitive)** |
 | `ATLAS_KUBECONFIG` | path | empty (default kube resolution) | no | Explicit kubeconfig for the live Kubernetes driver. |
-| `ATLAS_AUTH_REQUIRED` | bool | off | no | `1`/`true`/`yes`/`on` or `0`/`false`/`no`/`off`, any case; any other non-empty value counts as on (the same holds for `ATLAS_DISABLE_HTTP`). When on, protected REST routes and gRPC need a valid JWT. Startup is refused if `ATLAS_JWT_SECRET` is the dev default or under 32 bytes, or `ATLAS_ADMIN_PASSWORD` is the dev default or under 12 characters. |
+| `ATLAS_AUTH_REQUIRED` | bool | off | no | `1`/`true`/`yes`/`on` or `0`/`false`/`no`/`off`, any case; any other non-empty value counts as on (the same holds for `ATLAS_DISABLE_HTTP`). When on, protected REST routes and gRPC need a valid JWT. Startup is refused if `ATLAS_JWT_SECRET` is the dev default or under 32 bytes, if `ATLAS_ADMIN_PASSWORD` is unset or under 12 characters, or if either is a `REPLACE-WITH...` placeholder. The `atlas` and `atlas-ceph` images set it to on. |
 | `ATLAS_JWT_SECRET` | string | shipped dev value | yes when auth is required | HS256 signing secret for Atlas-issued tokens. See [SECRETS.md](SECRETS.md). **(secret)** |
 | `ATLAS_JWT_SECRET_PREVIOUS` | string | unset | no | Outgoing secret, accepted only to validate tokens (never to mint) during a rotation window. **(secret)** |
 | `ATLAS_BOOTSTRAP_ADMIN_TOKEN` | string | unset | no | One-shot raw admin bearer, accepted only when auth is required, so a fresh deploy can mint real service-account tokens; unset it afterwards. **(secret)** |
 | `ATLAS_ADMIN_USERNAME` | string | `admin` | no | Console operator username for `POST /auth/login`. |
-| `ATLAS_ADMIN_PASSWORD` | string | shipped dev value | yes when auth is required | Console operator password. See [SECRETS.md](SECRETS.md). **(secret)** |
+| `ATLAS_ADMIN_PASSWORD` | string | unset (no built-in password) | yes when auth is required | Console operator password. With authentication off and this unset, the console signs the admin in with any password. See [SECRETS.md](SECRETS.md). **(secret)** |
 | `ATLAS_PUBLIC_URL` | URL | unset | only with `ATLAS_MCP_IDP_ISSUER` | Externally visible origin of the gateway, used for MCP OAuth metadata and as the IdP-token audience (`<url>/api/atlas/v1/mcp`). A malformed value fails startup. See [MCP.md](MCP.md). |
+
+## Network listeners require authentication
+
+The gateway refuses to start when a listener it would open is not on a loopback IP address
+(`127.0.0.0/8` or `::1`) and authentication is off. This covers plain HTTP (`ATLAS_BIND_ADDR`, unless
+`ATLAS_DISABLE_HTTP` is on), HTTPS (`ATLAS_HTTPS_ADDR` with `ATLAS_TLS_CERT` and `ATLAS_TLS_KEY`) and
+gRPC (`ATLAS_GRPC_ADDR`). There is no override. To listen on the network, set all of:
+
+```bash
+ATLAS_AUTH_REQUIRED=1
+ATLAS_JWT_SECRET="$(openssl rand -base64 48)"       # at least 32 bytes
+ATLAS_ADMIN_PASSWORD="$(openssl rand -base64 18)"   # at least 12 characters
+```
+
+Keep the values (a Secret, an env file readable only by the gateway, or [Vault](SECRETS.md)): a new
+`ATLAS_JWT_SECRET` ends every issued token.
+
+Without these settings a gateway still runs on the loopback defaults, which is what `make run` does.
+A container is only reachable through a non-loopback listener, so the images always need the two
+secrets.
+
+### Upgrading from 0.13.4 or earlier
+
+- A gateway that listened beyond loopback with authentication off, including either image run
+  without settings, no longer starts. Add the settings above.
+- There is no built-in admin password any more. A setup that signed in with it must set
+  `ATLAS_ADMIN_PASSWORD`. No database holds it: the bootstrap admin was never stored, only compared
+  with the configuration at sign-in, so nothing needs migrating.
+- **If the gateway was reachable by others while authentication was off, treat what it holds as
+  untrusted.** Anyone could create console users and mint tokens, and those outlive the upgrade.
+  Use a new `ATLAS_JWT_SECRET` and leave `ATLAS_JWT_SECRET_PREVIOUS` unset, which ends every earlier
+  token. Review the console users (`GET /api/atlas/v1/auth/users`) and delete or reset any you do not
+  recognise; at startup the gateway logs a warning naming enabled accounts created while
+  authentication was off. Review the audit log, and rotate backend credentials that could have been
+  read or used.
+- A Secret copied from `deploy/k8s/atlas-auth-secret.example.yaml` without replacing its
+  `REPLACE-WITH...` values is now refused.
+- Helm: `authRequired=false` now fails to render.
 
 ## Tenant namespaces
 

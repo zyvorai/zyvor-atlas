@@ -68,7 +68,10 @@ COPY --from=builder /build/target/release/atlasctl /usr/local/bin/atlasctl
 COPY --from=builder /build/migrations /usr/local/share/atlas/migrations
 USER atlas
 WORKDIR /var/lib/atlas
+# The image listens on all interfaces, so authentication is on: the gateway refuses to start until
+# ATLAS_JWT_SECRET (32+ bytes) and ATLAS_ADMIN_PASSWORD (12+ characters) are given at run time.
 ENV ATLAS_BIND_ADDR=0.0.0.0:5110 \
+    ATLAS_AUTH_REQUIRED=1 \
     ATLAS_DATABASE_URL=sqlite:///var/lib/atlas/atlas.db?mode=rwc
 EXPOSE 5110
 ENTRYPOINT ["/usr/local/bin/atlas-gateway"]
