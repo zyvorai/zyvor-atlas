@@ -18,6 +18,10 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 - The gateway ClusterRole in the Helm chart and `deploy/k8s/atlas-gateway.yaml` did not allow reading PersistentVolumes: `GET /kubernetes/pvs` failed with 502, new PVC-backed volumes did not get their RBD `pool/image` id, and discovery could not match RBD images to PVCs. Re-apply the chart or manifest.
 
+### Fixed (database password in the startup log)
+
+- The gateway logs its configuration at startup, and printed `ATLAS_DATABASE_URL` as set, Postgres password included. The password is now shown as `<redacted>`. If your logs are collected or shared, consider changing the database password.
+
 ### Changed (console sign-in)
 
 - The sign-in screen now explains where to find or how to set the administrator credentials (Kubernetes Secret, deploy scripts, `ATLAS_ADMIN_PASSWORD`). It shows no password.
