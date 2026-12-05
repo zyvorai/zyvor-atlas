@@ -492,14 +492,19 @@ as one command. Several mounts can append to one file, with or without `--cache-
 every byte.
 
 - **When others see them** is unchanged: appended bytes are held back like other writes and sent
-  on `fsync`, `close`, a read or truncate of the file through the same mount, or once
+  on `fsync`, `close`, a truncate or a read of the file that reaches the same mount, or once
   `--writeback-bytes` are buffered (with `O_DIRECT` or `O_SYNC`, before `write` returns). They
   land in the order the sends reach the leader, not the order of the `write` calls on different
-  machines. Until a mount has sent them, its own `stat` and page cache show them where its kernel
-  put them; afterwards the mount has the kernel drop that copy if they landed elsewhere.
-- **Records stay whole** if the `write` call reaches the mount as one request. A call of up to
-  64 KiB does; the kernel splits large ones, and another mount's append can then land between the
-  pieces.
+  machines. Until a mount has sent them, its `stat` counts them where its kernel put them; once
+  they land elsewhere the mount has the kernel drop what it cached of the file.
+- **A descriptor opened with `O_APPEND` bypasses the kernel's page cache** (`FOPEN_DIRECT_IO`):
+  its reads reach the mount, and mapping it shared needs Linux 6.6 or later.
+- **Records stay whole** if the `write` call reaches the mount as one request. Through a
+  descriptor opened with `O_APPEND`, a call of up to 64 KiB does (current kernels send up to
+  about 1 MiB in one); the kernel splits larger ones, and another mount's append can then land
+  between the pieces. A descriptor given `O_APPEND` later with `fcntl` writes through the page
+  cache, where the kernel may split even a small call at a page boundary: no bytes are lost, but
+  its records can be interleaved with other mounts'.
 - **Repeats**: each request names its mount and carries a number, and the file remembers the last
   one of its 64 most recent appending mounts, so a request repeated after a lost reply (also to a
   new leader) is applied once. If 64 other mounts append to that file between a request and its

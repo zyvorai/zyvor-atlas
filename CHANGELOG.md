@@ -13,7 +13,7 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 - On a mount without `--cache-leases`, an `O_APPEND` write went to the end the kernel remembered, so data another mount had appended since could be overwritten (and appends in flight at the same moment could, with leases too). Appends are now sent to the cluster as appends, which the leader places at the file's end and applies once even when a request is repeated. Limits (older mounts, a cluster not yet upgraded, NFS and SMB clients, very large writes): [`NATIVE_FS.md`](docs/NATIVE_FS.md#appends).
 - New node route `POST /v1/fs/{fs}/inodes/{ino}/append` and metadata command. Upgrade every metadata node before the mounts; once an append has committed, do not downgrade a metadata node while its log may hold one.
-- Appends no longer use background or direct write-back.
+- Appends no longer use background or direct write-back, and descriptors opened with `O_APPEND` bypass the kernel's page cache (a shared mapping of one needs Linux 6.6).
 
 ### Security (gateway: weak previous JWT secret) — breaking
 

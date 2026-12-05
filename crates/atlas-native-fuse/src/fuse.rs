@@ -153,13 +153,17 @@ fn ops_handle(fh: FileHandle) -> u64 {
 
 /// The file handle and open flags for a file opened with `flags` as [`Ops`] handle `ops`:
 /// `O_DIRECT` bypasses the kernel's page cache (`FOPEN_DIRECT_IO`, with parallel writes to one
-/// file allowed) and this client's write-back and read-ahead.
+/// file allowed) and this client's write-back and read-ahead. `O_APPEND` bypasses the page
+/// cache only: through it the kernel cuts a `write` that starts inside a page it does not hold
+/// into several requests, and another mount's append could then land inside the record.
 fn handle(ops: u64, flags: i32) -> (FileHandle, FopenFlags) {
     if flags & libc::O_DIRECT != 0 {
         (
             FileHandle(ops << 1 | FH_DIRECT),
             FopenFlags::FOPEN_DIRECT_IO | FopenFlags::FOPEN_PARALLEL_DIRECT_WRITES,
         )
+    } else if flags & libc::O_APPEND != 0 && writable(flags) {
+        (FileHandle(ops << 1), FopenFlags::FOPEN_DIRECT_IO)
     } else {
         (FileHandle(ops << 1), FopenFlags::empty())
     }
@@ -331,6 +335,17 @@ impl Filesystem for AtlasFs {
                 .is_err()
         {
             tracing::warn!("kernel lacks FUSE_AUTO_INVAL_DATA; open files may read stale data");
+        }
+        // Appending descriptors bypass the page cache; without this they could not be mapped
+        // shared.
+        if config
+            .add_capabilities(InitFlags::FUSE_DIRECT_IO_ALLOW_MMAP)
+            .is_err()
+        {
+            tracing::warn!(
+                "kernel lacks FUSE_DIRECT_IO_ALLOW_MMAP; a file opened with O_APPEND cannot be \
+                 mapped shared"
+            );
         }
         if self.posix_acl {
             config
@@ -934,6 +949,24 @@ mod open_tests {
         assert_eq!(f, FopenFlags::empty());
         assert!(writable(libc::O_WRONLY) && writable(libc::O_RDWR | libc::O_APPEND));
         assert!(!writable(libc::O_RDONLY | libc::O_DIRECT));
+    }
+
+    #[test]
+    fn appending_opens_bypass_the_page_cache_but_not_write_back() {
+        let (fh, f) = handle(7, libc::O_WRONLY | libc::O_APPEND);
+        assert_eq!((fh.0 & FH_DIRECT, ops_handle(fh)), (0, 7));
+        assert_eq!(f, FopenFlags::FOPEN_DIRECT_IO);
+        assert_eq!(
+            handle(7, libc::O_RDONLY | libc::O_APPEND).1,
+            FopenFlags::empty()
+        );
+        assert_eq!(
+            handle(7, libc::O_WRONLY | libc::O_APPEND | libc::O_DIRECT)
+                .0
+                 .0
+                & FH_DIRECT,
+            FH_DIRECT
+        );
     }
 
     #[test]
