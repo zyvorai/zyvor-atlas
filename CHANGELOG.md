@@ -9,6 +9,11 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Fixed (gateway: tenant quotas under concurrency)
+
+- On Postgres, a create or expand finishing while another request was being admitted could be left out of the tenant's usage, so the tenant could exceed its quota. SQLite was not affected.
+- A discovery pass could remove a block volume created while the backend was being listed (it then came back owned by `global`, outside its tenant's quota), or restore the earlier size of a volume expanded during the listing.
+
 ### Changed (console sign-in)
 
 - The sign-in screen now explains where to find or how to set the administrator credentials (Kubernetes Secret, deploy scripts, `ATLAS_ADMIN_PASSWORD`). It shows no password.
