@@ -947,8 +947,11 @@ mod tests {
 
     #[test]
     fn an_unset_console_password_matches_nothing() {
-        for given in ["", "anything"] {
-            assert!(!verify_console_credentials("admin", given, "admin", ""));
+        let unset = atlas_common::Config::default().admin_password;
+        for given in [unset.clone(), format!("{:032x}", rand::random::<u128>())] {
+            assert!(!verify_console_credentials(
+                "admin", &given, "admin", &unset
+            ));
         }
     }
 

@@ -558,10 +558,10 @@ impl Config {
     /// weak admin password. Authentication may stay off while every listener is on loopback, which
     /// is what local `make run` does.
     pub fn validate_for_start(&self) -> Result<(), String> {
-        let jwt_help = format!(
+        let jwt_hint = format!(
             "ATLAS_JWT_SECRET to a random value of at least {MIN_JWT_SECRET_LEN} bytes (openssl rand -base64 48)"
         );
-        let password_help = format!(
+        let admin_hint = format!(
             "ATLAS_ADMIN_PASSWORD to a password of at least {MIN_ADMIN_PASSWORD_LEN} characters (openssl rand -base64 18)"
         );
         if !self.auth_required {
@@ -569,7 +569,7 @@ impl Config {
             if !exposed.is_empty() {
                 return Err(format!(
                     "refusing to start: authentication is off but the gateway would listen beyond loopback ({}). \
-                     Set all of: ATLAS_AUTH_REQUIRED=1; {jwt_help}; {password_help}. \
+                     Set all of: ATLAS_AUTH_REQUIRED=1; {jwt_hint}; {admin_hint}. \
                      To run without authentication, listen on loopback IP addresses only: \
                      ATLAS_BIND_ADDR=127.0.0.1:5110 and ATLAS_GRPC_ADDR=127.0.0.1:5111 (or empty), \
                      with ATLAS_HTTPS_ADDR unset or on 127.0.0.1. See docs/CONFIGURATION.md.",
@@ -579,10 +579,10 @@ impl Config {
         } else {
             let mut missing = Vec::new();
             if self.jwt_secret_is_weak() {
-                missing.push(jwt_help);
+                missing.push(jwt_hint);
             }
             if self.admin_password_is_weak() {
-                missing.push(password_help);
+                missing.push(admin_hint);
             }
             if !missing.is_empty() {
                 return Err(format!(
@@ -803,8 +803,9 @@ mod tests {
     /// `c` must be refused, with a message naming everything in `names`.
     fn refused(c: &Config, names: &[&str]) {
         let msg = c.validate_for_start().expect_err("must refuse to start");
+        // The refusal itself is left out of the failure output; the name says what is missing.
         for name in names {
-            assert!(msg.contains(name), "{name} not named in: {msg}");
+            assert!(msg.contains(name), "the refusal does not name {name}");
         }
     }
 
