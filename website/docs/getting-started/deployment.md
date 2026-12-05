@@ -62,8 +62,9 @@ NodePort **30510**. Verifies `/health`, `/version`, and `/storage-classes`. Gate
 
 The script builds `localhost/atlas-gateway:dev` on the host (chart `appVersion` is `0.13.0`).
 Published images are separate: [`deploy/helm/atlas/values-release.yaml`](https://github.com/zyvorai/zyvor-atlas/blob/main/deploy/helm/atlas/values-release.yaml)
-still pins `ghcr.io/zyvorai/atlas:0.5.0`, so pass `--set image.tag=0.13.0` for the current version
-(`ghcr.io/zyvorai/atlas-ceph` is the real-Ceph image).
+still pins `ghcr.io/zyvorai/atlas:0.5.0`, so pass `--set image.tag=0.13.4` for the newest published tag
+(`ghcr.io/zyvorai/atlas-ceph` is the real-Ceph image; both are amd64 only). Container and Helm install
+commands are in the [README](https://github.com/zyvorai/zyvor-atlas/blob/main/README.md#install).
 Do not deploy the floating `:latest` tag. What that build is allowed to claim is
 [STATUS.md](../evaluate/status.md).
 
