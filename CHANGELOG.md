@@ -13,6 +13,10 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 - `ATLAS_JWT_SECRET_PREVIOUS` was not checked at startup, although tokens signed with it are accepted on REST, gRPC and MCP. Set to the development value, a placeholder or a short string, it let anyone who knew or guessed it forge tokens. **Breaking:** with authentication on, the gateway now refuses to start with such a value. Unset it; tokens signed with that secret stop working and their users sign in again. If it was ever set to a weak value on a reachable gateway, review the console users and the audit log as described in [`CONFIGURATION.md`](docs/CONFIGURATION.md#upgrading-from-0134-or-earlier).
 
+### Fixed (atlas-native mounts: attributes and names cached for twice `--ttl-ms`)
+
+- A lookup or `stat` answered from the mount's own cache gave the kernel a whole new TTL, so another client's change could stay unseen for nearly twice `--ttl-ms`. The kernel now keeps a reply only for what is left of the mount's own entry. A `stat` that opens nothing can still be old within the TTL; use `--ttl-ms 0` or `--cache-leases` where it must not be.
+
 ### Security (gateway: no unauthenticated network access) — breaking
 
 Up to 0.13.4 the `atlas` and `atlas-ceph` images, run without settings, listened on all interfaces with authentication off: anyone who could reach the port could use the whole API, including creating an admin user. The gateway also had a built-in default admin password. Upgrade steps: [`CONFIGURATION.md`](docs/CONFIGURATION.md#upgrading-from-0134-or-earlier).
