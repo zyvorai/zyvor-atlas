@@ -30,11 +30,12 @@ const RAFT_TICK: Duration = Duration::from_millis(50);
 
 /// Also refuses a debug build, whose rates mean nothing (see the module docs).
 fn files() -> usize {
-    assert!(
-        !cfg!(debug_assertions),
-        "this benchmark needs a release build: cargo test --release -p atlas-native \
-         --test metadata_bench -- --ignored --nocapture --test-threads=1"
-    );
+    if cfg!(debug_assertions) {
+        panic!(
+            "this benchmark needs a release build: cargo test --release -p atlas-native \
+             --test metadata_bench -- --ignored --nocapture --test-threads=1"
+        );
+    }
     std::env::var("BENCH_FILES")
         .ok()
         .and_then(|v| v.parse().ok())
