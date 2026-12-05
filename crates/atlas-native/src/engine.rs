@@ -38,6 +38,7 @@ use crate::{
     wal::{Wal, WalError, WalRecord},
 };
 
+mod append;
 mod balance;
 mod capacity;
 mod changes;
@@ -61,6 +62,7 @@ mod space;
 mod tier;
 use delta::{CellView, Scope};
 
+pub use append::Appended;
 pub use balance::{DrainProgress, Move, MovePlan, MoveReason};
 pub use changes::{
     ChangeKind, ChangeLimits, ChangeSummary, ChangedField, FsChange, FsChangesPage,
@@ -573,6 +575,9 @@ impl RepairStats {
     }
 }
 
+/// Cells to write: where each starts and its new content.
+type Cells<'a> = Vec<(u64, std::borrow::Cow<'a, [u8]>)>;
+
 #[derive(Debug)]
 pub struct NativeEngine {
     cfg: EngineConfig,
@@ -869,6 +874,23 @@ impl NativeEngine {
         data: &[u8],
         fence: u64,
     ) -> Result<(), NativeError> {
+        let cells = self.merged_cells(target, offset, data)?;
+        if let [(cell, content)] = cells.as_slice() {
+            if !self.cfg.dedup {
+                return self.install_extent(target, *cell, content, fence);
+            }
+        }
+        self.place_and_commit(target, &cells, fence)
+    }
+
+    /// The new content of every cell a write of `data` at `offset` touches, with what the cell
+    /// holds around it. Call with `write_lock` held.
+    fn merged_cells<'a>(
+        &self,
+        target: &Target,
+        offset: u64,
+        data: &'a [u8],
+    ) -> Result<Cells<'a>, NativeError> {
         // Extents sit on a fixed grid (extent i covers [i*E, (i+1)*E)), so a write never leaves
         // two extents covering the same bytes. A write that covers only part of an existing
         // extent's bytes rewrites the whole extent with the old bytes merged in.
@@ -903,12 +925,7 @@ impl NativeEngine {
             pos += n as u64;
             rest = tail;
         }
-        if let [(cell, content)] = cells.as_slice() {
-            if !self.cfg.dedup {
-                return self.install_extent(target, *cell, content, fence);
-            }
-        }
-        self.place_and_commit(target, &cells, fence)
+        Ok(cells)
     }
 
     /// Places `cells` and commits them, deduplicating against live extents when configured. A

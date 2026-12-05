@@ -18,10 +18,12 @@ use crate::{
     },
 };
 
+mod append;
 mod conditional;
 mod replica;
 mod truncate;
 
+pub use append::{AppendExtents, AppendMark, APPEND_MARKS};
 pub use conditional::{ConditionalRename, RenameExpect};
 pub use truncate::TruncateExtent;
 
@@ -168,6 +170,10 @@ pub struct Inode {
     /// Extended attributes (`user.*`, `trusted.*`, `security.*`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub xattrs: BTreeMap<String, Vec<u8>>,
+    /// The last append of each recent writer, oldest first, so a repeated request is not
+    /// applied twice.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub appends: Vec<AppendMark>,
 }
 
 /// How `setxattr(2)` treats an existing attribute.
@@ -443,6 +449,9 @@ pub enum FsOp {
     /// `metadata.atomic_truncate` on, once every replica decodes it
     /// ([`crate::raft::CAP_ATOMIC_TRUNCATE`]).
     TruncateExtent(TruncateExtent),
+    /// Data placed at the end of a file ([`AppendExtents`]). Proposed only once every replica
+    /// decodes it ([`crate::raft::CAP_APPEND`]).
+    AppendExtents(AppendExtents),
 }
 
 fn is_false(b: &bool) -> bool {
@@ -468,6 +477,7 @@ impl FsOp {
                 fs, replica: false, ..
             } => vec![fs],
             FsOp::TruncateExtent(t) => vec![&t.fs],
+            FsOp::AppendExtents(a) => vec![&a.fs],
             FsOp::RenameIf(r) => vec![&r.fs],
             FsOp::AppendDeltas { items } => items
                 .iter()
@@ -510,6 +520,7 @@ impl Inode {
             ctime_ns: now_ns,
             op_id: String::new(),
             xattrs: BTreeMap::new(),
+            appends: Vec::new(),
         }
     }
 
@@ -1534,6 +1545,7 @@ impl Catalog {
             }
             FsOp::AppendDeltas { items } => self.append_deltas(items, false)?,
             FsOp::TruncateExtent(t) => self.truncate_extent(t, gc)?,
+            FsOp::AppendExtents(a) => self.append_extents(a, gc)?,
         }
         Ok(())
     }

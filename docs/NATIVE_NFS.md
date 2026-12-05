@@ -88,6 +88,10 @@ Changing the exports changes the ConfigMap checksum and replaces the pod.
 - **One gateway pod.** There is no active/active or failover gateway; when the pod is replaced,
   clients see a pause and then carry on with the same handles.
 - **NFSv3 clients** need `rpcbind` and `rpc.statd` running for locks (`nolock` mounts skip NLM).
+- **Appends from several writers are not safe.** NFS has no append: a client sends each write at an
+  offset it chose from the size it last saw, so two NFS clients (or an NFS client and a native
+  mount) appending to one file can overwrite each other. Native mounts appending among themselves
+  do not ([Appends](NATIVE_FS.md#appends)).
 - Throughput is bounded by the gateway pod's single FUSE mount per export.
 
 ## Verification

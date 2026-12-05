@@ -9,6 +9,12 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Fixed (atlas-native mounts: appends from several mounts overwrote each other)
+
+- On a mount without `--cache-leases`, an `O_APPEND` write went to the end the kernel remembered, so data another mount had appended since could be overwritten (and appends in flight at the same moment could, with leases too). Appends are now sent to the cluster as appends, which the leader places at the file's end and applies once even when a request is repeated. Limits (older mounts, a cluster not yet upgraded, NFS and SMB clients, very large writes): [`NATIVE_FS.md`](docs/NATIVE_FS.md#appends).
+- New node route `POST /v1/fs/{fs}/inodes/{ino}/append` and metadata command. Upgrade every metadata node before the mounts; once an append has committed, do not downgrade a metadata node while its log may hold one.
+- Appends no longer use background or direct write-back.
+
 ### Security (gateway: weak previous JWT secret) — breaking
 
 - `ATLAS_JWT_SECRET_PREVIOUS` was not checked at startup, although tokens signed with it are accepted on REST, gRPC and MCP. Set to the development value, a placeholder or a short string, it let anyone who knew or guessed it forge tokens. **Breaking:** with authentication on, the gateway now refuses to start with such a value. Unset it; tokens signed with that secret stop working and their users sign in again. If it was ever set to a weak value on a reachable gateway, review the console users and the audit log as described in [`CONFIGURATION.md`](docs/CONFIGURATION.md#upgrading-from-0134-or-earlier).

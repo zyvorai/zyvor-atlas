@@ -721,10 +721,19 @@ impl Filesystem for AtlasFs {
         offset: u64,
         data: &[u8],
         write_flags: WriteFlags,
-        _flags: OpenFlags,
+        flags: OpenFlags,
         _lock_owner: Option<LockOwner>,
         reply: ReplyWrite,
     ) {
+        // The file's flags as they are now (`fcntl` can change them). A page written back
+        // carries none that matter: it goes where it is.
+        if !write_flags.contains(WriteFlags::FUSE_WRITE_CACHE) && flags.0 & libc::O_APPEND != 0 {
+            let direct = fh.0 & FH_DIRECT != 0;
+            return match self.ops.handle_append(ops_handle(fh), offset, data, direct) {
+                Ok(n) => reply.written(n as u32),
+                Err(e) => reply.error(err(e)),
+            };
+        }
         let mode = if write_flags.contains(WriteFlags::FUSE_WRITE_CACHE) {
             WriteMode::Mapped
         } else if fh.0 & FH_DIRECT != 0 {
