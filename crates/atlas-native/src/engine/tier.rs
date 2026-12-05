@@ -4,13 +4,20 @@
 //!
 //! An extent is cold once neither written (extents are never rewritten, so its creation time)
 //! nor read for [`TierPolicy::cold_after`]. Tiering one reads and verifies it, uploads it whole
-//! as `<object_prefix>extents/<id>`, and commits [`MetaCommand::TierExtent`], which frees its
-//! replicas on the data nodes. Reads then fetch the object and verify it against the extent's
-//! checksum; a later write to the same range installs a new extent on the data nodes as usual.
+//! as `<object_prefix>extents/<id>.<upload>`, and commits [`MetaCommand::TierExtent`], which
+//! frees its replicas on the data nodes. Reads then fetch the object and verify it against the
+//! extent's checksum; a later write to the same range installs a new extent on the data nodes as
+//! usual.
+//!
+//! The bucket is shared by every replica, including a leader that has been deposed and does not
+//! know it yet, so three rules keep a referenced object from being deleted: every upload has a
+//! key of its own; its commit is refused once the uploader's term has passed; and the orphan
+//! sweep deletes only after a quorum has confirmed, after the listing, that the sweeper still
+//! leads. An object that confirmed sweep finds unreferenced can then never be referenced.
 
 use std::{collections::BTreeSet, time::Duration};
 
-use super::{now_ms, NativeEngine, NativeError};
+use super::{now_ms, Meta, NativeEngine, NativeError};
 use crate::{metadata::MetaCommand, raft::RaftError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,8 +42,24 @@ pub struct TierStats {
 }
 
 impl NativeEngine {
-    fn object_key(&self, extent_id: &str) -> String {
-        format!("{}extents/{extent_id}", self.cfg.object_prefix)
+    fn object_prefix(&self) -> String {
+        format!("{}extents/", self.cfg.object_prefix)
+    }
+
+    /// A key no other upload uses, so that deleting what one upload left behind can never
+    /// remove what another stored.
+    fn new_object_key(&self, extent_id: &str) -> String {
+        let upload = uuid::Uuid::new_v4().simple();
+        format!("{}{extent_id}.{upload}", self.object_prefix())
+    }
+
+    /// Under Raft, has a quorum confirm that this replica still leads in `term` and applies
+    /// everything committed before the call.
+    fn confirm_leader(&self, term: u64) -> Result<(), NativeError> {
+        if let Meta::Raft { server, timeout } = &self.meta {
+            server.confirm_leadership(term, *timeout)?;
+        }
+        Ok(())
     }
 
     /// Extents cold under `policy`, coldest first.
@@ -82,13 +105,14 @@ impl NativeEngine {
             .objects
             .as_ref()
             .ok_or_else(|| NativeError::Invalid("no object store is configured".into()))?;
-        self.write_fence()?;
         // Repair and the orphan sweep take the same lock, so neither runs between the upload
         // and the commit.
         let _repair = self
             .repair_lock
             .lock()
             .map_err(|_| NativeError::Poisoned("repair"))?;
+        // Under the lock, so that an earlier tiering here whose commit timed out is settled.
+        let term = self.write_fence()?;
         let Some(ext) = self.with_catalog(|c| c.extents.get(id).map(|e| e.extent.clone()))? else {
             return Ok(None);
         };
@@ -96,14 +120,15 @@ impl NativeEngine {
             return Ok(None);
         }
         let data = self.read_placed(&ext)?;
-        let key = self.object_key(id);
+        let key = self.new_object_key(id);
         store.put(&key, &data)?;
         let cmd = MetaCommand::TierExtent {
             extent_id: id.to_string(),
             key: key.clone(),
             replicas: ext.replicas.clone(),
         };
-        match self.commit(cmd, None) {
+        // Fenced: once the term has passed, a later leader may have swept the object.
+        match self.commit(cmd, Some(term)) {
             Ok(()) => {
                 self.telemetry.extent_tiered();
                 if let Ok(mut r) = self.reads.lock() {
@@ -125,16 +150,20 @@ impl NativeEngine {
         let Some(store) = &self.cfg.objects else {
             return Ok(0);
         };
-        self.write_fence()?;
         let _repair = self
             .repair_lock
             .lock()
             .map_err(|_| NativeError::Poisoned("repair"))?;
+        // Under the lock, so that no tiering of this term is still waiting to commit.
+        let term = self.write_fence()?;
         // A tiering record whose log sync failed is not in the catalog, yet a restart may
         // apply it: its object must stay. Checked under the lock tiering commits under.
         self.check_log()?;
-        let prefix = self.object_key("");
-        let keys = store.list(&prefix)?;
+        let keys = store.list(&self.object_prefix())?;
+        // `write_fence` does not ask anyone: a deposed leader passes it until it notices, and
+        // the listing may hold what its successor has tiered since. This must come after the
+        // listing.
+        self.confirm_leader(term)?;
         let live: BTreeSet<String> = self.with_catalog(|c| {
             c.extents
                 .values()

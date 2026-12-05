@@ -15,6 +15,7 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ### Fixed (atlas-native data safety)
 
+- Object tiering could delete tiered data around a metadata leader change: a deposed leader's orphan sweep could remove what the new leader had tiered, and an upload that outlived its term could be committed after a newer leader had swept it. The sweep now has a quorum confirm leadership after listing, tiering commits are fenced by term, and each upload has its own object key (`<prefix>g<N>/extents/<extent id>.<upload id>`; keys already recorded stay valid). While metadata replicas run mixed builds, turn tiering passes off.
 - The metadata log had no checksum: a record changed on disk was replayed as other data. Records now carry a SHA-256; a log that fails it is refused. Logs without checksums are still read, and earlier builds read the new ones ([`NATIVE_METADATA.md`](docs/NATIVE_METADATA.md#record-checksums)). A finished last line that is invalid and holds no NUL bytes is now an error rather than a torn tail.
 - A replaced or wiped data disk could not rejoin (with three data nodes at three replicas, writes then failed for good), and appends to it could take space the catalog still referred to. Such a device now gets no writes until `POST /v1/data-nodes/{node}/devices/{index}/rejoin`; node status gains `awaiting_rejoin`. Upgrade data and metadata nodes.
 - A read whose copies could not be reached was reported as a checksum error (HTTP 500, `EIO`, buffered writes dropped). It is now 503 `unavailable`, which clients retry.

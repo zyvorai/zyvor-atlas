@@ -702,18 +702,41 @@ impl RaftServer {
     /// barrier or check-quorum round still covers this term and commit index. A follower always
     /// asks. After a full barrier the leader grants a new lease.
     pub fn read_barrier(&self, timeout: Duration) -> Result<u64, RaftError> {
+        self.barrier(None, timeout)
+    }
+
+    /// Has a quorum confirm, with a round sent after this call began, that this node still
+    /// leads in `term`, and applies everything committed before the call. No leader of a later
+    /// term existed when the round was sent. Never answered from a read lease. For actions
+    /// outside the log, such as deleting shared objects, that a deposed leader must not take.
+    pub fn confirm_leadership(&self, term: u64, timeout: Duration) -> Result<u64, RaftError> {
+        self.barrier(Some(term), timeout)
+    }
+
+    fn barrier(&self, leading: Option<u64>, timeout: Duration) -> Result<u64, RaftError> {
         let deadline = Instant::now() + timeout;
         let mut node = self.shared.lock()?;
         node.observe_lease_now(lease_now_ms());
-        if let Some(index) = node.leased_read() {
+        if let Some(index) = node.leased_read().filter(|_| leading.is_none()) {
             return Ok(index);
         }
+        let deposed =
+            |node: &RaftNode| leading.is_some_and(|term| !node.is_leader() || node.term() != term);
+        let not_leader = |node: &RaftNode| RaftError::NotLeader {
+            leader: node.leader().map(str::to_string),
+        };
         let mut asked: Option<(u64, Instant)> = None;
         // When the ReadIndex that succeeds was sent, on the lease clock.
         let mut sent_ms = lease_now_ms();
         let index = loop {
             if self.shared.stop.load(Ordering::SeqCst) {
                 return Err(self.shared.stopped());
+            }
+            if deposed(&node) {
+                if let Some((id, _)) = asked {
+                    node.forget_read(id);
+                }
+                return Err(not_leader(&node));
             }
             let now = Instant::now();
             if let Some((id, at)) = asked {
@@ -770,6 +793,10 @@ impl RaftServer {
                 .wait_timeout(node, deadline - now)
                 .map_err(|_| RaftError::Shutdown)?
                 .0;
+        }
+        // A node that stopped leading may have had the barrier answered by its successor.
+        if deposed(&node) {
+            return Err(not_leader(&node));
         }
         // The lease runs from the send, not from now: a slow round must not stretch it past the
         // earliest moment another leader could have been elected.
