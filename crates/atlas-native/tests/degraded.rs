@@ -15,7 +15,7 @@ use std::{
 
 use atlas_native::{
     metadata::Catalog,
-    raft::{CAPABILITIES, CAP_DEGRADED_WRITES},
+    raft::{CAPABILITIES, CAP_DEGRADED_WRITES, CAP_DELTA},
     rebuild::{RebuildConfig, Rebuilder},
     BlockStore, DataNodeServer, DeltaConfig, EngineConfig, FailureDomain, MetaBackend,
     NativeEngine, NativeError, Node, RaftConfig, RaftError, RaftServer, RemoteDevice,
@@ -444,12 +444,18 @@ impl Cluster {
 
     /// Waits until a live leader has heard every metadata node.
     fn heard_every_node(&self) -> String {
+        // Every replica here advertises deltas, whatever else it lacks.
+        self.heard_every_node_support(CAP_DELTA)
+    }
+
+    /// Waits until a live leader has heard from every metadata node that it has `cap`.
+    fn heard_every_node_support(&self, cap: u64) -> String {
         let deadline = Instant::now() + WAIT;
         loop {
             for (id, m) in &self.metas {
                 // True only once every peer has answered this leader.
                 if m.as_ref().is_some_and(|m| {
-                    m.engine.ensure_leader().is_ok() && m.engine.delta_supported().unwrap()
+                    m.engine.ensure_leader().is_ok() && m.raft.peers_support(cap).unwrap()
                 }) {
                     return id.clone();
                 }
@@ -525,7 +531,9 @@ fn a_metadata_node_without_the_commands_keeps_every_copy_required() {
     c.capabilities.clear();
     c.restart("m3");
     c.data.restart(2);
-    c.heard_every_node();
+    // A leader goes by each replica's last answer, so until the reopened m3 has answered it
+    // still refuses degraded writes.
+    c.heard_every_node_support(CAP_DEGRADED_WRITES);
     c.data.stop(2);
     c.on_leader(|e| e.write(&v, 0, &[1; GRID])).1.unwrap();
     assert_ne!(c.converged().features & CAP_DEGRADED_WRITES, 0);

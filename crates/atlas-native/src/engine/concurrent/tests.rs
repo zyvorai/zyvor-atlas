@@ -22,7 +22,7 @@ use crate::{
     engine::{EngineConfig, MetaBackend, NewNode},
     namespace::{NodeType, ROOT_INO},
     placement::{FailureDomain, Node},
-    raft::RaftConfig,
+    raft::{RaftConfig, RaftError},
     raft_server::RaftServer,
 };
 
@@ -240,6 +240,27 @@ fn without_the_option_one_commit_waits_at_a_time() {
         second.join().unwrap().unwrap();
     });
     assert_eq!(e.telemetry.snapshot().concurrent_commits, 0);
+}
+
+/// A replica that stops between taking its term and placing data says that it stopped, not
+/// that the data nodes it never asked are unavailable.
+#[test]
+fn a_stopped_replica_does_not_blame_the_data_nodes() {
+    let c = Cluster::start(true);
+    let leader = c.leader();
+    let (raft, e) = &c.members[leader];
+    // Nothing is placed yet, so the engine still has to read what the devices should hold.
+    let fence = e.term_fence().unwrap();
+    let alloc = e.lease(fence).unwrap();
+    raft.halt();
+    let stopped = |err: NativeError| {
+        assert!(
+            matches!(err, NativeError::Raft(RaftError::Shutdown)),
+            "{err}"
+        )
+    };
+    stopped(e.place_extent(&[1; 100], fence, &alloc).unwrap_err());
+    stopped(e.next_device(&e.nodes[0], fence).unwrap_err());
 }
 
 #[derive(Debug, Clone, Default)]

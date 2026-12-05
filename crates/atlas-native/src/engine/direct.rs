@@ -289,7 +289,7 @@ impl NativeEngine {
                     break;
                 }
                 let node = self.node(node_id)?;
-                let Some(device_index) = self.next_device(node, term) else {
+                let Some(device_index) = self.next_device(node, term)? else {
                     continue;
                 };
                 let endpoint = node.devices[device_index]

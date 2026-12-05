@@ -643,11 +643,23 @@ fn tiered_extents_are_read_from_objects_with_every_data_node_gone() {
     c.on_leader("PUT", &format!("/v1/volumes/{v}/data?offset=0"), &data, 204);
 
     let (leader, body) = c.on_leader("POST", "/v1/tier", b"", 200);
+    // The pass that answered tiered all it found. It need not be all four: one cut short by a
+    // leader change keeps what it moved, and leaves the rest, and any object it uploaded but
+    // could not commit, to the next pass.
+    let report = json(&body);
+    assert_eq!(report["tiered"], report["candidates"], "{report}");
+    assert_eq!(report["deferred"], 0, "{report}");
+    let (_, metrics) = api(
+        c.meta[&leader].as_ref().unwrap().http_addr(),
+        "GET",
+        "/metrics",
+        b"",
+    );
+    let metrics = String::from_utf8_lossy(&metrics);
     assert_eq!(
-        json(&body)["tiered"],
-        4,
-        "{}",
-        String::from_utf8_lossy(&body)
+        sample(&metrics, "atlas_native_tiered_extents"),
+        4.0,
+        "{report}"
     );
     let objects = std::fs::read_dir(bucket.path().join("cluster-a/g0/extents"))
         .unwrap()

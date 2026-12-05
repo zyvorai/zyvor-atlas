@@ -111,12 +111,18 @@ impl NativeEngine {
         }
     }
 
-    /// The next device of `node` to offer a write in `term`, if any.
-    pub(super) fn next_device(&self, node: &NodeRuntime, term: u64) -> Option<usize> {
-        self.device_order(node).find(|&i| {
+    /// The next device of `node` to offer a write in `term`, if any. An error means that this
+    /// engine could not tell, not that the node has no device to offer.
+    pub(super) fn next_device(
+        &self,
+        node: &NodeRuntime,
+        term: u64,
+    ) -> Result<Option<usize>, NativeError> {
+        self.learn_space(term)?;
+        Ok(self.device_order(node).find(|&i| {
             matches!(self.device_usable(node, i), Ok(true))
                 && matches!(self.holds_space(node, i, term), Ok(true))
-        })
+        }))
     }
 
     fn back_off(&self, node: &NodeRuntime, i: usize) {
