@@ -185,8 +185,8 @@ _Atlas is operable, not just observe-and-provision — with alerts, maintenance,
   - **How:** REST `POST /api/atlas/v1/jobs/{id}/cancel` (admin) — kills any live `ceph`/`rbd` process the job is waiting on and marks it failed; `409` if it already finished. Bucket quota/stats calls (`radosgw-admin`) are separately time-bounded and no longer need this.
 - **Upgrade Pre-Flight** — A preflight check blocks upgrades on HEALTH_ERR clusters, open critical alerts, in-flight jobs, or lagging CDC. — _Never ship an upgrade into an unhealthy cluster._
   - **How:** REST `GET /api/atlas/v1/upgrade/preflight` → `{ ready, checks, blockers }`; `scripts/deploy-remote.sh` gates on it automatically.
-- **Gated Rollout & Rollback** — deploy-remote.sh auto-gates on pre-flight and supports rollout undo, with a --force override. — _Ship and un-ship with guardrails baked into the script._
-  - **How:** `scripts/deploy-remote.sh  ` (auto-gates on pre-flight + rollout-restarts); `scripts/deploy-remote.sh   --rollback` for `kubectl rollout undo`; `--force` to override.
+- **Gated Rollout** — deploy-remote.sh auto-gates on pre-flight, with a --force override; rollback across a database migration restores the pre-upgrade backup. — _Ship with guardrails baked into the script._
+  - **How:** `scripts/deploy-remote.sh  ` (auto-gates on pre-flight + rollout-restarts); `--force` to override. Back up with `scripts/gateway-db.sh backup` first; rolling back is described in `docs/DAY2.md`.
 - **Control-Plane State Backup** — Optional VACUUM INTO snapshots of the control-plane DB stream to S3/RGW on a schedule with keep-N retention. — _Recover the control plane itself, not just the data it manages._
   - **How:** Enable via env: `ATLAS_STATE_BACKUP_SECS` + `ATLAS_STATE_BACKUP_ENDPOINT`/`_BUCKET`/`_ACCESS_KEY`/`_SECRET_KEY` (`_KEEP` default 24). Off by default.
 

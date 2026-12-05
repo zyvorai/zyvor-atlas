@@ -105,3 +105,30 @@ async fn a_checksum_no_release_wrote_is_still_refused() {
     pool.close().await;
     let _ = std::fs::remove_file(path);
 }
+
+/// What a rollback meets: the database has a migration the running build does not. It stays
+/// refused, and the error says what to do about it.
+#[tokio::test]
+async fn a_database_upgraded_by_a_newer_build_is_refused_with_a_way_back() {
+    let path = std::env::temp_dir().join(format!("atlas-newer-{}.db", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let url = format!("sqlite://{}?mode=rwc", path.display());
+    let pool = atlas_inventory::connect(&url).await.unwrap();
+    atlas_inventory::migrate(&pool, &url).await.unwrap();
+    sqlx::query(
+        "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time) \
+         VALUES (999999, 'from a newer build', TRUE, $1, 0)",
+    )
+    .bind(vec![0u8; 48])
+    .execute(&pool)
+    .await
+    .unwrap();
+    let before = recorded(&pool).await;
+    let error = atlas_inventory::migrate(&pool, &url).await.unwrap_err();
+    let error = format!("{error:#}");
+    assert!(error.contains("migration 999999"), "{error}");
+    assert!(error.contains("restore the database backup"), "{error}");
+    assert_eq!(recorded(&pool).await, before);
+    pool.close().await;
+    let _ = std::fs::remove_file(path);
+}

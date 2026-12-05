@@ -15,7 +15,7 @@ use atlas_api_types::{
     StorageCluster, StorageHealth, StoragePool, StorageVolume, VolumeKind,
 };
 use sqlx::any::{install_default_drivers, AnyPoolOptions};
-use sqlx::migrate::{Migrate, Migration, Migrator};
+use sqlx::migrate::{Migrate, MigrateError, Migration, Migrator};
 use sqlx::{AnyPool, AssertSqlSafe, Row, SqlSafeStr};
 
 pub mod advisor;
@@ -110,7 +110,16 @@ pub async fn migrate(pool: &AnyPool, database_url: &str) -> Result<()> {
     accept_relicensed_checksums(pool, embedded)
         .await
         .run(pool)
-        .await?;
+        .await
+        .map_err(|e| match e {
+            // Refused on purpose: nothing says this build can use a newer schema.
+            MigrateError::VersionMissing(version) => anyhow::Error::new(e).context(format!(
+                "the database has migration {version}, which this build does not have: a newer \
+                 Atlas upgraded it. Run that build, or restore the database backup taken before \
+                 the upgrade (docs/DAY2.md, \"Rolling back the gateway\")"
+            )),
+            e => e.into(),
+        })?;
     Ok(())
 }
 
