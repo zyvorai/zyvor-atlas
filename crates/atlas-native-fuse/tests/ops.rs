@@ -2700,3 +2700,71 @@ fn an_open_reads_the_attributes_another_mount_changed() {
     assert_eq!(b.read(f, 0, 4096).unwrap(), b"rewritten natively");
     b.release(h).unwrap();
 }
+
+/// A mount without cache leases may answer a `stat` that opens nothing from its cache for the
+/// TTL, and only for the TTL: with a TTL of zero it never does.
+#[test]
+fn a_stat_without_an_open_is_old_for_no_longer_than_the_ttl() {
+    let c = Cluster::start();
+    let (a, f) = with_file(
+        &c,
+        "stat",
+        OpsConfig::default(),
+        b"a much longer first version",
+    );
+    let ttl = Duration::from_secs(2);
+    let cached = mount(
+        &c,
+        "stat",
+        OpsConfig {
+            ttl,
+            ..OpsConfig::default()
+        },
+    );
+    let uncached = mount(
+        &c,
+        "stat",
+        OpsConfig {
+            ttl: Duration::ZERO,
+            ..OpsConfig::default()
+        },
+    );
+    assert_eq!(cached.getattr(f).unwrap().size, 27);
+    assert_eq!(uncached.getattr(f).unwrap().size, 27);
+    rewrite(&a, f, b"short");
+    assert_eq!(uncached.getattr(f).unwrap().size, 5);
+    std::thread::sleep(ttl);
+    assert_eq!(cached.getattr(f).unwrap().size, 5);
+}
+
+/// What the kernel is told to keep a reply for ends when the mount's own cache entry does.
+#[test]
+fn the_kernel_keeps_a_reply_no_longer_than_the_mount_does() {
+    let c = Cluster::start();
+    let (a, f) = with_file(&c, "ttl", OpsConfig::default(), b"native");
+    let ttl = Duration::from_secs(60);
+    let b = mount(
+        &c,
+        "ttl",
+        OpsConfig {
+            ttl,
+            ..OpsConfig::default()
+        },
+    );
+    let pause = Duration::from_millis(100);
+    assert_eq!(b.lookup(ROOT_INO, "f").unwrap().ino, f);
+    std::thread::sleep(pause);
+    // Answered from the cache: only what is left of it, for the attributes and for the name.
+    assert_eq!(b.getattr(f).unwrap().size, 6);
+    assert!(b.reply_ttl(f, None) <= ttl - pause);
+    assert!(b.reply_ttl(f, None) > Duration::ZERO);
+    // An open reads the attributes again, but the name is as old as it was.
+    let h = b.open(f, false).unwrap();
+    assert_eq!(b.reply_ttl(f, None), Duration::ZERO);
+    assert_eq!(b.getattr(f).unwrap().size, 6);
+    assert!(b.reply_ttl(f, None) > ttl - pause);
+    assert_eq!(b.lookup(ROOT_INO, "f").unwrap().ino, f);
+    assert!(b.reply_ttl(f, Some((ROOT_INO, "f"))) <= ttl - pause);
+    b.release(h).unwrap();
+    drop(a);
+}

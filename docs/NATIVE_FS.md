@@ -454,7 +454,8 @@ once, taking nothing from open handles.
 - Across mounts it is **close-to-open**: data written on one client is visible to another after the
   writer closes or fsyncs the file and the reader opens it after that. Attributes and names may be
   cached for up to `--ttl-ms` (set 0 for no caching), but an open has the file's attributes read
-  again, so a reader sees the new size too, at the cost of a request per open. A name another
+  again, so a reader sees the new size too, at the cost of a request per open. A `stat` that
+  opens nothing may report the old size and times until that TTL runs out. A name another
   mount has renamed over may still lead to the old file for the TTL, and an `O_APPEND` open does
   not by itself refresh the size the kernel appends at: appenders sharing a file across mounts need
   `--cache-leases` and a lock. Unlocked concurrent writers to the same

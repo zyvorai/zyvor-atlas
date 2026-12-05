@@ -271,9 +271,13 @@ impl AtlasFs {
         self.ops.kernel_ttl()
     }
 
-    fn entry(&self, r: Result<Attr, i32>, reply: ReplyEntry) {
+    /// `name`: the parent and name a lookup asked for, if this mount caches that name.
+    fn entry(&self, r: Result<Attr, i32>, name: Option<(u64, &str)>, reply: ReplyEntry) {
         match r {
-            Ok(a) => reply.entry(&self.ttl(), &file_attr(&a), Generation(0)),
+            Ok(a) => {
+                let ttl = self.ops.reply_ttl(a.ino, name);
+                reply.entry(&ttl, &file_attr(&a), Generation(0))
+            }
             Err(e) => reply.error(err(e)),
         }
     }
@@ -394,16 +398,16 @@ impl Filesystem for AtlasFs {
 
     fn lookup(&self, _req: &Request, parent: INodeNo, n: &OsStr, reply: ReplyEntry) {
         let n = tri!(reply, name(n));
-        let r = match n {
-            "." | ".." => self.ops.lookup_dot(parent.0, n),
-            _ => self.ops.lookup(parent.0, n),
+        let (r, cached) = match n {
+            "." | ".." => (self.ops.lookup_dot(parent.0, n), None),
+            _ => (self.ops.lookup(parent.0, n), Some((parent.0, n))),
         };
-        self.entry(r, reply);
+        self.entry(r, cached, reply);
     }
 
     fn getattr(&self, _req: &Request, ino: INodeNo, _fh: Option<FileHandle>, reply: ReplyAttr) {
         match self.ops.getattr(ino.0) {
-            Ok(a) => reply.attr(&self.ttl(), &file_attr(&a)),
+            Ok(a) => reply.attr(&self.ops.reply_ttl(a.ino, None), &file_attr(&a)),
             Err(e) => reply.error(err(e)),
         }
     }
@@ -535,7 +539,7 @@ impl Filesystem for AtlasFs {
             uid: owner.uid,
             gid: owner.gid,
         };
-        self.entry(self.ops.create(parent.0, node), reply);
+        self.entry(self.ops.create(parent.0, node), None, reply);
     }
 
     fn mkdir(
@@ -553,7 +557,7 @@ impl Filesystem for AtlasFs {
         let r = self
             .ops
             .create(parent.0, new_node(owner, n, NodeType::Dir, mode, umask));
-        self.entry(r, reply);
+        self.entry(r, None, reply);
     }
 
     fn unlink(&self, _req: &Request, parent: INodeNo, n: &OsStr, reply: ReplyEmpty) {
@@ -595,7 +599,7 @@ impl Filesystem for AtlasFs {
             owner.uid,
             owner.gid,
         );
-        self.entry(r, reply);
+        self.entry(r, None, reply);
     }
 
     fn rename(
@@ -631,7 +635,7 @@ impl Filesystem for AtlasFs {
     ) {
         tri!(reply, self.mutate());
         let nn = tri!(reply, name(new_name));
-        self.entry(self.ops.link(ino.0, new_parent.0, nn), reply);
+        self.entry(self.ops.link(ino.0, new_parent.0, nn), None, reply);
     }
 
     fn open(
