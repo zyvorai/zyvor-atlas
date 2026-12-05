@@ -158,6 +158,37 @@
     font-size: 12.5px;
     text-align: center;
   }
+  .lg-help {
+    margin-top: var(--a-s4);
+    color: var(--a-ink-2);
+    font-size: 12.5px;
+    text-align: left;
+  }
+  .lg-help summary {
+    cursor: pointer;
+    text-align: center;
+  }
+  .lg-help h3 {
+    margin: var(--a-s3) 0 0;
+    color: var(--a-ink);
+    font-size: 12.5px;
+    font-weight: 600;
+  }
+  .lg-help p {
+    margin: 6px 0 0;
+  }
+  .lg-help code {
+    display: block;
+    margin-top: 6px;
+    padding: 8px 10px;
+    border-radius: var(--a-radius-sm);
+    background: var(--a-bg);
+    font-family: var(--a-mono, ui-monospace, monospace);
+    font-size: 11.5px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    user-select: all;
+  }
   .lg-or {
     display: flex;
     align-items: center;
