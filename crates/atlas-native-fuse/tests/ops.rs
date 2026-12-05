@@ -1686,11 +1686,10 @@ fn write_target(
     }
 }
 
-/// Writes files through a direct-writing mount and checks that other mounts read every byte,
-/// which must hold however each write travelled. Returns `(direct, fallbacks)` after the aligned
-/// write, after the unaligned one and at the end.
+/// Writes files to filesystem `dw` through a direct-writing mount and checks that other mounts
+/// read every byte, which must hold however each write travelled. Returns `(direct, fallbacks)`
+/// after the aligned write, after the unaligned one and at the end.
 fn write_directly_and_read_back(c: &Cluster) -> [(u64, u64); 3] {
-    create_fs(c, "dw");
     let ops = mount(c, "dw", direct_writes());
     let f = new_file(&ops, "ckpt.bin");
 
@@ -1741,6 +1740,8 @@ fn direct_writes_send_whole_extents_to_the_data_nodes() {
     // Which way the writes went is judged on a run that kept one leader throughout.
     for _ in 0..5 {
         let c = Cluster::start_granted(3);
+        create_fs(&c, "dw");
+        // Only now: a cluster that just started may not have elected its first leader.
         let term = c.term();
         let [aligned, ragged, end] = write_directly_and_read_back(&c);
         if end.1 > 0 && c.term() != term {
