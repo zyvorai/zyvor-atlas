@@ -15,6 +15,13 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 - Without `--cache-leases`, attributes cached for `--ttl-ms` outlived an open, so a file another mount had grown was read cut at its old length. An open now has the attributes read again, here and in the kernel (one more request per open).
 - Over NFSv3, where Ganesha keeps a file open, a rewrite of the same size could be served stale by the gateway's page cache for as long as the file stayed open. Mounts with `--cache-leases` now ask the kernel to drop cached data when the modification time changes (`FUSE_AUTO_INVAL_DATA`), which adds an attribute request to the mount per cached read.
 
+### Fixed (gateway: rolling back an upgrade)
+
+- The documentation recommended `deploy-remote.sh --rollback` and implied `helm rollback` works. After an upgrade that adds a database migration (this release does, over 0.13.4) the older gateway crash-loops with `migration 43 was previously applied but is missing`. Rolling back needs the old build and the database backup taken before the upgrade: [`DAY2.md`](docs/DAY2.md#rolling-back-the-gateway). New `scripts/gateway-db.sh` backs up and restores the SQLite database on Kubernetes.
+- **Behaviour change:** `deploy-remote.sh --rollback` now refuses and changes nothing. `kubectl rollout undo` could never restore the previous build there, since every build has the same `:dev` tag. `deploy-ceph-gateway-remote.sh` never had the flag, although the documentation said so.
+- The refusal of a newer database now says how to get back. It stays a refusal.
+
+
 ### Fixed (gateway: tenant quotas under concurrency)
 
 - On Postgres, a create or expand finishing while another request was being admitted could be left out of the tenant's usage, so the tenant could exceed its quota. SQLite was not affected.

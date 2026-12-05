@@ -121,6 +121,12 @@ task periodically syncs counts through the database so replicas converge on one 
 (eventually consistent within `ATLAS_RATE_LIMIT_SYNC_SECS`, default `2`s — see `docs/HA.md`). Not a
 separate chart value; it rides `database.kind` automatically.
 
+## Upgrading and rolling back
+
+Back up the database before `helm upgrade`. `helm rollback` alone does not work after an upgrade
+that added a database migration: the old gateway refuses the newer database and crash-loops. See
+[Rolling back the gateway](../../../docs/DAY2.md#rolling-back-the-gateway).
+
 ## Verifying a render before installing
 
 ```bash

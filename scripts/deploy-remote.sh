@@ -23,14 +23,14 @@
 #                    big disk carries the k3s load instead of the small root FS. Off by default.
 #
 # Day-2 upgrade orchestration:
-#   --rollback       revert the gateway Deployment to its previous ReplicaSet (`kubectl rollout undo`)
-#                    instead of building/deploying — for a bad upgrade. Skips build/import.
+#   --rollback       refused: it changes nothing and says how to roll back. `kubectl rollout undo`
+#                    cannot restore the previous build (every build is the same :dev tag), and an
+#                    older gateway does not start on a database a newer one has migrated.
 #   --force          proceed even if the upgrade pre-flight (`GET /upgrade/preflight`) reports blockers.
 #
 # Usage:
 #   ./scripts/deploy-remote.sh 212.8.248.187 sus
 #   ./scripts/deploy-remote.sh 212.8.248.187 sus --with-ceph
-#   ./scripts/deploy-remote.sh 212.8.248.187 sus --rollback
 set -euo pipefail
 
 HOST="${1:-${DEPLOY_HOST:-}}"
@@ -47,13 +47,23 @@ for a in "$@"; do
   [[ "$a" == "--rollback" ]] && ROLLBACK=1
   [[ "$a" == "--force" ]] && FORCE=1
 done
-[[ -z "$HOST" ]] && { echo "usage: $0 <host> <user> [--with-ceph] [--with-k3s-disk] [--no-gateway] [--rollback] [--force]" >&2; exit 2; }
+if [[ "$ROLLBACK" == "1" ]]; then
+  cat >&2 <<'MSG'
+--rollback is not supported and nothing was changed.
+`kubectl rollout undo` cannot bring back the previous build: every build is imported as
+localhost/atlas-gateway:dev, so the old ReplicaSet runs the new image. A build that is older than
+the database does not start on it either ("migration N was previously applied but is missing").
+To roll back: check out the previous revision, restore the database backup taken before the
+upgrade if that revision has fewer migrations, and deploy it. See docs/DAY2.md, "Rolling back the
+gateway".
+MSG
+  exit 4
+fi
+[[ -z "$HOST" ]] && { echo "usage: $0 <host> <user> [--with-ceph] [--with-k3s-disk] [--no-gateway] [--force]" >&2; exit 2; }
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REMOTE_DIR=".deployment/atlas"
 SSH="ssh -o StrictHostKeyChecking=accept-new ${USER}@${HOST}"
-NS="zyvor-system"
-DEPLOY="atlas-gateway"
 NODEPORT=30510
 # Checks hit the node address, not loopback: Cilium's kube-proxy replacement doesn't serve
 # NodePorts on 127.0.0.1, so a loopback curl fails (and silently skips the upgrade pre-flight).
@@ -63,15 +73,6 @@ REMOTE_KUBE='if [ -r "$HOME/.kube/config" ]; then export KUBECONFIG="$HOME/.kube
 
 log()  { printf '\033[1;36m==> %s\033[0m\n' "$*"; }
 warn() { printf '\033[1;33m!! %s\033[0m\n' "$*"; }
-
-# --rollback: revert to the previous ReplicaSet and exit (skip build/import).
-if [[ "$ROLLBACK" == "1" ]]; then
-  log "rollback: reverting ${DEPLOY} to its previous revision"
-  $SSH "${REMOTE_KUBE}; \$KUBECTL -n ${NS} rollout undo deploy/${DEPLOY} && \$KUBECTL -n ${NS} rollout status deploy/${DEPLOY} --timeout=180s"
-  $SSH "curl -fsS http://${HOST}:${NODEPORT}/version; echo" || true
-  log "rollback done."
-  exit 0
-fi
 
 # Pre-flight: if the gateway is already up, gate the upgrade on its readiness (no upgrade mid-incident).
 if $SSH "curl -fsS http://${HOST}:${NODEPORT}/api/atlas/v1/upgrade/preflight" >/tmp/atlas-preflight.json 2>/dev/null; then
@@ -125,7 +126,7 @@ if [[ "$WITH_K3S_DISK" == "1" ]]; then
   $SSH "cd ~/${REMOTE_DIR} && bash deploy/rook-ceph-lab/setup-k3s-disk.sh --confirm"
 fi
 
-if [[ "$WITH_GATEWAY" == "1" && "$ROLLBACK" != "1" ]]; then
+if [[ "$WITH_GATEWAY" == "1" ]]; then
   log "4d/5 Setura (installed only if the cluster has none)"
   $SSH "${REMOTE_KUBE}; cd ~/${REMOTE_DIR} && bash deploy/setura-lab/up.sh --if-missing" \
     || warn "Setura check failed (Atlas itself is deployed; see docs/SETURA.md to install it by hand)"
