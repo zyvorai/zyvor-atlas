@@ -786,6 +786,15 @@ async fn sse_job_watch_streams_to_terminal() {
 async fn create_volume_is_idempotent() {
     let (addr, _pool) = spawn().await;
     let base = format!("http://{addr}");
+    // Hold the worker, so that the first job still stands when the request is repeated: without a
+    // cluster it fails, and a failed job gives up its key (a repeat then does the work again).
+    let paused = client()
+        .post(format!("{base}/api/atlas/v1/maintenance"))
+        .json(&serde_json::json!({ "paused": true }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(paused.status(), reqwest::StatusCode::OK);
     let body = serde_json::json!({
         "tenant_id": "t1", "name": "idem-vol", "size_bytes": 1073741824_i64, "kind": "block"
     });
@@ -807,6 +816,7 @@ async fn create_volume_is_idempotent() {
         .json()
         .await
         .unwrap();
+    assert!(j1["job_id"].is_string(), "{j1}");
     assert_eq!(
         j1["job_id"], j2["job_id"],
         "same request → same job (idempotency)"
