@@ -8,7 +8,7 @@ use std::{
     path::Path,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc,
+        Arc, OnceLock,
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -19,8 +19,8 @@ use atlas_native::{
 };
 use fuser::{
     AccessFlags, BsdFileFlags, Errno, FileAttr, FileHandle, FileType, Filesystem, FopenFlags,
-    Generation, INodeNo, InitFlags, KernelConfig, LockOwner, OpenAccMode, OpenFlags, Owner,
-    RenameFlags, ReplyAttr, ReplyCreate, ReplyData, ReplyDirectory, ReplyEmpty, ReplyEntry,
+    Generation, INodeNo, InitFlags, KernelConfig, LockOwner, Notifier, OpenAccMode, OpenFlags,
+    Owner, RenameFlags, ReplyAttr, ReplyCreate, ReplyData, ReplyDirectory, ReplyEmpty, ReplyEntry,
     ReplyLock, ReplyOpen, ReplyStatfs, ReplyWrite, ReplyXattr, Request, TimeOrNow, WriteFlags,
 };
 
@@ -81,6 +81,8 @@ pub struct AtlasFs {
     posix_acl: bool,
     /// Drops the kernel's cached copy of files that lost buffered writes.
     invalidator: Option<Invalidator>,
+    /// The way to the kernel, once there is a session.
+    kernel: Arc<OnceLock<Notifier>>,
 }
 
 fn time(ns: i64) -> SystemTime {
@@ -209,6 +211,7 @@ impl AtlasFs {
             dirs: DirStreams::default(),
             posix_acl: false,
             invalidator: None,
+            kernel: Arc::default(),
         }
     }
 
@@ -220,6 +223,27 @@ impl AtlasFs {
         self.ops.on_lost_writes(move |ino| lost.lost(ino));
         self.invalidator = Some(invalidator);
         self
+    }
+
+    /// To be given the session's notifier, with which an open makes the kernel read the file's
+    /// attributes again.
+    pub fn kernel(&self) -> Arc<OnceLock<Notifier>> {
+        self.kernel.clone()
+    }
+
+    /// Has the kernel forget the attributes (not the data) it caches for `ino`.
+    fn expire_attributes(&self, ino: INodeNo) {
+        if !self.ops.revalidates_on_open() {
+            return;
+        }
+        let Some(kernel) = self.kernel.get() else {
+            return;
+        };
+        // A negative offset leaves the cached pages alone, and so takes no page lock: safe
+        // from inside a request.
+        if let Err(e) = kernel.inval_inode(ino, -1, 0) {
+            tracing::warn!(ino = ino.0, error = %e, "could not expire the kernel's attributes");
+        }
     }
 
     /// Becomes true if the unmount leaves writes that could not be stored.
@@ -623,6 +647,8 @@ impl Filesystem for AtlasFs {
         }
         match self.ops.open(ino.0, writable(flags.0)) {
             Ok(h) => {
+                // The kernel does not re-read attributes at open by itself.
+                self.expire_attributes(ino);
                 let (fh, mut open_flags) = handle(h, flags.0);
                 if may_keep_cache(flags.0) && self.ops.open_keeps_cache(h) {
                     open_flags |= FopenFlags::FOPEN_KEEP_CACHE;

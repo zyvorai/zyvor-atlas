@@ -223,8 +223,8 @@ pub struct Ops {
     pub cfg: OpsConfig,
     attrs: Arc<Mutex<TtlCache<u64, Attr>>>,
     names: Arc<Mutex<TtlCache<(u64, String), u64>>>,
-    /// When each inode's cache lease was last recalled: a leased reply to a request sent
-    /// before that is not cached.
+    /// When each inode's cached attributes were last made stale (a lease recall, or an open):
+    /// a reply to a request sent before that is not cached.
     recalled: Arc<Mutex<HashMap<u64, Instant>>>,
     dirty: Mutex<WriteBack>,
     /// Set by [`Self::end_write_back`], and read under the `dirty` lock.
@@ -256,6 +256,27 @@ pub const KEEP_CACHE_XATTR: &str = "user.atlas.keep_cache";
 
 /// Prefix of the names open-but-unlinked files are parked under; hidden from listings.
 pub const HIDDEN_PREFIX: &str = ".atlas_hidden_";
+
+/// Marks `inos` as changed now, then drops their cached attributes. In this order, so that a
+/// reply to an earlier request either is removed here or sees the mark and is not cached.
+fn mark_stale(
+    recalled: &Mutex<HashMap<u64, Instant>>,
+    attrs: &Mutex<TtlCache<u64, Attr>>,
+    inos: &[u64],
+) {
+    let now = Instant::now();
+    if let Ok(mut r) = recalled.lock() {
+        if r.len() >= 65_536 {
+            r.retain(|_, at| now.duration_since(*at) < Duration::from_secs(60));
+        }
+        r.extend(inos.iter().map(|i| (*i, now)));
+    }
+    if let Ok(mut a) = attrs.lock() {
+        for i in inos {
+            a.remove(i);
+        }
+    }
+}
 
 fn errno(e: Error) -> Errno {
     tracing::debug!(error = %e, "native fs call failed");
@@ -298,18 +319,7 @@ impl Ops {
             let (attrs, names, recalled) = (attrs.clone(), names.clone(), recalled.clone());
             let readahead = readahead.clone();
             Arc::new(move |inos: &[u64]| {
-                let now = Instant::now();
-                if let Ok(mut r) = recalled.lock() {
-                    if r.len() >= 65_536 {
-                        r.retain(|_, at| now.duration_since(*at) < Duration::from_secs(60));
-                    }
-                    r.extend(inos.iter().map(|i| (*i, now)));
-                }
-                if let Ok(mut a) = attrs.lock() {
-                    for i in inos {
-                        a.remove(i);
-                    }
-                }
+                mark_stale(&recalled, &attrs, inos);
                 if let Ok(mut n) = names.lock() {
                     n.retain(|(parent, _), _| !inos.contains(parent));
                 }
@@ -484,10 +494,11 @@ impl Ops {
         self.cfg.cache_leases && !self.read_only() && self.locks.session().is_ok()
     }
 
-    /// Caches attributes leased until `until` by a request sent at `sent`.
-    fn cache_leased(&self, a: Attr, sent: Instant, until: Instant) {
-        // Checked under the cache's lock: a recall marks the inode first and then takes this
-        // lock to remove the entry, so it cannot slip between the check and the insert.
+    /// Caches until `until` the attributes a request sent at `sent` returned, unless the inode
+    /// was recalled or marked stale since.
+    fn cache_unless_stale(&self, a: Attr, sent: Instant, until: Instant) {
+        // Checked under the cache's lock: a mark is made first and then this lock taken to
+        // remove the entry, so it cannot slip between the check and the insert.
         if let Ok(mut c) = self.attrs.lock() {
             if self.unrecalled(a.ino, sent) {
                 c.put_until(a.ino, a, until);
@@ -565,6 +576,13 @@ impl Ops {
         self.adjust(a)
     }
 
+    /// [`Self::remember`] for the reply to a read sent at `sent`: not cached if the inode was
+    /// marked stale meanwhile.
+    fn remember_reply(&self, a: Attr, sent: Instant) -> Attr {
+        self.cache_unless_stale(a.clone(), sent, sent + self.kernel_ttl());
+        self.adjust(a)
+    }
+
     /// `a` with this mount's buffered bytes and parked unlinks applied. Every attribute handed
     /// out passes here, so no read-ahead window is left that ends short of a size given out.
     fn adjust(&self, mut a: Attr) -> Attr {
@@ -587,9 +605,26 @@ impl Ops {
     /// [`Self::handle_write`], [`Self::fsync`], [`Self::close`] and [`Self::release`].
     pub fn open(&self, ino: u64, writable: bool) -> Result<u64, Errno> {
         let handle = self.handles.open(ino, writable)?;
-        // Close-to-open: another mount may have changed the file since the window was read.
+        // Close-to-open: another mount may have changed the file since the window was read,
+        // and since the attributes were.
         self.drop_readahead(ino);
+        if self.revalidates_on_open() {
+            self.mark_stale(&[ino]);
+        }
         Ok(handle)
+    }
+
+    /// Whether an open has to make the attributes be read again: they are otherwise cached for
+    /// a TTL, here and in the kernel, which would cut a file another mount has grown at its old
+    /// size. Cache leases keep them current without that, and a snapshot never changes.
+    pub fn revalidates_on_open(&self) -> bool {
+        !self.read_only() && !self.kernel_ttl().is_zero()
+    }
+
+    /// Drops the cached attributes of `inos` and keeps replies to requests already sent from
+    /// putting them back.
+    fn mark_stale(&self, inos: &[u64]) {
+        mark_stale(&self.recalled, &self.attrs, inos);
     }
 
     /// Whether the open that made `handle`, read-only and through the page cache, may keep the
@@ -723,17 +758,18 @@ impl Ops {
         if self.leasing() {
             let (a, sent, until) = self.leased_get(&format!("/inodes/{ino}"))?;
             if let Some(until) = until {
-                self.cache_leased(a.clone(), sent, until);
+                self.cache_unless_stale(a.clone(), sent, until);
             }
             return Ok(self.adjust(a));
         }
+        let sent = Instant::now();
         let a = decode(self.call(
             Method::GET,
             &format!("/inodes/{ino}"),
             Body::Empty,
             Retry::Idempotent,
         )?)?;
-        Ok(self.remember(a))
+        Ok(self.remember_reply(a, sent))
     }
 
     pub fn lookup(&self, parent: u64, name: &str) -> Result<Attr, Errno> {
@@ -754,15 +790,16 @@ impl Ops {
                         n.put_until(key, a.ino, until);
                     }
                 }
-                self.cache_leased(a.clone(), sent, until);
+                self.cache_unless_stale(a.clone(), sent, until);
             }
             return Ok(self.adjust(a));
         }
+        let sent = Instant::now();
         let a: Attr = decode(self.call(Method::GET, &rest, Body::Empty, Retry::Idempotent)?)?;
         if let Ok(mut n) = self.names.lock() {
             n.put(key, a.ino);
         }
-        Ok(self.remember(a))
+        Ok(self.remember_reply(a, sent))
     }
 
     /// `.` (the directory) or `..` (its parent) of directory `dir`, which the kernel looks up

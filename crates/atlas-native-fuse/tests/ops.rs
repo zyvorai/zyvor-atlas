@@ -2676,3 +2676,27 @@ fn a_window_that_ended_at_the_old_end_goes_when_the_file_is_seen_to_grow() {
     b.forget_entry(ROOT_INO, "f");
     assert_eq!(b.read(f, 0, 4096).unwrap(), b"native and more");
 }
+
+/// Without cache leases attributes are cached for the TTL, but not past an open: a file another
+/// mount has grown would be cut at the size read before.
+#[test]
+fn an_open_reads_the_attributes_another_mount_changed() {
+    let c = Cluster::start();
+    let (a, f) = with_file(&c, "size", OpsConfig::default(), b"native");
+    let b = mount(
+        &c,
+        "size",
+        OpsConfig {
+            ttl: Duration::from_secs(60),
+            ..OpsConfig::default()
+        },
+    );
+    assert_eq!(b.getattr(f).unwrap().size, 6);
+    rewrite(&a, f, b"rewritten natively");
+    // Cached for the TTL until the file is opened.
+    assert_eq!(b.getattr(f).unwrap().size, 6);
+    let h = b.open(f, false).unwrap();
+    assert_eq!(b.getattr(f).unwrap().size, 18);
+    assert_eq!(b.read(f, 0, 4096).unwrap(), b"rewritten natively");
+    b.release(h).unwrap();
+}
