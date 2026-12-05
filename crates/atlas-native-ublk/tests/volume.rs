@@ -584,22 +584,32 @@ fn black_hole() -> String {
     url
 }
 
+/// An address nothing listens on: connections to it are refused. Port 1 is outside every
+/// ephemeral range, so no `bind` of port 0 is ever given it. The port of a listener that was just
+/// dropped can be, for instance by a cluster that a parallel test starts, and then the request
+/// does reach something.
+const REFUSING: &str = "127.0.0.1:1";
+
 #[test]
 fn an_unanswered_write_is_held_for_the_settle_time() {
     let c = Cluster::start();
     c.create_volume("v", 4 * BLOCK);
     let settle = Duration::from_secs(2);
     let timeout = Duration::from_millis(500);
-    // A port nothing listens on: the request cannot have reached anyone.
-    let refused = {
-        let l = bind();
-        format!("http://{}", l.local_addr().unwrap())
-    };
-    for (first, held) in [(black_hole(), true), (refused, false)] {
+    // Nothing listens here: the request cannot have reached anyone.
+    let e = TcpStream::connect(REFUSING).unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::ConnectionRefused, "{e}");
+    let refused = format!("http://{REFUSING}");
+    // With the refusing node first, nothing is meant to time out, and a real node that is merely
+    // slow must not become an unanswered request, which is rightly held.
+    for (first, request_timeout, held) in [
+        (black_hole(), timeout, true),
+        (refused, Duration::from_secs(10), false),
+    ] {
         let mut endpoints = vec![first];
         endpoints.extend(c.endpoints.clone());
         let v = Volume::open(
-            c.client(endpoints, timeout),
+            c.client(endpoints, request_timeout),
             "v",
             VolumeConfig { settle, ..config() },
         )
