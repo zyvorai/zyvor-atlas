@@ -29,9 +29,11 @@ audit: ## cargo-deny: advisories, bans, licenses, sources
 
 fmt: ## Format Rust sources
 	cargo fmt --all
+	cargo fmt --manifest-path fuzz/Cargo.toml
 
-fmt-check: ## Fail if rustfmt would change sources (informational in CI)
+fmt-check: ## Fail if rustfmt would change sources (enforced in CI)
 	cargo fmt --all --check
+	cargo fmt --manifest-path fuzz/Cargo.toml --check
 
 # Compile-check optional DataBridge connectors (mirrors the CI feature gate).
 features: ## Compile-check optional DataBridge connectors
@@ -64,7 +66,7 @@ docker-smoke: ## Build the UI stage of both gateway images
 	  $$RT build --target ui -t atlas-gateway-ceph:ui -f Dockerfile.ceph .
 
 # Local equivalent of the CI static gate (no Docker, no containers).
-ci: headers lint test audit features ui ## Local static gate (fmt is informational in CI)
+ci: headers fmt-check lint test audit features ui ## Local static gate
 
 run: ui ## Gateway with the fake Ceph driver
 	ATLAS_CEPH_DRIVER_MODE=fake cargo run -p atlas-gateway

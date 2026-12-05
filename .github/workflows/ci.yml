@@ -50,12 +50,11 @@ jobs:
         run: ./scripts/check-migrations-parity.sh
       - name: Migrations are immutable once committed (sqlx checksums)
         run: ./scripts/check-migrations-immutable.sh "${{ github.event.pull_request.base.sha || github.event.before }}"
-      # Non-blocking: the committed style is denser than stable rustfmt's defaults (~280 files of
-      # drift). Clippy (-D warnings), tests, and build below are the enforced Rust gates; fmt is
-      # surfaced so drift is visible without failing every PR. Prefer `make fmt` on touched files.
-      - name: Format check (informational)
-        run: cargo fmt --all --check
-        continue-on-error: true
+      # `make fmt` fixes what this reports. fuzz/ is a workspace of its own.
+      - name: Format check
+        run: |
+          cargo fmt --all --check
+          cargo fmt --manifest-path fuzz/Cargo.toml --check
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       # cargo-llvm-cov wraps `cargo test` itself, so this both runs the suite (same pass/fail
