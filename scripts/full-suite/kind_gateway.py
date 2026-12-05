@@ -70,6 +70,11 @@ def login(f, password):
     return out["token"]
 
 
+def finished(f, token, job_id):
+    j = call(f, "GET", f"/api/atlas/v1/jobs/{job_id}", token)[1]
+    return j if isinstance(j, dict) and j.get("state") in ("succeeded", "failed", "cancelled") else None
+
+
 def ready(ns, name, timeout=240):
     p = run("kubectl", "-n", ns, "rollout", "status", f"deploy/{name}", f"--timeout={timeout}s", check=False,
             timeout=timeout + 30)
@@ -124,6 +129,7 @@ def release_install_upgrade_rollback():
         except TimeoutError:
             R.ok("the PVC exists in the cluster", False, call(f, "GET", f"/api/atlas/v1/jobs/{job['job_id']}", token))
     f.close()
+    job_id = job.get("job_id") if code == 202 else None
 
     uid = kubectl("-n", NS, "get", "pods", "-l", "app=atlas-gateway", "-o", "jsonpath={.items[0].metadata.uid}")
     run("helm", "upgrade", "atlas", "./deploy/helm/atlas", "--set", "auth.createSecret=true",
@@ -143,6 +149,14 @@ def release_install_upgrade_rollback():
         token = login(f, password)
         code, users = call(f, "GET", "/api/atlas/v1/auth/users", token)
         R.ok("the console user survives the upgrade", "kind-user" in json.dumps(users), users)
+        if job_id:
+            # The upgrade interrupted the job while it waited for the claim to bind; the new pod
+            # has to recover it.
+            try:
+                done = wait_for("the interrupted job", lambda: finished(f, token, job_id), 150, 3)
+            except TimeoutError as e:
+                done = {"state": str(e)}
+            R.ok("the volume job the upgrade interrupted is recovered and succeeds", done["state"] == "succeeded", done)
         code, vols = call(f, "GET", "/api/atlas/v1/volumes", token)
         R.ok("the volume survives the upgrade", "kind-vol" in json.dumps(vols), vols)
         print("      version after upgrade:", call(f, "GET", "/version")[1])
@@ -229,7 +243,9 @@ def postgres_ha():
     try:
         states = wait_for("jobs to settle", settled, 240, 3)
         R.ok("every job reaches a final state across the restart", len(states) == 12, states)
-        R.ok("and none of them failed", set(states) == {"succeeded"}, states)
+        bad = [finished(f, token, j) for j in jobs]
+        bad = [(j["state"], j.get("attempts"), str(j.get("error"))[:300]) for j in bad if j and j["state"] != "succeeded"]
+        R.ok("and none of them failed", set(states) == {"succeeded"}, bad)
     except TimeoutError as e:
         R.ok("every job reaches a final state across the restart", False, e)
     pvcs = kubectl("-n", "default", "get", "pvc", "-o", "name").split()

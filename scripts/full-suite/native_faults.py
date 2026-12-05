@@ -115,7 +115,8 @@ class Writer(threading.Thread):
                 env.manifest[rel] = sha(data)
                 self.done += 1
             except OSError as e:
-                self.errors.append(f"{rel}: {errno.errorcode.get(e.errno, e.errno)} {e.strerror}")
+                self.errors.append(f"{rel}: {errno.errorcode.get(e.errno, e.errno)} {e.strerror} "
+                                  f"after {time.monotonic() - start:.1f}s")
                 env.manifest.pop(rel, None)
                 time.sleep(0.5)
             self.longest = max(self.longest, time.monotonic() - start)

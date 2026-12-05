@@ -233,18 +233,24 @@ def two_mounts(c, root, label, *mount_args):
     a, b = root / ("a-" + label), root / ("b-" + label)
     pa, pb = c.mount(fs, a, *mount_args), c.mount(fs, b, *mount_args)
     stale = []
+
+    def check(path, want, i):
+        try:
+            if path.read_bytes() != want:
+                stale.append((i, path.name, "old content"))
+        except OSError as e:
+            stale.append((i, path.name, errno.errorcode.get(e.errno, e.errno)))
+
     try:
         for i in range(150):
             w, r = (a, b) if i % 2 else (b, a)
             data = os.urandom(random.choice([1, 5000, 1 << 20]))
             (w / "shared").write_bytes(data)
-            if (r / "shared").read_bytes() != data:
-                stale.append(i)
+            check(r / "shared", data, i)
             tmp = w / "t"
             tmp.write_bytes(data[::-1])
             os.replace(tmp, w / "renamed")
-            if (r / "renamed").read_bytes() != data[::-1]:
-                stale.append(i)
+            check(r / "renamed", data[::-1], i)
         R.ok(f"close-to-open consistency between two mounts, 150 rounds ({label})", not stale, stale[:10])
     finally:
         c.unmount(a, pa)

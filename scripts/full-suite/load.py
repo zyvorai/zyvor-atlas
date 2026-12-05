@@ -91,7 +91,9 @@ def load(g, root):
         for j in jobs(g):
             states[(j.get("kind") or j.get("job_type"), j["state"])] = states.get((j.get("kind") or j.get("job_type"), j["state"]), 0) + 1
         print("      jobs (newest 1000):", sorted(states.items(), key=str))
-        failed = [j for j in jobs(g) if j["state"] == "failed"]
+        # Only the load's own jobs: the live suite before it leaves jobs that need Rook CRDs.
+        failed = [j for j in jobs(g) if j["state"] == "failed"
+                  and str(j.get("kind") or j.get("job_type")).startswith("volume.")]
         R.ok(f"write {vus} VUs: no job failed ({len(jobs(g))} listed)", not failed,
              f"{len(failed)} failed, e.g. " + json.dumps(failed[:3])[:900])
         time.sleep(10)
