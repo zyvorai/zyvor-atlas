@@ -55,6 +55,7 @@ duplicated.
 - **[PRODUCTS.md](PRODUCTS.md)** — `Owner`/gRPC integration conventions; live integrations (Kryton, Zorvia, Fabric, Relay).
 
 ## Project
+- **[CI_RUNNERS.md](CI_RUNNERS.md)**: where CI runs, `scripts/ci-remote.sh`, and why not to attach a self-hosted runner.
 - **[ROADMAP.md](ROADMAP.md)** — what's shipped and what's deferred, slice by slice.
 - **[STATUS.md](STATUS.md)** — the short maturity matrix: what's verified on real infrastructure vs. lab-only. When ROADMAP.md and this disagree, STATUS.md wins.
 - **[LICENSING.md](LICENSING.md)** — Zyvor Production Licence v2.0; SPDX / CLA / DCO.

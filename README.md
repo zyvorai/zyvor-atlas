@@ -276,7 +276,7 @@ A commercial license is required under the Zyvor Production Licence v2.0 (sales@
 
 Source-available under the [Zyvor Production Licence v2.0](LICENSE) ([NOTICE](NOTICE)). A 30-day trial is available on request from sales@zyvor.dev (a paid evaluation Order at no charge); production and any other use needs a paid Order. **Zyvor Enterprise** adds supported releases, deployment and upgrade guidance, priority incident triage, a named technical contact and 24x7 critical intake: per usable TB per year from USD 12 (INR 1,189 in India incl. 18% GST), minimums from USD 6,000 (INR 594,720): [plans and list rates](docs/SUBSCRIPTION-MODEL.md) · [buy / get a quote](https://zyvor.dev/buy) · [pricing](https://zyvor.dev/pricing?utm_source=github&utm_medium=atlas&utm_campaign=readme_license) · [sales@zyvor.dev](mailto:sales@zyvor.dev). Orders of USD 5,000 or more and quotes are invoiced in USD through Skydo.
 
-Contributing: [CONTRIBUTING.md](CONTRIBUTING.md), under the [CLA](CLA.md) and [DCO](DCO.md) (`git commit -s`), governed by the [Code of Conduct](CODE_OF_CONDUCT.md). Security issues: [SECURITY.md](SECURITY.md).
+Contributing: [CONTRIBUTING.md](CONTRIBUTING.md), under the [CLA](CLA.md) and [DCO](DCO.md) (`git commit -s`), governed by the [Code of Conduct](CODE_OF_CONDUCT.md). Where CI runs and how to run the gates yourself: [CI runners](docs/CI_RUNNERS.md). Security issues: [SECURITY.md](SECURITY.md).
 
 <div align="center">
 
