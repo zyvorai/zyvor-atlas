@@ -25,6 +25,9 @@ All participation is governed by the [Code of Conduct](CODE_OF_CONDUCT.md).
 - **Secrets**: store *references*, never values. Never print a keyring/secret to logs or output.
 - Run `make headers && make dev` (license headers + clippy `-D warnings` + tests) before committing.
 
+CI runs on GitHub-hosted runners. To run the gates yourself, locally or on a remote host, and for why a self-hosted
+runner must not be attached to this public repository, see [docs/CI_RUNNERS.md](docs/CI_RUNNERS.md).
+
 ## Adding a REST endpoint
 
 1. Add the handler in `crates/atlas-gateway/src/routes.rs` (return `AppResult<Json<...>>`).

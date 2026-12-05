@@ -15,6 +15,10 @@ Every source file needs Zyvor copyright +
 `SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0`.
 See [`CLA.md`](../CLA.md), [`DCO.md`](../DCO.md), [`NOTICE`](../NOTICE).
 
+## `ci-remote.sh`: gates on a remote host
+Builds and tests the working tree on a Linux host over SSH with `podman`. Usage, prerequisites and what it does not
+cover (including its exit status): [docs/CI_RUNNERS.md](../docs/CI_RUNNERS.md).
+
 ## `test-all.sh` — full local gate
 One-shot "test everything that needs no external infra, then real DBs if a container runtime is up."
 
