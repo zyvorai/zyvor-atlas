@@ -11,6 +11,14 @@ const MIN_ADMIN_PASSWORD_LEN: usize = 12;
 /// Secret applied without editing them protects nothing.
 const PLACEHOLDER_PREFIX: &str = "REPLACE-WITH";
 
+/// Whether a JWT signing or verification secret is the shipped dev value, an example placeholder or
+/// too short to be safe. Anyone who can guess it can forge tokens.
+fn is_weak_jwt_secret(secret: &str) -> bool {
+    secret == DEV_JWT_DEFAULT
+        || secret.starts_with(PLACEHOLDER_PREFIX)
+        || secret.len() < MIN_JWT_SECRET_LEN
+}
+
 /// Whether a listen address is reachable from this host only. It must be written as an IP address
 /// and port, as the listeners require.
 fn is_loopback_listener(addr: &str) -> bool {
@@ -518,9 +526,15 @@ impl Config {
     /// True when the JWT secret is the shipped dev default, an example placeholder or too short to
     /// be safe.
     pub fn jwt_secret_is_weak(&self) -> bool {
-        self.jwt_secret == DEV_JWT_DEFAULT
-            || self.jwt_secret.starts_with(PLACEHOLDER_PREFIX)
-            || self.jwt_secret.len() < MIN_JWT_SECRET_LEN
+        is_weak_jwt_secret(&self.jwt_secret)
+    }
+
+    /// True when a previous JWT secret is set and not empty, and is weak in the same way. Tokens
+    /// signed with it are accepted, so it needs the same protection as the current one.
+    pub fn jwt_secret_previous_is_weak(&self) -> bool {
+        self.jwt_secret_previous
+            .as_deref()
+            .is_some_and(|s| !s.is_empty() && is_weak_jwt_secret(s))
     }
 
     /// True when the console admin password is unset, an example placeholder or too short to be
@@ -580,6 +594,11 @@ impl Config {
             let mut missing = Vec::new();
             if self.jwt_secret_is_weak() {
                 missing.push(jwt_hint);
+            }
+            if self.jwt_secret_previous_is_weak() {
+                missing.push(format!(
+                    "ATLAS_JWT_SECRET_PREVIOUS to nothing (unset it): tokens signed with it are accepted, so it may only hold an outgoing secret that was private and at least {MIN_JWT_SECRET_LEN} bytes"
+                ));
             }
             if self.admin_password_is_weak() {
                 missing.push(admin_hint);
@@ -835,6 +854,23 @@ mod tests {
         ] {
             c.jwt_secret = weak;
             refused(&c, &["ATLAS_JWT_SECRET"]);
+        }
+    }
+
+    #[test]
+    fn validate_rejects_weak_previous_secret_when_auth_required() {
+        let mut c = authenticated();
+        for weak in [
+            DEV_JWT_DEFAULT.to_string(),
+            generated()[..31].to_string(),
+            format!("{PLACEHOLDER_PREFIX}-{}", generated()),
+        ] {
+            c.jwt_secret_previous = Some(weak);
+            refused(&c, &["ATLAS_JWT_SECRET_PREVIOUS"]);
+        }
+        for accepted in [None, Some(String::new()), Some(generated())] {
+            c.jwt_secret_previous = accepted;
+            assert!(c.validate_for_start().is_ok());
         }
     }
 
