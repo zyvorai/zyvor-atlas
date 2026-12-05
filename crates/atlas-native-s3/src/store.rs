@@ -22,7 +22,7 @@ use std::{
 };
 
 use atlas_native::{engine::Attr, ConditionalRename, NodeType, RenameExpect, ROOT_INO};
-use atlas_native_fuse::ops::{Errno, Ops, HIDDEN_PREFIX};
+use atlas_native_fuse::ops::{Errno, Ops, Renamed, HIDDEN_PREFIX};
 use s3s::crypto::{Checksum, Md5};
 use serde::{Deserialize, Serialize};
 
@@ -890,7 +890,16 @@ impl Bucket {
                 now_ns: 0,
             };
             return match self.ops.rename_if(&rename) {
-                Ok(()) => Ok(()),
+                Ok(Renamed::Done) => Ok(()),
+                // An answer was lost and `tmp` is no longer found. Only this write renames
+                // its temporary file, so if it is really gone it was published, and the key
+                // has been replaced or deleted since. If it is still there (the refusal
+                // counted entries that never committed), judge again.
+                Ok(Renamed::SourceGone) => match self.ops.is_gone(parent, tmp) {
+                    Ok(true) => Ok(()),
+                    Ok(false) => continue,
+                    Err(e) => Err(io(e)),
+                },
                 Err(libc::ECANCELED) => continue,
                 // Without the cluster's help an unconditional write goes ahead as it always
                 // did, its retention check not atomic with the rename; a conditional one is
