@@ -6,7 +6,9 @@
 
 use std::collections::BTreeMap;
 
-use k8s_openapi::api::core::v1::{PersistentVolumeClaim, PersistentVolumeClaimSpec, Pod, VolumeResourceRequirements};
+use k8s_openapi::api::core::v1::{
+    PersistentVolumeClaim, PersistentVolumeClaimSpec, Pod, VolumeResourceRequirements,
+};
 use k8s_openapi::api::storage::v1::StorageClass;
 use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
@@ -82,7 +84,10 @@ impl K8sDriver {
 
     /// PVs carrying `label_selector` (e.g. `atlas.zyvor.dev/example=true`), as raw JSON so the
     /// caller can show node affinity, path and claim without a typed model.
-    pub async fn list_pvs_json(&self, label_selector: &str) -> Result<Vec<serde_json::Value>, K8sError> {
+    pub async fn list_pvs_json(
+        &self,
+        label_selector: &str,
+    ) -> Result<Vec<serde_json::Value>, K8sError> {
         let list = pv_api(self)
             .list(&ListParams::default().labels(label_selector))
             .await?;

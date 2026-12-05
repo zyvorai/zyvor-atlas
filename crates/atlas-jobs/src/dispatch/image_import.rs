@@ -82,12 +82,7 @@ fn is_zero(block: &[u8]) -> bool {
 }
 
 /// Hash `[from, to)` of the volume, reading `CHUNK` at a time.
-async fn hash_volume<V: VolumeIo>(
-    io: &V,
-    hasher: &mut Sha256,
-    from: u64,
-    to: u64,
-) -> Result<()> {
+async fn hash_volume<V: VolumeIo>(io: &V, hasher: &mut Sha256, from: u64, to: u64) -> Result<()> {
     let mut off = from;
     while off < to {
         let n = (to - off).min(CHUNK as u64);
@@ -96,7 +91,10 @@ async fn hash_volume<V: VolumeIo>(
             .await
             .with_context(|| format!("read back {n} bytes at offset {off}"))?;
         if block.len() as u64 != n {
-            bail!("short read at offset {off}: wanted {n} bytes, got {}", block.len());
+            bail!(
+                "short read at offset {off}: wanted {n} bytes, got {}",
+                block.len()
+            );
         }
         hasher.update(&block);
         off += n;
@@ -278,7 +276,10 @@ impl Source for HttpSource {
     }
 
     async fn next(&mut self) -> Result<Option<Vec<u8>>> {
-        let resp = self.resp.as_mut().ok_or_else(|| anyhow!("stream not opened"))?;
+        let resp = self
+            .resp
+            .as_mut()
+            .ok_or_else(|| anyhow!("stream not opened"))?;
         loop {
             let chunk = tokio::time::timeout(READ_TIMEOUT, resp.chunk())
                 .await
@@ -326,7 +327,10 @@ impl Source for FileSource {
             .as_mut()
             .ok_or_else(|| anyhow!("stream not opened"))?;
         let mut buf = vec![0u8; CHUNK];
-        let n = file.read(&mut buf).await.context("read the converted image")?;
+        let n = file
+            .read(&mut buf)
+            .await
+            .context("read the converted image")?;
         if n == 0 {
             return Ok(None);
         }
@@ -360,7 +364,9 @@ async fn download_hashed(url: &str, dest: &Path) -> Result<String> {
     let mut hasher = Sha256::new();
     while let Some(chunk) = src.next().await? {
         hasher.update(&chunk);
-        file.write_all(&chunk).await.context("write the downloaded image")?;
+        file.write_all(&chunk)
+            .await
+            .context("write the downloaded image")?;
     }
     file.flush().await.context("flush the downloaded image")?;
     Ok(hex::encode(hasher.finalize()))
@@ -374,7 +380,10 @@ async fn hash_file(path: &Path) -> Result<(String, u64)> {
     let mut buf = vec![0u8; CHUNK];
     let mut n = 0u64;
     loop {
-        let k = file.read(&mut buf).await.context("hash the converted image")?;
+        let k = file
+            .read(&mut buf)
+            .await
+            .context("hash the converted image")?;
         if k == 0 {
             break;
         }
@@ -443,9 +452,9 @@ struct JobProgress<'a> {
 impl Progress for JobProgress<'_> {
     async fn update(&self, bytes_done: u64, total: Option<u64>) -> Result<()> {
         // 5% is where `mark_running` starts and 100% belongs to success, so stay in between.
-        let pct = total
-            .filter(|t| *t > 0)
-            .map_or(5, |t| (bytes_done.saturating_mul(100) / t).clamp(5, 99) as i64);
+        let pct = total.filter(|t| *t > 0).map_or(5, |t| {
+            (bytes_done.saturating_mul(100) / t).clamp(5, 99) as i64
+        });
         atlas_inventory::jobs::set_progress_result(
             self.pool,
             self.job_id,
@@ -529,15 +538,7 @@ pub(crate) async fn dispatch_image_import(
             len: raw.len,
             file: None,
         };
-        run(
-            &io,
-            &mut src,
-            &progress,
-            &raw.sha256,
-            Some(raw.len),
-            start,
-        )
-        .await
+        run(&io, &mut src, &progress, &raw.sha256, Some(raw.len), start).await
     } else {
         let mut src = HttpSource::new(&url)?;
         run(&io, &mut src, &progress, &sha256, size_bytes, start).await
@@ -719,13 +720,23 @@ mod tests {
         // An earlier attempt got two blocks in.
         vol.data.lock().unwrap()[..8 * MIB].copy_from_slice(&image[..8 * MIB]);
         let mut src = MemSource::new(image.clone(), MIB);
-        let out = run(&vol, &mut src, &recorder(), &sha(&image), None, (8 * MIB) as u64)
-            .await
-            .map_err(|_| "import failed")
-            .unwrap();
+        let out = run(
+            &vol,
+            &mut src,
+            &recorder(),
+            &sha(&image),
+            None,
+            (8 * MIB) as u64,
+        )
+        .await
+        .map_err(|_| "import failed")
+        .unwrap();
         assert_eq!(out.bytes, image.len() as u64);
         // Only the last block was written this time.
-        assert_eq!(vol.writes.lock().unwrap().clone(), vec![(8 * MIB as u64, 4 * MIB)]);
+        assert_eq!(
+            vol.writes.lock().unwrap().clone(),
+            vec![(8 * MIB as u64, 4 * MIB)]
+        );
     }
 
     #[tokio::test]
@@ -735,10 +746,21 @@ mod tests {
         vol.data.lock().unwrap()[..8 * MIB].copy_from_slice(&image[..8 * MIB]);
         vol.data.lock().unwrap()[100] ^= 0xff; // damaged since the last attempt
         let mut src = MemSource::new(image.clone(), MIB);
-        let err = run(&vol, &mut src, &recorder(), &sha(&image), None, (8 * MIB) as u64).await;
+        let err = run(
+            &vol,
+            &mut src,
+            &recorder(),
+            &sha(&image),
+            None,
+            (8 * MIB) as u64,
+        )
+        .await;
         assert!(matches!(
             err,
-            Err(ImportError::Mismatch { stage: "source", .. })
+            Err(ImportError::Mismatch {
+                stage: "source",
+                ..
+            })
         ));
     }
 
@@ -747,10 +769,21 @@ mod tests {
         let image = pseudo(5 * MIB, 5);
         let vol = MemVolume::new(5 * MIB);
         let mut src = MemSource::new(image, MIB);
-        let err = run(&vol, &mut src, &recorder(), &sha(b"something else"), None, 0).await;
+        let err = run(
+            &vol,
+            &mut src,
+            &recorder(),
+            &sha(b"something else"),
+            None,
+            0,
+        )
+        .await;
         assert!(matches!(
             err,
-            Err(ImportError::Mismatch { stage: "source", .. })
+            Err(ImportError::Mismatch {
+                stage: "source",
+                ..
+            })
         ));
     }
 
@@ -763,7 +796,10 @@ mod tests {
         let err = run(&vol, &mut src, &recorder(), &sha(&image), None, 0).await;
         assert!(matches!(
             err,
-            Err(ImportError::Mismatch { stage: "readback", .. })
+            Err(ImportError::Mismatch {
+                stage: "readback",
+                ..
+            })
         ));
     }
 
@@ -773,7 +809,15 @@ mod tests {
         let vol = MemVolume::new(8 * MIB);
         let mut src = MemSource::new(image.clone(), MIB);
         // The caller says the image is 6 MiB; the server sent 5.
-        let err = run(&vol, &mut src, &recorder(), &sha(&image), Some((6 * MIB) as u64), 0).await;
+        let err = run(
+            &vol,
+            &mut src,
+            &recorder(),
+            &sha(&image),
+            Some((6 * MIB) as u64),
+            0,
+        )
+        .await;
         assert!(matches!(err, Err(ImportError::Failed(_))));
     }
 
@@ -806,16 +850,24 @@ mod tests {
         let image = pseudo(MIB, 10);
         let vol = MemVolume::new(MIB);
         let mut src = MemSource::new(image.clone(), MIB);
-        assert!(
-            run(&vol, &mut src, &recorder(), &sha(&image).to_ascii_uppercase(), None, 0)
-                .await
-                .is_ok()
-        );
+        assert!(run(
+            &vol,
+            &mut src,
+            &recorder(),
+            &sha(&image).to_ascii_uppercase(),
+            None,
+            0
+        )
+        .await
+        .is_ok());
     }
 
     #[test]
     fn content_range_parsing() {
-        assert_eq!(parse_content_range("bytes 100-199/1000"), Some((100, Some(1000))));
+        assert_eq!(
+            parse_content_range("bytes 100-199/1000"),
+            Some((100, Some(1000)))
+        );
         assert_eq!(parse_content_range("bytes 0-9/*"), Some((0, None)));
         assert_eq!(parse_content_range("items 0-9/10"), None);
         assert_eq!(parse_content_range("bytes x-9/10"), None);
@@ -840,7 +892,11 @@ mod tests {
                     let req = String::from_utf8_lossy(&buf[..n]).to_string();
                     let range = req
                         .lines()
-                        .find_map(|l| l.to_ascii_lowercase().strip_prefix("range: bytes=").map(String::from))
+                        .find_map(|l| {
+                            l.to_ascii_lowercase()
+                                .strip_prefix("range: bytes=")
+                                .map(String::from)
+                        })
                         .and_then(|r| r.trim_end_matches('-').parse::<usize>().ok());
                     let head;
                     let payload: &[u8];

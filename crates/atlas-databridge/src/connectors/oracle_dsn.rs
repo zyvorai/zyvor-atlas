@@ -57,10 +57,20 @@ mod tests {
 
     #[test]
     fn tcps_modes_build_a_description_and_unknown_does_not_go_plaintext() {
-        for mode in ["tcps", "require", "verify-full", "verify-ca", "TCPS", "something-else"] {
+        for mode in [
+            "tcps",
+            "require",
+            "verify-full",
+            "verify-ca",
+            "TCPS",
+            "something-else",
+        ] {
             let s = connect_string("db.example", 2484, "FREEPDB1", mode).unwrap();
             assert!(s.contains("PROTOCOL=TCPS"), "{mode}: {s}");
-            assert!(s.contains("HOST=db.example") && s.contains("SERVICE_NAME=FREEPDB1"), "{s}");
+            assert!(
+                s.contains("HOST=db.example") && s.contains("SERVICE_NAME=FREEPDB1"),
+                "{s}"
+            );
         }
     }
 

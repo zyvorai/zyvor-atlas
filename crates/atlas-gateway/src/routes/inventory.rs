@@ -242,7 +242,10 @@ pub(crate) async fn list_volumes(
     }
     // `?limit=&offset=` page the list in SQL; `X-Total-Count` is the number of matching rows
     // before paging.
-    let page = super::util::Page { limit: q.limit, offset: q.offset };
+    let page = super::util::Page {
+        limit: q.limit,
+        offset: q.offset,
+    };
     page.validate()?;
     let (vols, total) = atlas_inventory::list_volumes_page(
         &s.pool,

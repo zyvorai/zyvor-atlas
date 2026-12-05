@@ -65,7 +65,9 @@ fn records() -> Vec<u8> {
 /// Encrypted or already-compressed data: LZ4 gains nothing.
 fn random() -> Vec<u8> {
     let mut rng = 0xdead_beef_cafe_f00d_u64;
-    (0..EXTENT).map(|_| (xorshift(&mut rng) >> 24) as u8).collect()
+    (0..EXTENT)
+        .map(|_| (xorshift(&mut rng) >> 24) as u8)
+        .collect()
 }
 
 /// MiB/s over as many iterations as fit in the time budget (at least three).
@@ -81,7 +83,10 @@ fn rate(mut f: impl FnMut()) -> f64 {
 }
 
 fn main() {
-    println!("atlas-native data reduction, one core, {} MiB extents\n", EXTENT >> 20);
+    println!(
+        "atlas-native data reduction, one core, {} MiB extents\n",
+        EXTENT >> 20
+    );
     println!(
         "{:<12} {:>9} {:>14} {:>16} {:>13}",
         "data", "stored", "compress MiB/s", "decompress MiB/s", "sha256 MiB/s"

@@ -37,7 +37,11 @@ async fn token_gates_everything_but_health() {
         "/metrics",
         "/io/leases",
     ] {
-        assert_eq!(status(app.clone(), uri, None).await, StatusCode::UNAUTHORIZED, "{uri}");
+        assert_eq!(
+            status(app.clone(), uri, None).await,
+            StatusCode::UNAUTHORIZED,
+            "{uri}"
+        );
         assert_eq!(
             status(app.clone(), uri, Some("Bearer wrong")).await,
             StatusCode::UNAUTHORIZED,
@@ -91,6 +95,12 @@ async fn mcp_requires_the_token_and_serves_tools() {
     assert!(ok.status().is_success(), "initialize: {}", ok.status());
     let body = axum::body::to_bytes(ok.into_body(), 1 << 20).await.unwrap();
     let text = String::from_utf8_lossy(&body);
-    assert!(text.contains("atlas-io") || text.contains("I/O sensor"), "{text}");
-    assert!(text.contains("\"prompts\"") && text.contains("\"resources\""), "{text}");
+    assert!(
+        text.contains("atlas-io") || text.contains("I/O sensor"),
+        "{text}"
+    );
+    assert!(
+        text.contains("\"prompts\"") && text.contains("\"resources\""),
+        "{text}"
+    );
 }

@@ -98,14 +98,21 @@ async fn pagerduty_triggers_once_and_resolves_on_clear() {
     };
 
     // First dispatch: triggers once.
-    let (t, r) = pagerduty::dispatch_to(&pool, &cfg, &format!("{base}/")).await.unwrap();
+    let (t, r) = pagerduty::dispatch_to(&pool, &cfg, &format!("{base}/"))
+        .await
+        .unwrap();
     assert_eq!((t, r), (1, 0));
     assert_eq!(rec.calls().len(), 1);
     assert_eq!(rec.calls()[0].1["event_action"], "trigger");
-    assert_eq!(rec.calls()[0].1["dedup_key"], "alert_cluster_unhealthy_cls_1");
+    assert_eq!(
+        rec.calls()[0].1["dedup_key"],
+        "alert_cluster_unhealthy_cls_1"
+    );
 
     // Second dispatch with the alert still open: no re-trigger (already recorded as sent).
-    let (t, r) = pagerduty::dispatch_to(&pool, &cfg, &format!("{base}/")).await.unwrap();
+    let (t, r) = pagerduty::dispatch_to(&pool, &cfg, &format!("{base}/"))
+        .await
+        .unwrap();
     assert_eq!((t, r), (0, 0));
     assert_eq!(rec.calls().len(), 1);
 
@@ -113,7 +120,9 @@ async fn pagerduty_triggers_once_and_resolves_on_clear() {
     atlas_inventory::alerts::resolve(&pool, "alert_cluster_unhealthy_cls_1")
         .await
         .unwrap();
-    let (t, r) = pagerduty::dispatch_to(&pool, &cfg, &format!("{base}/")).await.unwrap();
+    let (t, r) = pagerduty::dispatch_to(&pool, &cfg, &format!("{base}/"))
+        .await
+        .unwrap();
     assert_eq!((t, r), (0, 1));
     assert_eq!(rec.calls().len(), 2);
     assert_eq!(rec.calls()[1].1["event_action"], "resolve");
@@ -123,7 +132,9 @@ async fn pagerduty_triggers_once_and_resolves_on_clear() {
     );
 
     // Idempotent: a third dispatch after resolution sends nothing further.
-    let (t, r) = pagerduty::dispatch_to(&pool, &cfg, &format!("{base}/")).await.unwrap();
+    let (t, r) = pagerduty::dispatch_to(&pool, &cfg, &format!("{base}/"))
+        .await
+        .unwrap();
     assert_eq!((t, r), (0, 0));
     assert_eq!(rec.calls().len(), 2);
 }
@@ -150,7 +161,10 @@ async fn opsgenie_creates_and_closes_by_alias() {
         .unwrap();
     let (_, r) = opsgenie::dispatch_to(&pool, &cfg, &base).await.unwrap();
     assert_eq!(r, 1);
-    assert_eq!(rec.calls()[1].0, "/v2/alerts/alert_cluster_unhealthy_cls_1/close");
+    assert_eq!(
+        rec.calls()[1].0,
+        "/v2/alerts/alert_cluster_unhealthy_cls_1/close"
+    );
 }
 
 #[tokio::test]
@@ -172,5 +186,8 @@ async fn slack_posts_trigger_and_resolve_messages() {
         .unwrap();
     let (_, r) = slack::dispatch(&pool, &base).await.unwrap();
     assert_eq!(r, 1);
-    assert!(rec.calls()[1].1["text"].as_str().unwrap().contains("resolved"));
+    assert!(rec.calls()[1].1["text"]
+        .as_str()
+        .unwrap()
+        .contains("resolved"));
 }

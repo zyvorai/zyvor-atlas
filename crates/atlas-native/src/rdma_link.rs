@@ -208,7 +208,9 @@ impl RdmaStats {
     /// Reserves one of at most `cap` live connections; the slot is released when dropped.
     pub(crate) fn reserve(self: &Arc<Self>, cap: usize) -> Option<ConnSlot> {
         self.live
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < cap).then_some(n + 1))
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                (n < cap).then_some(n + 1)
+            })
             .ok()
             .map(|_| ConnSlot(self.clone()))
     }
@@ -649,13 +651,25 @@ Max address space         unlimited            unlimited            bytes
     #[test]
     fn the_soft_memlock_limit_is_read_from_proc_limits_text() {
         assert_eq!(parse_memlock_soft(LIMITS), Some(Memlock::Bytes(8 << 20)));
-        let unlimited = LIMITS.replace("8388608              8388608", "unlimited            unlimited");
+        let unlimited = LIMITS.replace(
+            "8388608              8388608",
+            "unlimited            unlimited",
+        );
         assert_eq!(parse_memlock_soft(&unlimited), Some(Memlock::Unlimited));
         // Soft and hard differ: the soft one counts.
-        let soft_low = LIMITS.replace("8388608              8388608", "65536                unlimited");
+        let soft_low = LIMITS.replace(
+            "8388608              8388608",
+            "65536                unlimited",
+        );
         assert_eq!(parse_memlock_soft(&soft_low), Some(Memlock::Bytes(65536)));
-        assert_eq!(parse_memlock_soft("Max cpu time unlimited unlimited seconds\n"), None);
-        assert_eq!(parse_memlock_soft("Max locked memory  lots  lots bytes\n"), None);
+        assert_eq!(
+            parse_memlock_soft("Max cpu time unlimited unlimited seconds\n"),
+            None
+        );
+        assert_eq!(
+            parse_memlock_soft("Max locked memory  lots  lots bytes\n"),
+            None
+        );
         assert_eq!(parse_memlock_soft(""), None);
     }
 
@@ -664,14 +678,29 @@ Max address space         unlimited            unlimited            bytes
         let per = VERBS_PINNED_BYTES;
         assert_eq!(per, 17 * 64 * 1024);
         // 8 MiB: half of it, 4 MiB, holds three 1.06 MiB connections.
-        assert_eq!(default_max_connections(Some(Memlock::Bytes(8 << 20)), per), 3);
-        assert_eq!(default_max_connections(Some(Memlock::Bytes(64 << 10)), per), 1);
+        assert_eq!(
+            default_max_connections(Some(Memlock::Bytes(8 << 20)), per),
+            3
+        );
+        assert_eq!(
+            default_max_connections(Some(Memlock::Bytes(64 << 10)), per),
+            1
+        );
         assert_eq!(default_max_connections(Some(Memlock::Bytes(0)), per), 1);
-        assert_eq!(default_max_connections(Some(Memlock::Bytes(1 << 30)), per), 481);
-        assert_eq!(default_max_connections(Some(Memlock::Unlimited), per), DEFAULT_MAX_CONNECTIONS);
+        assert_eq!(
+            default_max_connections(Some(Memlock::Bytes(1 << 30)), per),
+            481
+        );
+        assert_eq!(
+            default_max_connections(Some(Memlock::Unlimited), per),
+            DEFAULT_MAX_CONNECTIONS
+        );
         assert_eq!(default_max_connections(None, per), DEFAULT_MAX_CONNECTIONS);
         // A transport that pins nothing is not memlock-capped.
-        assert_eq!(default_max_connections(Some(Memlock::Bytes(1)), 0), DEFAULT_MAX_CONNECTIONS);
+        assert_eq!(
+            default_max_connections(Some(Memlock::Bytes(1)), 0),
+            DEFAULT_MAX_CONNECTIONS
+        );
     }
 
     #[test]

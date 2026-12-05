@@ -4,12 +4,12 @@ mod databridge;
 mod dedup;
 mod helpers;
 mod image_import;
+mod macos;
 mod object;
 mod rbd;
 mod rook;
 mod selftest;
 mod volumes;
-mod macos;
 mod zfs;
 
 use std::sync::Arc;
@@ -60,9 +60,7 @@ pub(crate) async fn dispatch(
         | JobSpec::BackupCreate { .. }
         | JobSpec::RestoreBackup { .. }
         | JobSpec::BackupDelete { .. }
-        | JobSpec::BucketDelete { .. } => {
-            object::dispatch_object(pool, k8s, tenant_id, spec).await
-        }
+        | JobSpec::BucketDelete { .. } => object::dispatch_object(pool, k8s, tenant_id, spec).await,
         JobSpec::BucketCreateRustfs { .. }
         | JobSpec::BucketDeleteRustfs { .. }
         | JobSpec::RustfsDriveProvision { .. }

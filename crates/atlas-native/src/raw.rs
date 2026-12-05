@@ -61,7 +61,10 @@ unsafe impl Sync for AlignedBuf {}
 impl AlignedBuf {
     /// `len` must be a non-zero multiple of [`BLOCK`].
     pub fn zeroed(len: usize) -> Self {
-        assert!(len > 0 && (len as u64).is_multiple_of(BLOCK), "unaligned buffer length {len}");
+        assert!(
+            len > 0 && (len as u64).is_multiple_of(BLOCK),
+            "unaligned buffer length {len}"
+        );
         let layout = Self::layout(len);
         // SAFETY: layout has a non-zero size.
         let ptr = unsafe { alloc::alloc_zeroed(layout) };
@@ -222,7 +225,11 @@ pub struct RawDevice<B: AlignedIo> {
 impl<B: AlignedIo> RawDevice<B> {
     /// `hwm_path` holds the high-water mark. Without one, appending starts after `existing_len`
     /// bytes (a regular file's current length; 0 for a fresh device).
-    pub fn open(io: B, hwm_path: impl Into<PathBuf>, existing_len: u64) -> Result<Self, NativeError> {
+    pub fn open(
+        io: B,
+        hwm_path: impl Into<PathBuf>,
+        existing_len: u64,
+    ) -> Result<Self, NativeError> {
         let hwm_path = hwm_path.into();
         let end = match std::fs::read_to_string(&hwm_path) {
             Ok(s) => {
@@ -321,7 +328,11 @@ impl<B: AlignedIo> BlockStore for RawDevice<B> {
         let mut buf = AlignedBuf::zeroed((span_end - start) as usize);
         let head = (offset > start).then_some(start / BLOCK);
         let tail = (stop < span_end).then_some(span_end / BLOCK - 1);
-        let mut stripes: Vec<usize> = head.into_iter().chain(tail).map(|b| self.stripe(b)).collect();
+        let mut stripes: Vec<usize> = head
+            .into_iter()
+            .chain(tail)
+            .map(|b| self.stripe(b))
+            .collect();
         stripes.sort_unstable();
         stripes.dedup();
         let _guards = stripes
@@ -540,7 +551,10 @@ mod tests {
         let all = d.read_exact_at(0, 16_000).unwrap();
         for i in 0..160usize {
             let want = (i % 8) as u8 + 1;
-            assert!(all[i * 100..(i + 1) * 100].iter().all(|b| *b == want), "range {i}");
+            assert!(
+                all[i * 100..(i + 1) * 100].iter().all(|b| *b == want),
+                "range {i}"
+            );
         }
     }
 
@@ -566,8 +580,8 @@ mod tests {
         let td = tempfile::tempdir().unwrap();
         let p = td.path().join("old.data");
         std::fs::write(&p, vec![3u8; 5000]).unwrap();
-        let d = RawDevice::open(PreadIo::open(&p).unwrap(), td.path().join("old.hwm"), 5000)
-            .unwrap();
+        let d =
+            RawDevice::open(PreadIo::open(&p).unwrap(), td.path().join("old.hwm"), 5000).unwrap();
         assert_eq!(d.read_exact_at(0, 5000).unwrap(), vec![3u8; 5000]);
         assert_eq!(d.append(0, b"x").unwrap(), 8192);
     }

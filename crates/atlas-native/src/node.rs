@@ -2210,7 +2210,14 @@ mod tests {
         for on in ["1", "true", "TRUE", "yes", "on", " 1 ", "enabled"] {
             assert!(super::data_auth_required(Some(on)), "{on:?}");
         }
-        for off in [None, Some(""), Some("0"), Some("false"), Some("FALSE"), Some("no")] {
+        for off in [
+            None,
+            Some(""),
+            Some("0"),
+            Some("false"),
+            Some("FALSE"),
+            Some("no"),
+        ] {
             assert!(!super::data_auth_required(off), "{off:?}");
         }
     }
@@ -2592,6 +2599,8 @@ mod tests {
             found: 1
         }));
         // One replica's own disk: another node may still have room.
-        assert!(!flag(NativeError::Raft(RaftError::OutOfSpace("full".into()))));
+        assert!(!flag(NativeError::Raft(RaftError::OutOfSpace(
+            "full".into()
+        ))));
     }
 }

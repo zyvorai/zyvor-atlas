@@ -136,7 +136,10 @@ impl TlsIdentity {
     /// Server side. `require_client_cert` is the historical mutual-TLS rule. When it is false a
     /// missing client certificate still completes the handshake (so a bearer can authenticate
     /// the session) and a presented certificate is verified against the cluster CA.
-    pub(crate) fn server_config_for(&self, require_client_cert: bool) -> io::Result<Arc<ServerConfig>> {
+    pub(crate) fn server_config_for(
+        &self,
+        require_client_cert: bool,
+    ) -> io::Result<Arc<ServerConfig>> {
         let mut builder =
             WebPkiClientVerifier::builder_with_provider(self.roots.clone(), provider());
         if !require_client_cert {
@@ -323,10 +326,7 @@ pub(crate) fn take_cert_reload() -> bool {
 pub fn install_cert_reload_sighup() {
     #[cfg(unix)]
     unsafe {
-        libc::signal(
-            libc::SIGHUP,
-            on_sighup as *const () as libc::sighandler_t,
-        );
+        libc::signal(libc::SIGHUP, on_sighup as *const () as libc::sighandler_t);
     }
 }
 

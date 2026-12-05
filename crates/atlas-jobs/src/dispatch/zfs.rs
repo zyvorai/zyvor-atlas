@@ -92,7 +92,11 @@ async fn destroy_pool(
                 extra.is_empty(),
                 "refusing to destroy {pool_name}: it still holds {} dataset(s) ({})",
                 extra.len(),
-                extra.iter().map(|d| d.as_str()).collect::<Vec<_>>().join(", ")
+                extra
+                    .iter()
+                    .map(|d| d.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
             );
             atlas_driver_zfs::zpool_destroy(pool_name).await?;
             destroyed = true;

@@ -21,7 +21,13 @@ impl DeviceMap {
         Self::default()
     }
 
-    pub fn insert(&mut self, major: u32, minor: u32, name: impl Into<String>, volume_id: Option<String>) {
+    pub fn insert(
+        &mut self,
+        major: u32,
+        minor: u32,
+        name: impl Into<String>,
+        volume_id: Option<String>,
+    ) {
         self.by_dev.insert(
             key(major, minor),
             Binding {
@@ -32,10 +38,13 @@ impl DeviceMap {
     }
 
     pub fn resolve(&self, major: u32, minor: u32) -> Binding {
-        self.by_dev.get(&key(major, minor)).cloned().unwrap_or(Binding {
-            name: format!("{major}:{minor}"),
-            volume_id: None,
-        })
+        self.by_dev
+            .get(&key(major, minor))
+            .cloned()
+            .unwrap_or(Binding {
+                name: format!("{major}:{minor}"),
+                volume_id: None,
+            })
     }
 
     /// The host's block devices, named from `/sys/class/block` (no volume bindings). Devices

@@ -46,7 +46,9 @@ pub fn parse_cpu_cores(q: &str) -> Option<f64> {
 /// (`1e9`) are not accepted.
 pub fn parse_memory_gib(q: &str) -> Option<f64> {
     let q = q.trim();
-    let split = q.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(q.len());
+    let split = q
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(q.len());
     let (num, unit) = q.split_at(split);
     let n: f64 = num.parse().ok()?;
     let bytes = n * match unit {
@@ -280,7 +282,10 @@ impl K8sDriver {
         ns: &str,
         node_name: &str,
     ) -> Result<Option<Vec<serde_json::Value>>, K8sError> {
-        let Some(cm) = self.get_configmap(ns, &format!("local-device-{node_name}")).await? else {
+        let Some(cm) = self
+            .get_configmap(ns, &format!("local-device-{node_name}"))
+            .await?
+        else {
             return Ok(None);
         };
         let Some(raw) = cm.get("devices") else {
@@ -296,7 +301,10 @@ impl K8sDriver {
         &self,
         ns: &str,
     ) -> Result<Option<Vec<serde_json::Value>>, K8sError> {
-        match self.list_crs(ROOK_GROUP, ROOK_VERSION, "CephNVMeOFGateway", ns).await {
+        match self
+            .list_crs(ROOK_GROUP, ROOK_VERSION, "CephNVMeOFGateway", ns)
+            .await
+        {
             Ok(items) => Ok(Some(
                 items
                     .into_iter()
@@ -312,7 +320,11 @@ impl K8sDriver {
     /// and with dots turned into dashes. `None` when no node matches or it reports no capacity.
     pub async fn node_capacity(&self, host: &str) -> Result<Option<NodeCapacity>, K8sError> {
         let dashed = host.replace('.', "-");
-        let candidates: &[&str] = if dashed == host { &[host] } else { &[host, &dashed] };
+        let candidates: &[&str] = if dashed == host {
+            &[host]
+        } else {
+            &[host, &dashed]
+        };
         for name in candidates {
             let Some(node) = self.get_node(name).await? else {
                 continue;
@@ -321,7 +333,11 @@ impl K8sDriver {
             let cpu = cap.get("cpu").and_then(|q| parse_cpu_cores(&q.0));
             let mem = cap.get("memory").and_then(|q| parse_memory_gib(&q.0));
             if let (Some(cpu_cores), Some(memory_gib)) = (cpu, mem) {
-                return Ok(Some(NodeCapacity { node: (*name).to_string(), cpu_cores, memory_gib }));
+                return Ok(Some(NodeCapacity {
+                    node: (*name).to_string(),
+                    cpu_cores,
+                    memory_gib,
+                }));
             }
         }
         Ok(None)
@@ -335,7 +351,9 @@ impl K8sDriver {
     ) -> Result<Vec<PodBrief>, K8sError> {
         use k8s_openapi::api::core::v1::Pod;
         let api: kube::Api<Pod> = kube::Api::namespaced(self.client.clone(), ns);
-        let list = api.list(&kube::api::ListParams::default().labels(selector)).await?;
+        let list = api
+            .list(&kube::api::ListParams::default().labels(selector))
+            .await?;
         Ok(list
             .items
             .into_iter()
@@ -404,11 +422,14 @@ impl K8sDriver {
         node_name: &str,
         device_basename: &str,
     ) -> Result<bool, K8sError> {
-        let devices = self.get_local_devices(ns, node_name).await?.ok_or_else(|| {
-            K8sError::NotFound(format!(
-                "Rook device discovery ConfigMap local-device-{node_name} not found in {ns}"
-            ))
-        })?;
+        let devices = self
+            .get_local_devices(ns, node_name)
+            .await?
+            .ok_or_else(|| {
+                K8sError::NotFound(format!(
+                    "Rook device discovery ConfigMap local-device-{node_name} not found in {ns}"
+                ))
+            })?;
         let entry = devices
             .iter()
             .find(|d| d.get("name").and_then(|n| n.as_str()) == Some(device_basename))
@@ -417,7 +438,10 @@ impl K8sDriver {
                     "device {device_basename} not visible to Rook's discovery on node {node_name}"
                 ))
             })?;
-        let empty = entry.get("empty").and_then(|v| v.as_bool()).unwrap_or(false);
+        let empty = entry
+            .get("empty")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         let has_fs = entry
             .get("filesystem")
             .and_then(|v| v.as_str())
@@ -432,7 +456,9 @@ impl K8sDriver {
         ns: &str,
         name: &str,
     ) -> Result<Option<CephClusterStorageSpec>, K8sError> {
-        let spec = self.get_cr_spec(ROOK_GROUP, ROOK_VERSION, "CephCluster", ns, name).await?;
+        let spec = self
+            .get_cr_spec(ROOK_GROUP, ROOK_VERSION, "CephCluster", ns, name)
+            .await?;
         Ok(spec.map(|s| {
             s.get("storage")
                 .cloned()
@@ -472,8 +498,15 @@ impl K8sDriver {
             return Ok(()); // already listed — nothing to do
         }
         let patch = serde_json::json!({ "spec": { "storage": { "nodes": storage.nodes } } });
-        self.patch_cr_merge(ROOK_GROUP, ROOK_VERSION, "CephCluster", ns, cluster_name, patch)
-            .await
+        self.patch_cr_merge(
+            ROOK_GROUP,
+            ROOK_VERSION,
+            "CephCluster",
+            ns,
+            cluster_name,
+            patch,
+        )
+        .await
     }
 }
 
@@ -637,15 +670,29 @@ mod tests {
             }]
         }))
         .unwrap();
-        let opts = CephDeviceOptions { metadata_device: Some("nvme1n1".into()), ..Default::default() };
+        let opts = CephDeviceOptions {
+            metadata_device: Some("nvme1n1".into()),
+            ..Default::default()
+        };
         assert!(upsert_device(&mut st, "n1", "sdc", &opts));
         let out = serde_json::to_value(&st.nodes).unwrap();
-        assert_eq!(out[0]["config"]["osdsPerDevice"], "1", "node-level config survived");
+        assert_eq!(
+            out[0]["config"]["osdsPerDevice"], "1",
+            "node-level config survived"
+        );
         assert_eq!(out[0]["devices"][0]["config"]["deviceClass"], "ssd");
-        assert_eq!(out[0]["devices"][0]["fullpath"], "/dev/sdb", "unmodelled field survived");
+        assert_eq!(
+            out[0]["devices"][0]["fullpath"], "/dev/sdb",
+            "unmodelled field survived"
+        );
         assert_eq!(out[0]["devices"][1]["config"]["metadataDevice"], "nvme1n1");
         // A plain device serializes without an empty config map.
-        assert!(upsert_device(&mut st, "n2", "sdb", &CephDeviceOptions::default()));
+        assert!(upsert_device(
+            &mut st,
+            "n2",
+            "sdb",
+            &CephDeviceOptions::default()
+        ));
         let out = serde_json::to_value(&st.nodes).unwrap();
         assert!(out[1]["devices"][0].get("config").is_none());
     }
@@ -653,19 +700,42 @@ mod tests {
     #[test]
     fn upsert_is_a_noop_for_an_already_listed_device() {
         let mut st = CephClusterStorageSpec::default();
-        assert!(upsert_device(&mut st, "n1", "sdb", &CephDeviceOptions::default()));
-        let again = CephDeviceOptions { metadata_device: Some("nvme1n1".into()), ..Default::default() };
+        assert!(upsert_device(
+            &mut st,
+            "n1",
+            "sdb",
+            &CephDeviceOptions::default()
+        ));
+        let again = CephDeviceOptions {
+            metadata_device: Some("nvme1n1".into()),
+            ..Default::default()
+        };
         assert!(!upsert_device(&mut st, "n1", "sdb", &again));
-        assert!(st.nodes[0].devices[0].config.is_empty(), "existing layout is never rewritten");
+        assert!(
+            st.nodes[0].devices[0].config.is_empty(),
+            "existing layout is never rewritten"
+        );
     }
 
     #[test]
     fn classifies_device_media() {
         use serde_json::json;
-        assert_eq!(classify_device(&json!({"name": "nvme0n1", "rotational": false})), "nvme");
-        assert_eq!(classify_device(&json!({"name": "sdb", "real-path": "/dev/nvme1n1"})), "nvme");
-        assert_eq!(classify_device(&json!({"name": "sdc", "rotational": true})), "hdd");
-        assert_eq!(classify_device(&json!({"name": "sdd", "rotational": false})), "ssd");
+        assert_eq!(
+            classify_device(&json!({"name": "nvme0n1", "rotational": false})),
+            "nvme"
+        );
+        assert_eq!(
+            classify_device(&json!({"name": "sdb", "real-path": "/dev/nvme1n1"})),
+            "nvme"
+        );
+        assert_eq!(
+            classify_device(&json!({"name": "sdc", "rotational": true})),
+            "hdd"
+        );
+        assert_eq!(
+            classify_device(&json!({"name": "sdd", "rotational": false})),
+            "ssd"
+        );
         assert_eq!(classify_device(&json!({"name": "sde"})), "ssd");
         let tagged = with_device_class(json!({"name": "sdc", "rotational": true, "empty": true}));
         assert_eq!(tagged["class"], "hdd");

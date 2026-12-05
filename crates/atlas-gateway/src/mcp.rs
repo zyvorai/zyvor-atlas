@@ -40,8 +40,8 @@ use crate::{
     auth::{require_role, tenant_scope, Actor, ROLE_OPERATOR},
     routes::ai::{
         compute_advisor, compute_anomalies, compute_incidents, compute_what_if, fetch_io_ai,
-        fetch_io_gpu, fetch_io_risk, io_agent_from_env, io_ai_unavailable, io_gpu_unavailable, io_unavailable, AdvisorMode,
-        WhatIfRequest,
+        fetch_io_gpu, fetch_io_risk, io_agent_from_env, io_ai_unavailable, io_gpu_unavailable,
+        io_unavailable, AdvisorMode, WhatIfRequest,
     },
     routes::{dr, observability, volume_groups},
     state::AppState,
@@ -344,7 +344,12 @@ impl AtlasMcp {
         )
         .await
         .map_err(internal_error)?;
-        Ok(ToolJson(paged_object(json!(volumes), total, args.limit, args.offset)))
+        Ok(ToolJson(paged_object(
+            json!(volumes),
+            total,
+            args.limit,
+            args.offset,
+        )))
     }
 
     #[tool(description = "List alerts raised by the monitor worker, optionally filtered by state.")]
@@ -598,7 +603,12 @@ impl AtlasMcp {
         )
         .await
         .map_err(internal_error)?;
-        Ok(ToolJson(paged_object(json!(rows), total, args.limit, args.offset)))
+        Ok(ToolJson(paged_object(
+            json!(rows),
+            total,
+            args.limit,
+            args.offset,
+        )))
     }
 
     #[tool(

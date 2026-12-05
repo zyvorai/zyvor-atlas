@@ -352,7 +352,9 @@ pub(crate) async fn dispatch_rbd(
             if !is_fake_ceph_mode() {
                 atlas_driver_ceph::rbd_group_snap_rollback(&rbd_pool, &group, &snap)
                     .await
-                    .with_context(|| format!("rbd group snap rollback {rbd_pool}/{group}@{snap}"))?;
+                    .with_context(|| {
+                        format!("rbd group snap rollback {rbd_pool}/{group}@{snap}")
+                    })?;
             }
             Ok(serde_json::json!({
                 "group": format!("{rbd_pool}/{group}"), "rolled_back_to": snap

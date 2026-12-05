@@ -51,19 +51,24 @@ fn csi_secret_params(prefix: &str, ns: &str) -> Vec<(String, String)> {
 /// Scan `ceph device ls -f json` output for an entry on `node_name`/`device_basename` that already
 /// has at least one OSD daemon attached — i.e. Rook has actually finished claiming the device, not
 /// just accepted the CR patch.
-fn osd_found_for_device(devices: &serde_json::Value, node_name: &str, device_basename: &str) -> bool {
+fn osd_found_for_device(
+    devices: &serde_json::Value,
+    node_name: &str,
+    device_basename: &str,
+) -> bool {
     let Some(entries) = devices.as_array() else {
         return false;
     };
     entries.iter().any(|entry| {
-        let has_osd_daemon = entry
-            .get("daemons")
-            .and_then(|d| d.as_array())
-            .is_some_and(|daemons| {
-                daemons
-                    .iter()
-                    .any(|d| d.as_str().is_some_and(|s| s.starts_with("osd.")))
-            });
+        let has_osd_daemon =
+            entry
+                .get("daemons")
+                .and_then(|d| d.as_array())
+                .is_some_and(|daemons| {
+                    daemons
+                        .iter()
+                        .any(|d| d.as_str().is_some_and(|s| s.starts_with("osd.")))
+                });
         if !has_osd_daemon {
             return false;
         }

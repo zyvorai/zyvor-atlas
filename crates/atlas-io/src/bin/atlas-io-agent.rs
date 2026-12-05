@@ -88,10 +88,13 @@ async fn main() -> Result<()> {
             "ATLAS_IO_TOKEN is not set and the agent is bound to a non-loopback address: its API is unauthenticated"
         );
     }
-    let gpu_mode = cli
-        .gpu_mode
-        .clone()
-        .unwrap_or_else(|| if cli.mode == "live" { "off".into() } else { "fake".into() });
+    let gpu_mode = cli.gpu_mode.clone().unwrap_or_else(|| {
+        if cli.mode == "live" {
+            "off".into()
+        } else {
+            "fake".into()
+        }
+    });
     let gpu = std::sync::Arc::new(atlas_io::gpu::GpuMonitor::from_mode(&gpu_mode));
     tracing::info!(gpu_mode = %gpu_mode, "gpu telemetry");
     let app = atlas_io::http::router_with_gpu(collector, token, gpu);

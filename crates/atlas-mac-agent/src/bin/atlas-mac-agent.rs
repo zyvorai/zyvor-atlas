@@ -11,7 +11,10 @@ use clap::Parser;
 use tracing_subscriber::EnvFilter;
 
 #[derive(Parser, Debug)]
-#[command(name = "atlas-mac-agent", about = "Serves this Mac's disk inventory to an Atlas gateway")]
+#[command(
+    name = "atlas-mac-agent",
+    about = "Serves this Mac's disk inventory to an Atlas gateway"
+)]
 struct Cli {
     #[arg(long, env = "ATLAS_MAC_BIND", default_value = "127.0.0.1:5112")]
     bind: SocketAddr,
@@ -44,7 +47,10 @@ async fn main() -> Result<()> {
 
     // The token comes from the environment or a file only (a flag would show in `ps`).
     // `ATLAS_MAC_TOKEN_FILE` keeps it out of a world-readable launchd plist.
-    let token = match std::env::var("ATLAS_MAC_TOKEN_FILE").ok().filter(|f| !f.is_empty()) {
+    let token = match std::env::var("ATLAS_MAC_TOKEN_FILE")
+        .ok()
+        .filter(|f| !f.is_empty())
+    {
         Some(f) => Some(
             std::fs::read_to_string(&f)
                 .map_err(|e| anyhow::anyhow!("ATLAS_MAC_TOKEN_FILE {f}: {e}"))?,
@@ -66,9 +72,13 @@ async fn main() -> Result<()> {
     }
 
     let fake = cli.mode != "real";
-    let host = cli
-        .host
-        .unwrap_or_else(|| if fake { "mac01.zyvor.lab".into() } else { "localhost".into() });
+    let host = cli.host.unwrap_or_else(|| {
+        if fake {
+            "mac01.zyvor.lab".into()
+        } else {
+            "localhost".into()
+        }
+    });
     let settings = atlas_driver_macos::EnvSettings {
         enabled: true,
         fake,
@@ -80,7 +90,9 @@ async fn main() -> Result<()> {
         if token.is_none() {
             bail!("ATLAS_MAC_ALLOW_WRITES needs ATLAS_MAC_TOKEN (or _FILE): write endpoints are never open");
         }
-        tracing::warn!("lifecycle writes are ENABLED on this Mac (erase, add/delete volume, eject)");
+        tracing::warn!(
+            "lifecycle writes are ENABLED on this Mac (erase, add/delete volume, eject)"
+        );
         atlas_mac_agent::router_with_ops(driver, token, Arc::new(settings.ops()))
             .map_err(|e| anyhow::anyhow!(e))?
     } else {

@@ -64,7 +64,9 @@ fn paging_flags_become_query_params_and_the_footer_shows_the_total() {
     assert_eq!(j[0]["q"], json!({ "limit": "2" }));
     assert!(err.contains("showing 1 of 7"), "{err}");
 
-    let (_, out, _) = ctl(&["jobs", "--state", "failed", "--limit", "50", "--offset", "100"]);
+    let (_, out, _) = ctl(&[
+        "jobs", "--state", "failed", "--limit", "50", "--offset", "100",
+    ]);
     let j: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(
         j[0]["q"],

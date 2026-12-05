@@ -51,12 +51,7 @@ pub async fn dispatch(pool: &AnyPool, webhook_url: &str) -> Result<(usize, usize
     Ok((triggered, resolved))
 }
 
-async fn send(
-    client: &reqwest::Client,
-    url: &str,
-    a: &AlertRecord,
-    resolved: bool,
-) -> Result<()> {
+async fn send(client: &reqwest::Client, url: &str, a: &AlertRecord, resolved: bool) -> Result<()> {
     let text = if resolved {
         format!(
             "✅ *[resolved]* {} ({}/{})",

@@ -221,11 +221,7 @@ impl Collector {
     }
 
     pub fn cgroup_bindings(&self) -> Vec<CgroupBinding> {
-        self.inner
-            .lock()
-            .expect("collector lock")
-            .cgroups
-            .list()
+        self.inner.lock().expect("collector lock").cgroups.list()
     }
 }
 
@@ -293,9 +289,6 @@ mod tests {
         let c = Collector::new(Box::new(FakeSource::new(vec![ev])), DeviceMap::lab());
         c.bind_cgroup(42, "vol_from_cg".into()).unwrap();
         c.poll();
-        assert_eq!(
-            c.workloads()[0].volume_id.as_deref(),
-            Some("vol_vm_web01")
-        );
+        assert_eq!(c.workloads()[0].volume_id.as_deref(), Some("vol_vm_web01"));
     }
 }

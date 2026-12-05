@@ -45,26 +45,53 @@ pub(crate) async fn dispatch_macos(pool: &AnyPool, spec: JobSpec) -> Result<serd
             .map_err(|e| anyhow::anyhow!(e))?
             .into_iter()
             .find(|d| d.backend_id() == backend)
-            .ok_or_else(|| anyhow::anyhow!("no macOS agent backend {backend} (ATLAS_MACOS_AGENTS)"))?;
+            .ok_or_else(|| {
+                anyhow::anyhow!("no macOS agent backend {backend} (ATLAS_MACOS_AGENTS)")
+            })?;
         (Box::new(agent.ops()), std::sync::Arc::new(agent))
     };
     let (op, target, output) = match spec {
-        JobSpec::MacosDiskErase { device, confirmed_device, name, .. } => {
+        JobSpec::MacosDiskErase {
+            device,
+            confirmed_device,
+            name,
+            ..
+        } => {
             anyhow::ensure!(device == confirmed_device, "device confirmation mismatch");
             let out = ops.erase_disk(&device, &name).await?;
             ("erase", device, out)
         }
-        JobSpec::MacosVolumeAdd { container, name, quota_bytes, reserve_bytes, .. } => {
-            let out = ops.add_volume(&container, &name, quota_bytes, reserve_bytes).await?;
+        JobSpec::MacosVolumeAdd {
+            container,
+            name,
+            quota_bytes,
+            reserve_bytes,
+            ..
+        } => {
+            let out = ops
+                .add_volume(&container, &name, quota_bytes, reserve_bytes)
+                .await?;
             ("add_volume", container, out)
         }
-        JobSpec::MacosVolumeDelete { device, confirmed_device, .. } => {
+        JobSpec::MacosVolumeDelete {
+            device,
+            confirmed_device,
+            ..
+        } => {
             anyhow::ensure!(device == confirmed_device, "device confirmation mismatch");
             let out = ops.delete_volume(&device).await?;
             ("delete_volume", device, out)
         }
-        JobSpec::MacosContainerResize { container, confirmed_container, size_bytes, .. } => {
-            anyhow::ensure!(container == confirmed_container, "container confirmation mismatch");
+        JobSpec::MacosContainerResize {
+            container,
+            confirmed_container,
+            size_bytes,
+            ..
+        } => {
+            anyhow::ensure!(
+                container == confirmed_container,
+                "container confirmation mismatch"
+            );
             let out = ops.resize_container(&container, size_bytes).await?;
             ("resize_container", container, out)
         }
@@ -72,8 +99,15 @@ pub(crate) async fn dispatch_macos(pool: &AnyPool, spec: JobSpec) -> Result<serd
             let out = ops.create_local_snapshot().await?;
             ("create_snapshot", "local".to_string(), out)
         }
-        JobSpec::MacosSnapshotDelete { date, confirmed_date, .. } => {
-            anyhow::ensure!(date == confirmed_date, "snapshot date confirmation mismatch");
+        JobSpec::MacosSnapshotDelete {
+            date,
+            confirmed_date,
+            ..
+        } => {
+            anyhow::ensure!(
+                date == confirmed_date,
+                "snapshot date confirmation mismatch"
+            );
             let out = ops.delete_local_snapshot(&date).await?;
             ("delete_snapshot", date, out)
         }

@@ -48,10 +48,12 @@ async fn connect_and_migrate_against_real_postgres() {
         "console_users",
     ] {
         // `table` is one of the four fixed literals above — nothing user-controlled.
-        let row = sqlx::query(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) AS c FROM {table}")))
-            .fetch_one(&pool)
-            .await
-            .unwrap_or_else(|e| panic!("table {table} should exist and be queryable: {e}"));
+        let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT COUNT(*) AS c FROM {table}"
+        )))
+        .fetch_one(&pool)
+        .await
+        .unwrap_or_else(|e| panic!("table {table} should exist and be queryable: {e}"));
         let _: i64 = row.get("c");
     }
 
@@ -220,11 +222,9 @@ async fn jobs_module_round_trip_against_real_postgres() {
     assert_eq!(job.state, "queued", "reclaimed job returns to queued");
 
     // Re-claim it now that it's queued again, then exercise bump_retry's retry accounting.
-    assert!(
-        atlas_inventory::jobs::try_claim(&pool, id, "w3")
-            .await
-            .expect("try_claim should run on Postgres")
-    );
+    assert!(atlas_inventory::jobs::try_claim(&pool, id, "w3")
+        .await
+        .expect("try_claim should run on Postgres"));
     atlas_inventory::jobs::bump_retry(&pool, id, 5)
         .await
         .expect("bump_retry should run on Postgres");
@@ -285,7 +285,9 @@ async fn rate_limit_cluster_totals_against_real_postgres() {
 async fn console_users_reject_case_variant_duplicates() {
     let url = lab_database_url();
     let pool = atlas_inventory::connect(&url).await.expect("connect");
-    atlas_inventory::migrate(&pool, &url).await.expect("migrate");
+    atlas_inventory::migrate(&pool, &url)
+        .await
+        .expect("migrate");
 
     let _ = sqlx::query("DELETE FROM console_users WHERE lower(username) = 'casedup'")
         .execute(&pool)

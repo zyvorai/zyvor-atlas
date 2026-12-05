@@ -26,7 +26,8 @@ impl Steps {
             Ok(d) => (true, d),
             Err(e) => (false, format!("{e:#}")),
         };
-        self.0.push(json!({ "step": step, "ok": ok, "detail": detail }));
+        self.0
+            .push(json!({ "step": step, "ok": ok, "detail": detail }));
         ok
     }
     fn all_ok(&self) -> bool {
@@ -37,7 +38,9 @@ impl Steps {
 /// Deterministic, non-repeating-per-part bytes so a mis-ordered or truncated multipart upload
 /// changes the hash.
 fn test_payload(len: usize) -> Vec<u8> {
-    (0..len).map(|i| ((i * 31 + (i >> 8) * 7) % 251) as u8).collect()
+    (0..len)
+        .map(|i| ((i * 31 + (i >> 8) * 7) % 251) as u8)
+        .collect()
 }
 
 pub(crate) async fn dispatch_selftest(
@@ -53,9 +56,9 @@ pub(crate) async fn dispatch_selftest(
     else {
         anyhow::bail!("not an s3 self-test spec");
     };
-    let k8s = k8s
-        .as_ref()
-        .ok_or_else(|| anyhow::anyhow!("no Kubernetes driver — cannot resolve backend credentials"))?;
+    let k8s = k8s.as_ref().ok_or_else(|| {
+        anyhow::anyhow!("no Kubernetes driver — cannot resolve backend credentials")
+    })?;
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
@@ -92,36 +95,57 @@ pub(crate) async fn dispatch_selftest(
 }
 
 async fn run_steps(s3: &S3Target, steps: &mut Steps) {
-    if !steps.record("create bucket", s3.create_bucket().await.map(|_| "created".into())) {
+    if !steps.record(
+        "create bucket",
+        s3.create_bucket().await.map(|_| "created".into()),
+    ) {
         return;
     }
     let exists = s3.bucket_exists().await;
     steps.record(
         "head bucket",
-        if exists { Ok("exists".into()) } else { Err(anyhow::anyhow!("HeadBucket says missing")) },
+        if exists {
+            Ok("exists".into())
+        } else {
+            Err(anyhow::anyhow!("HeadBucket says missing"))
+        },
     );
 
     let small = b"atlas selftest small object".to_vec();
     let put = s3.put_object("selftest/small.txt", small.clone()).await;
-    steps.record("put small object", put.map(|_| format!("{} bytes", small.len())));
+    steps.record(
+        "put small object",
+        put.map(|_| format!("{} bytes", small.len())),
+    );
     let got = s3.get_object("selftest/small.txt").await;
     steps.record(
         "get small object",
         got.and_then(|b| {
-            if b == small { Ok("content matches".into()) } else { Err(anyhow::anyhow!("content differs")) }
+            if b == small {
+                Ok("content matches".into())
+            } else {
+                Err(anyhow::anyhow!("content differs"))
+            }
         }),
     );
 
     let big = test_payload(2 * MIN_PART_SIZE + 1024 * 1024);
     let want = sha256_hex(&big);
     let up = s3
-        .put_multipart_streaming("selftest/big.bin", MIN_PART_SIZE, std::io::Cursor::new(big.clone()))
+        .put_multipart_streaming(
+            "selftest/big.bin",
+            MIN_PART_SIZE,
+            std::io::Cursor::new(big.clone()),
+        )
         .await
         .and_then(|(n, sha)| {
             if n == big.len() as u64 && sha == want {
                 Ok(format!("{n} bytes in 3 parts, sha256 matches"))
             } else {
-                Err(anyhow::anyhow!("uploaded {n} bytes / sha {sha}, expected {} / {want}", big.len()))
+                Err(anyhow::anyhow!(
+                    "uploaded {n} bytes / sha {sha}, expected {} / {want}",
+                    big.len()
+                ))
             }
         });
     steps.record("multipart upload (11 MiB)", up);
@@ -131,7 +155,10 @@ async fn run_steps(s3: &S3Target, steps: &mut Steps) {
         if n == big.len() as u64 && sha == want && sink == big {
             Ok("round-trip identical".to_string())
         } else {
-            Err(anyhow::anyhow!("downloaded {n} bytes / sha {sha}, expected {} / {want}", big.len()))
+            Err(anyhow::anyhow!(
+                "downloaded {n} bytes / sha {sha}, expected {} / {want}",
+                big.len()
+            ))
         }
     });
     steps.record("streaming download of multipart object", down);
@@ -141,7 +168,9 @@ async fn run_steps(s3: &S3Target, steps: &mut Steps) {
         if has("selftest/small.txt", small.len()) && has("selftest/big.bin", big.len()) {
             Ok(format!("{} objects, sizes match", objs.len()))
         } else {
-            Err(anyhow::anyhow!("listing incomplete or sizes wrong: {objs:?}"))
+            Err(anyhow::anyhow!(
+                "listing incomplete or sizes wrong: {objs:?}"
+            ))
         }
     });
     steps.record("list by prefix", listed);
@@ -149,7 +178,10 @@ async fn run_steps(s3: &S3Target, steps: &mut Steps) {
     let mut ver = Ok("3 versions written, oldest pruned, newest 2 remain".to_string());
     for n in 1..=3u32 {
         if let Err(e) = s3
-            .put_object(&format!("selftest/ver.db.{n:020}"), format!("v{n}").into_bytes())
+            .put_object(
+                &format!("selftest/ver.db.{n:020}"),
+                format!("v{n}").into_bytes(),
+            )
             .await
         {
             ver = Err(e);
@@ -165,10 +197,18 @@ async fn run_steps(s3: &S3Target, steps: &mut Steps) {
                 .map(|(k, _)| k)
                 .collect();
             keys.sort();
-            anyhow::ensure!(keys.len() == 3, "expected 3 versions, listed {}", keys.len());
+            anyhow::ensure!(
+                keys.len() == 3,
+                "expected 3 versions, listed {}",
+                keys.len()
+            );
             s3.delete_object(&keys[0]).await?;
             let after = s3.list_objects(Some("selftest/ver.db.")).await?;
-            anyhow::ensure!(after.len() == 2, "expected 2 versions after prune, listed {}", after.len());
+            anyhow::ensure!(
+                after.len() == 2,
+                "expected 2 versions after prune, listed {}",
+                after.len()
+            );
             Ok("3 versions written, oldest pruned, newest 2 remain".to_string())
         }
         .await;

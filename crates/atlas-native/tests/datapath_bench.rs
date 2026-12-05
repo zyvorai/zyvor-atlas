@@ -251,9 +251,7 @@ fn run_backend(base: &std::path::Path, name: &str, backend: DeviceBackend) -> se
     evict(td.path());
     let seq_r = phase(
         offs.iter()
-            .map(|&o| {
-                Box::new(move || assert_eq!(e.read(v, o, io).unwrap().len(), io)) as Op
-            })
+            .map(|&o| Box::new(move || assert_eq!(e.read(v, o, io).unwrap().len(), io)) as Op)
             .collect(),
         mib,
     );
@@ -282,9 +280,7 @@ fn run_backend(base: &std::path::Path, name: &str, backend: DeviceBackend) -> se
     let rnd_r = phase(
         roffs
             .iter()
-            .map(|&o| {
-                Box::new(move || assert_eq!(e.read(v, o, small).unwrap().len(), small)) as Op
-            })
+            .map(|&o| Box::new(move || assert_eq!(e.read(v, o, small).unwrap().len(), small)) as Op)
             .collect(),
         sm,
     );

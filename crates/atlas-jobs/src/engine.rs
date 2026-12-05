@@ -88,11 +88,7 @@ impl JobEngine {
         Self::start_with(pool, k8s, JobEngineOptions::default())
     }
 
-    pub fn start_with(
-        pool: AnyPool,
-        k8s: Option<Arc<K8sDriver>>,
-        opts: JobEngineOptions,
-    ) -> Self {
+    pub fn start_with(pool: AnyPool, k8s: Option<Arc<K8sDriver>>, opts: JobEngineOptions) -> Self {
         let started_at = chrono::Utc::now();
         let (tx, rx) = mpsc::unbounded_channel::<String>();
         let paused = Arc::new(AtomicBool::new(false));
@@ -754,8 +750,17 @@ mod long_job_tests {
     #[test]
     fn imports_and_dedup_estimates_leave_the_shared_worker() {
         assert_eq!(long_kind_of("image.import"), Some(LongKind::Import));
-        assert_eq!(long_kind_of("dedup.estimate"), Some(LongKind::DedupEstimate));
-        for quick in ["volume.create", "snapshot.create", "rbd.resize", "zfs.pool.destroy", ""] {
+        assert_eq!(
+            long_kind_of("dedup.estimate"),
+            Some(LongKind::DedupEstimate)
+        );
+        for quick in [
+            "volume.create",
+            "snapshot.create",
+            "rbd.resize",
+            "zfs.pool.destroy",
+            "",
+        ] {
             assert_eq!(long_kind_of(quick), None, "{quick}");
         }
     }

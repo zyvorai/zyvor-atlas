@@ -55,17 +55,13 @@ pub fn validate(cgroup_id: u64, volume_id: &str) -> Result<(), String> {
         return Err("cgroup_id must be non-zero".into());
     }
     if volume_id.is_empty() || volume_id.len() > VOLUME_ID_MAX {
-        return Err(format!(
-            "volume_id must be 1 to {VOLUME_ID_MAX} characters"
-        ));
+        return Err(format!("volume_id must be 1 to {VOLUME_ID_MAX} characters"));
     }
     if !volume_id
         .bytes()
         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':'))
     {
-        return Err(
-            "volume_id may contain only letters, digits, '_', '-', '.' and ':'".into(),
-        );
+        return Err("volume_id may contain only letters, digits, '_', '-', '.' and ':'".into());
     }
     Ok(())
 }

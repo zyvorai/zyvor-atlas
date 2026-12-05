@@ -195,7 +195,10 @@ impl AtlasClient {
             .get("x-total-count")
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.parse().ok());
-        Ok(Paged { items: resp.json().await?, total })
+        Ok(Paged {
+            items: resp.json().await?,
+            total,
+        })
     }
 
     /// `POST /owners/{wire_id}/workflow`. Records intent on Atlas. Does not call the product.
@@ -225,24 +228,44 @@ impl AtlasClient {
     /// `GET /snapshots/hygiene`. Read-only findings over the snapshot catalog; `query` is the raw
     /// query string without the `?` (for example `stale_days=30&max_per_volume=10`), or empty.
     pub async fn snapshot_hygiene(&self, query: &str) -> Result<Value, ClientError> {
-        Self::send(self.request(reqwest::Method::GET, &with_query("/snapshots/hygiene", query))).await
+        Self::send(self.request(
+            reqwest::Method::GET,
+            &with_query("/snapshots/hygiene", query),
+        ))
+        .await
     }
 
     /// `GET /tenants/quota-headroom`. Every tenant's usage against its quota, most urgent first.
     pub async fn quota_headroom(&self, query: &str) -> Result<Value, ClientError> {
-        Self::send(self.request(reqwest::Method::GET, &with_query("/tenants/quota-headroom", query))).await
+        Self::send(self.request(
+            reqwest::Method::GET,
+            &with_query("/tenants/quota-headroom", query),
+        ))
+        .await
     }
 
     /// `GET /schedules/coverage`. Volumes with no enabled schedule and unhealthy schedules.
     pub async fn schedule_coverage(&self, query: &str) -> Result<Value, ClientError> {
-        Self::send(self.request(reqwest::Method::GET, &with_query("/schedules/coverage", query))).await
+        Self::send(self.request(
+            reqwest::Method::GET,
+            &with_query("/schedules/coverage", query),
+        ))
+        .await
     }
 
     /// `GET /ceph/health-explain`. Explains Ceph health-check codes (all of them when `codes` is
     /// empty). Static reference, not a live diagnosis.
     pub async fn ceph_health_explain(&self, codes: &[&str]) -> Result<Value, ClientError> {
-        let q = if codes.is_empty() { String::new() } else { format!("codes={}", codes.join(",")) };
-        Self::send(self.request(reqwest::Method::GET, &with_query("/ceph/health-explain", &q))).await
+        let q = if codes.is_empty() {
+            String::new()
+        } else {
+            format!("codes={}", codes.join(","))
+        };
+        Self::send(self.request(
+            reqwest::Method::GET,
+            &with_query("/ceph/health-explain", &q),
+        ))
+        .await
     }
 
     /// `POST /volumes`. Returns the accepted job; follow it with [`Self::wait_for_job`].
@@ -275,7 +298,11 @@ impl AtlasClient {
 
     /// `GET /snapshots` with paging; also returns `X-Total-Count`.
     pub async fn list_snapshots_page(&self, page: &ListPage) -> Result<Paged<Value>, ClientError> {
-        Self::send_paged(self.request(reqwest::Method::GET, "/snapshots").query(&page.pairs())).await
+        Self::send_paged(
+            self.request(reqwest::Method::GET, "/snapshots")
+                .query(&page.pairs()),
+        )
+        .await
     }
 
     /// `GET /jobs` with an optional `state` filter and paging; also returns `X-Total-Count`.

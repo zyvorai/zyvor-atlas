@@ -63,7 +63,10 @@ impl UringIo {
             }
             if res == 0 {
                 if write {
-                    return Err(io::Error::new(io::ErrorKind::WriteZero, "device wrote nothing"));
+                    return Err(io::Error::new(
+                        io::ErrorKind::WriteZero,
+                        "device wrote nothing",
+                    ));
                 }
                 // Past the end of a regular file: space handed out whose write never landed.
                 // SAFETY: done..len lies within the buffer.
