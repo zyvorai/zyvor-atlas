@@ -25,6 +25,10 @@ Up to 0.13.4 the `atlas` and `atlas-ceph` images, run without settings, listened
 - **Behaviour change:** `deploy-remote.sh --rollback` now refuses and changes nothing. `kubectl rollout undo` could never restore the previous build there, since every build has the same `:dev` tag. `deploy-ceph-gateway-remote.sh` never had the flag, although the documentation said so.
 - The refusal of a newer database now says how to get back. It stays a refusal.
 
+### Fixed (atlas-native-s3: spurious 500 on a write during a leader change)
+
+- A PUT, copy or multipart completion could fail with `500 InternalError` (`filesystem error (errno 2)`) although it had been stored: the answer to its publishing rename was lost, and another request replaced or deleted the key before the retry. The gateway now confirms that its temporary file was consumed and reports success.
+
 ### Fixed (gateway: tenant quotas under concurrency)
 
 - On Postgres, a create or expand finishing while another request was being admitted could be left out of the tenant's usage, so the tenant could exceed its quota. SQLite was not affected.

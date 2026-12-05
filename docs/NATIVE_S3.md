@@ -120,9 +120,9 @@ configured) stops the new pod at startup, and the rollout keeps the old pods ser
   AccessDenied`. A date can be extended, never shortened, and no S3 call removes it. GOVERNANCE is
   refused. The date lives in the object's xattr `user.atlas.s3.retain`. A write checks it again as
   it is published, in the same replicated step as the rename, so no write through any gateway
-  replaces an object after its lock was confirmed. Deletes and concurrent retention changes are not
-  atomic in that way (see [Limits](#limits)). Tags are not object data: a locked object can be
-  tagged, as in AWS. See [`WORM.md`](WORM.md).
+  replaces an object after its lock was confirmed. Deletes, concurrent retention changes and some
+  other cases are not atomic in that way, so the guarantee has gaps (see [Limits](#limits)). Tags
+  are not object data: a locked object can be tagged, as in AWS. See [`WORM.md`](WORM.md).
 - **Auth:** AWS Signature V4 (headers, presigned URLs and streaming payloads), checked by s3s
   against the configured keys; s3s also accepts Signature V2 (untested here). Unsigned requests
   are refused.
@@ -156,8 +156,12 @@ with `If-Match` loses no update. A key that keeps changing for 16 attempts gets
   status above. A multipart completion that loses the race afterwards reports the error inside its
   `200` response, as any late completion error does, and keeps the upload.
 - Directory markers (`a/b/`) are conditional through the marker attribute's create or replace.
-- If a write's response is lost, the gateway's retry of the rename is recognised. If the key was
-  changed again in between, the outcome can't be told and the request fails with `500`.
+- If the answer to a write's rename is lost (a leader change, say), the gateway repeats it, and the
+  repeat is recognised. If the key was replaced or deleted again in between, the repeat finds
+  neither; the gateway then confirms that its temporary file is gone and reports success, since
+  only that rename moves the file. The repeat changes nothing, so it cannot undo a later write or
+  lock. This relies on nothing else removing `.atlas_s3_tmp_*` files: a mount or NFS client that
+  deletes one during exactly such a lost answer would see the write reported as done.
 - Writes through mounts or NFS are not conditional, but a conditional S3 write sees their effect:
   a changed size or modification time changes the ETag.
 
@@ -222,10 +226,17 @@ A violation is `400 InvalidTag` and changes nothing.
   Parts count against the filesystem's quota until the upload completes or is aborted.
 - **Abandoned multipart uploads stay** until aborted; there are no lifecycle rules to expire them.
   `ListMultipartUploads` finds them.
-- Retention is enforced atomically against writes only. A `DeleteObject` racing the
-  `PutObjectRetention` that locks its object can still delete it, and two concurrent
-  `PutObjectRetention` calls can leave the earlier date. A directory marker's lock is likewise
-  checked before, not with, the change to the marker.
+- Retention is enforced atomically only against writes that publish by rename (`PutObject`, a copy
+  to another key, multipart completion), and only once every metadata node is upgraded. Otherwise:
+  - A `DeleteObject` (or `DeleteObjects` entry) racing the `PutObjectRetention` that locks its
+    object can still delete it.
+  - Two concurrent `PutObjectRetention` calls can leave the earlier date.
+  - A directory marker's lock is checked before, not with, a change to or removal of the marker,
+    including the pruning of directories a delete leaves empty.
+  - A copy of an object onto itself checks the lock before it rewrites the headers and tags.
+  - If the object also has a hard link made through a mount, a `PutObjectRetention` racing an
+    overwrite of the key can lock the replaced file, which the link keeps alive, and still answer
+    `200`, leaving the new object unlocked. Read the retention back after setting it.
 - A `GET` or `HEAD` that races an overwrite of the same key can fail (`NoSuchKey`, or a broken
   response body): the replaced file is removed, not kept open for readers. Retry it.
 - Copying an object onto itself rewrites its headers and tags in place, in separate steps.
