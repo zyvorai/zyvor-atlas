@@ -293,6 +293,7 @@ impl Catalog {
                             ctime_ns: n.ctime_ns,
                             op_id: String::new(),
                             xattrs: n.xattrs.clone(),
+                            appends: Vec::new(),
                         });
                     }
                 }

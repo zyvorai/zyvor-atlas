@@ -9,6 +9,7 @@
 //! snapshots to a replica on another cluster (`atlas-native-replicate`). [`control`] is how
 //! the process that started a mount asks it to flush.
 
+mod appends;
 pub mod cache;
 pub mod client;
 pub mod control;

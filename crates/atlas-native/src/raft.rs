@@ -77,9 +77,16 @@ pub const CAP_ATOMIC_TRUNCATE: u64 = 1 << 5;
 /// [`MetaCommand::AddReplica`]. A leader proposes the first only with `metadata.min_replicas`
 /// below `metadata.replicas` and once every replica it feeds has advertised it.
 pub const CAP_DEGRADED_WRITES: u64 = 1 << 6;
+/// Capability bit: this build decodes the append ([`crate::FsOp::AppendExtents`]). A leader
+/// proposes it only once every replica it feeds has advertised it.
+pub const CAP_APPEND: u64 = 1 << 7;
 /// Every capability of this build.
-pub const CAPABILITIES: u64 =
-    CAP_DELTA | CAP_FOLD_BATCH | CAP_RENAME_IF | CAP_ATOMIC_TRUNCATE | CAP_DEGRADED_WRITES;
+pub const CAPABILITIES: u64 = CAP_DELTA
+    | CAP_FOLD_BATCH
+    | CAP_RENAME_IF
+    | CAP_ATOMIC_TRUNCATE
+    | CAP_DEGRADED_WRITES
+    | CAP_APPEND;
 
 #[derive(Debug, thiserror::Error)]
 pub enum RaftError {

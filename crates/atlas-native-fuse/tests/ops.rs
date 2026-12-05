@@ -2806,3 +2806,147 @@ fn the_kernel_keeps_a_reply_no_longer_than_the_mount_does() {
     b.release(h).unwrap();
     drop(a);
 }
+
+/// A write through a handle opened with `O_APPEND`, at the offset a kernel would give it that
+/// believes the file to be `believes` bytes long.
+fn append_at(ops: &Ops, h: u64, believes: u64, data: &[u8]) {
+    assert_eq!(
+        ops.handle_append(h, believes, data, false).unwrap(),
+        data.len()
+    );
+}
+
+/// The kernel's offset for an append comes from a size another mount may have outgrown: the
+/// bytes must go to the end all the same.
+#[test]
+fn an_append_after_another_mounts_append_keeps_both() {
+    let c = Cluster::start();
+    let (a, f) = with_file(&c, "app", OpsConfig::default(), b"one.");
+    let b = mount(
+        &c,
+        "app",
+        OpsConfig {
+            ttl: Duration::from_secs(60),
+            ..OpsConfig::default()
+        },
+    );
+    let moved = Arc::new(Mutex::new(Vec::new()));
+    let seen = moved.clone();
+    b.on_lost_writes(move |ino| seen.lock().unwrap().push(ino));
+    let h = b.open(f, true).unwrap();
+    assert_eq!(b.getattr(f).unwrap().size, 4);
+    let g = a.open(f, true).unwrap();
+    append_at(&a, g, 4, b"two.");
+    a.close(g).unwrap();
+    append_at(&b, h, 4, b"three.");
+    // Held back like any write, and counted in the size the kernel is given.
+    assert_eq!(a.read(f, 0, 100).unwrap(), b"one.two.");
+    assert_eq!(b.getattr(f).unwrap().size, 10);
+    b.close(h).unwrap();
+    assert_eq!(b.read(f, 0, 100).unwrap(), b"one.two.three.");
+    assert_eq!(b.getattr(f).unwrap().size, 14);
+    // The kernel put those bytes elsewhere, and is told to drop them.
+    assert_eq!(*moved.lock().unwrap(), [f]);
+}
+
+/// Two mounts appending at once: every record is kept, whole, each mount's in its order,
+/// whether sent at once, per run or at close.
+#[test]
+fn two_mounts_appending_at_once_lose_nothing() {
+    let c = Cluster::start();
+    for (name, writeback_bytes, direct) in
+        [("now", 0, false), ("runs", 100, false), ("dio", 4096, true)]
+    {
+        let cfg = OpsConfig {
+            writeback_bytes,
+            ..OpsConfig::default()
+        };
+        let (a, f) = with_file(&c, name, cfg.clone(), b"");
+        let b = mount(&c, name, cfg);
+        std::thread::scope(|s| {
+            for (who, ops) in [("a", &a), ("b", &b)] {
+                s.spawn(move || {
+                    let h = ops.open(f, true).unwrap();
+                    let mut mine = 0;
+                    for i in 0..30 {
+                        let line = format!("<{who}{i:02}>");
+                        ops.handle_append(h, mine, line.as_bytes(), direct).unwrap();
+                        mine += line.len() as u64;
+                    }
+                    ops.close(h).unwrap();
+                    ops.release(h).unwrap();
+                });
+            }
+        });
+        let reader = mount(&c, name, OpsConfig::default());
+        let all = String::from_utf8(reader.read(f, 0, 4096).unwrap()).unwrap();
+        assert_eq!(all.len(), 60 * 5, "{name}: {all}");
+        for who in ["a", "b"] {
+            let at: Vec<usize> = (0..30)
+                .map(|i| {
+                    all.find(&format!("<{who}{i:02}>"))
+                        .expect("a record was lost")
+                })
+                .collect();
+            assert!(at.is_sorted(), "{name}: {all}");
+        }
+    }
+}
+
+/// Appends and writes in place of one file reach the cluster in the order they were made.
+#[test]
+fn appends_and_writes_in_place_keep_their_order() {
+    let c = Cluster::start();
+    let (a, f) = with_file(&c, "mix", OpsConfig::default(), b"0123");
+    let h = a.open(f, true).unwrap();
+    append_at(&a, h, 4, b"4567");
+    a.write(f, 4, b"XX").unwrap();
+    append_at(&a, h, 8, b"89");
+    a.setattr(
+        f,
+        SetAttr {
+            size: Some(9),
+            ..SetAttr::default()
+        },
+    )
+    .unwrap();
+    append_at(&a, h, 9, b"!");
+    assert_eq!(a.read(f, 0, 100).unwrap(), b"0123XX678!");
+    append_at(&a, h, 10, b"?");
+    a.flush_all().unwrap();
+    let other = mount(&c, "mix", OpsConfig::default());
+    assert_eq!(other.read(f, 0, 100).unwrap(), b"0123XX678!?");
+}
+
+/// Bytes appended but not storable are reported like other lost writes.
+#[test]
+fn a_lost_append_is_reported_at_fsync() {
+    let c = Cluster::start();
+    let (a, f) = with_file(&c, "gone", OpsConfig::default(), b"x");
+    let other = mount(&c, "gone", OpsConfig::default());
+    let h = a.open(f, true).unwrap();
+    append_at(&a, h, 1, b"y");
+    other.unlink(ROOT_INO, "f").unwrap();
+    assert_eq!(a.fsync(h), Err(libc::ENOENT));
+    assert_eq!(a.fsync(h), Ok(()));
+}
+
+/// The request names itself: sent again, also to a new leader, it is applied once.
+#[test]
+fn an_append_request_repeated_to_a_new_leader_is_applied_once() {
+    let mut c = Cluster::start();
+    let (_, f) = with_file(&c, "rep", OpsConfig::default(), b"one.");
+    let path = format!("/v1/fs/rep/inodes/{f}/append?writer=w&seq=1");
+    let send = |c: &Cluster| {
+        c.client()
+            .json(Method::POST, &path, Body::Bytes(b"two."), Retry::Idempotent)
+            .unwrap()
+    };
+    assert_eq!(send(&c)["offset"], 4);
+    c.kill_leader();
+    let again = send(&c);
+    assert_eq!(
+        (&again["offset"], &again["attr"]["size"]),
+        (&json!(4), &json!(8))
+    );
+}

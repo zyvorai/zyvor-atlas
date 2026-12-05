@@ -111,6 +111,10 @@ in the Helm release; prefer `existingSecret`. Changing the shares replaces the p
   maps them; NT ACLs and alternate data streams are not stored.
 - **`clients` checks** see the address the pod sees: behind a NodePort or LoadBalancer Service, set
   `smb.service.externalTrafficPolicy: Local` so client addresses aren't replaced by a node's.
+- **Appends from several writers.** An SMB client sends a write at an offset, normally one it chose
+  from the size it last saw, so SMB clients (or an SMB client and a native mount) appending to one
+  file can overwrite each other; native mounts appending among themselves do not
+  ([Appends](filesystem.md#appends)). What Samba does with an append-only handle has not been tested.
 - Throughput is bounded by the gateway pod's single FUSE mount per share.
 
 ## Verification
