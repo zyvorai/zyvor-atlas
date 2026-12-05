@@ -602,12 +602,52 @@ impl Default for Config {
     }
 }
 
+/// A database URL with its password replaced: the one in the user info
+/// (`postgres://user:password@host`) and any `password`/`sslpassword` query parameter.
+fn redact_database_url(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_string();
+    };
+    // A SQLite "URL" is a file path.
+    if scheme.starts_with("sqlite") {
+        return url.to_string();
+    }
+    let (address, query) = match rest.split_once('?') {
+        Some((a, q)) => (a, Some(q)),
+        None => (rest, None),
+    };
+    // The last '@' ends the user info, so a password containing '@' or '/' is covered too.
+    let address = match address.rsplit_once('@') {
+        Some((userinfo, host)) => match userinfo.split_once(':') {
+            Some((user, _)) => format!("{user}:<redacted>@{host}"),
+            None => format!("{userinfo}@{host}"),
+        },
+        None => address.to_string(),
+    };
+    let Some(query) = query else {
+        return format!("{scheme}://{address}");
+    };
+    let query: Vec<String> = query
+        .split('&')
+        .map(|pair| match pair.split_once('=') {
+            Some((key, _))
+                if key.eq_ignore_ascii_case("password")
+                    || key.eq_ignore_ascii_case("sslpassword") =>
+            {
+                format!("{key}=<redacted>")
+            }
+            _ => pair.to_string(),
+        })
+        .collect();
+    format!("{scheme}://{address}?{}", query.join("&"))
+}
+
 /// Redact secrets in debug output so config is safe to log.
 impl fmt::Debug for Config {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Config")
             .field("bind_addr", &self.bind_addr)
-            .field("database_url", &self.database_url)
+            .field("database_url", &redact_database_url(&self.database_url))
             .field("ceph_driver_mode", &self.ceph_driver_mode)
             .field("kubeconfig_path", &self.kubeconfig_path)
             .field("jwt_secret", &"<redacted>")
@@ -629,6 +669,34 @@ impl fmt::Debug for Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn debug_output_hides_the_database_password() {
+        for (url, shown) in [
+            (
+                "postgres://atlas:s3cret@db:5432/atlas",
+                "postgres://atlas:<redacted>@db:5432/atlas",
+            ),
+            (
+                "postgresql://atlas:s3c@r/et@db/atlas?sslmode=require",
+                "postgresql://atlas:<redacted>@db/atlas?sslmode=require",
+            ),
+            (
+                "postgres://db/atlas?user=atlas&Password=s3cret&sslmode=require",
+                "postgres://db/atlas?user=atlas&Password=<redacted>&sslmode=require",
+            ),
+            ("postgres://atlas@db/atlas", "postgres://atlas@db/atlas"),
+            ("postgres://db:5432/atlas", "postgres://db:5432/atlas"),
+            ("sqlite://atlas.db?mode=rwc", "sqlite://atlas.db?mode=rwc"),
+        ] {
+            assert_eq!(redact_database_url(url), shown);
+        }
+        let config = Config {
+            database_url: "postgres://atlas:s3cret@db/atlas".into(),
+            ..Config::default()
+        };
+        assert!(!format!("{config:?}").contains("s3cret"));
+    }
 
     #[test]
     fn boolean_settings_ignore_case_and_whitespace() {
