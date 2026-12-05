@@ -24,6 +24,7 @@ pub mod logging;
 pub mod nfs;
 pub mod ops;
 pub mod pipeline;
+mod readahead;
 pub mod replicate;
 pub mod smb;
 #[cfg(unix)]

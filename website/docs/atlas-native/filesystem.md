@@ -183,7 +183,10 @@ modes and ownership.
   on. A send that fails drops its bytes and is reported to every handle of the file; see
   "Durability and write errors".
 - **Read-ahead**: a read that continues where the previous one ended fetches `--readahead-bytes`
-  and serves following reads from it; random reads fetch only what was asked.
+  and serves following reads from it; random reads fetch only what was asked. What was fetched
+  ahead is dropped when the file is opened or changed through the mount, or is seen to have grown
+  past a window that ended at its end; with `--cache-leases` it is also kept only under a lease on
+  the file and dropped when that lease is recalled.
 - **Unlink while open**: removing a file another handle in the same mount still has open renames it
   to a hidden `.atlas_hidden_<ino>_<n>` entry (not listed by `readdir`) and removes it on the last
   close, or at unmount.
@@ -439,8 +442,12 @@ once, taking nothing from open handles.
 - Within one mount, operations are linearizable: every call goes through the leader and returns
   only after its command is committed and applied.
 - Across mounts it is **close-to-open**: data written on one client is visible to another after the
-  writer closes or fsyncs the file and the reader opens it after that; attributes and names may be
-  cached for up to `--ttl-ms` (set 0 for no caching). Unlocked concurrent writers to the same
+  writer closes or fsyncs the file and the reader opens it after that. Attributes and names may be
+  cached for up to `--ttl-ms` (set 0 for no caching), but an open has the file's attributes read
+  again, so a reader sees the new size too, at the cost of a request per open. A name another
+  mount has renamed over may still lead to the old file for the TTL, and an `O_APPEND` open does
+  not by itself refresh the size the kernel appends at: appenders sharing a file across mounts need
+  `--cache-leases` and a lock. Unlocked concurrent writers to the same
   file range see last-writer-wins at the extent level.
 - **Cache leases** (`--cache-leases`): attributes and names are cached for as long as the
   cluster's lease on them lasts (5 s, re-taken on the next miss) instead of for `--ttl-ms`, and
@@ -451,7 +458,9 @@ once, taking nothing from open handles.
   leader knows none of its predecessor's leases: while a caching session opened under an earlier
   leader is open, it holds changes back for one lease period (5 s) after taking over. A mount
   that stops answering recalls delays other mounts' changes to what it cached by up to 5 s. File
-  data is still close-to-open.
+  data is close-to-open; in addition the kernel is asked (`FUSE_AUTO_INVAL_DATA`) to check the
+  modification time before serving cached data, so a descriptor held open drops pages another
+  mount rewrote, at the cost of an attribute request to the mount per cached read.
 - Unlink-while-open only protects handles in the same mount; a file removed by another client
   disappears for everyone.
 - **Extended attributes** in the `user.`, `trusted.` and `security.` namespaces are stored on the
@@ -503,9 +512,8 @@ and keeps the cache only if all of these hold:
 - **Freshness**: the tag and, with `--keep-cache`, every data and layout request carry
   `?barrier=1`: whichever replica answers first applies everything committed before the request,
   so a lagging follower or a leader that has been replaced without knowing cannot serve an older
-  tag or older data. The mount's own read-ahead window is dropped at every open that drops the
-  kernel's cache.
-- **What it does not change**: attributes and names are still cached for `--ttl-ms` (or under
+  tag or older data. The mount's own read-ahead window is dropped at every open.
+- **What it does not change**: attributes (between opens) and names are still cached for `--ttl-ms` (or under
   cache leases). A descriptor already open may read pages cached before another client's write
   or fetched after it, as without the flag; the next open settles it. Changes made behind the
   catalog's back (in-place application of deltas, which is designed but not implemented, would

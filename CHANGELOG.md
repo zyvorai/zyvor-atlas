@@ -29,6 +29,12 @@ Up to 0.13.4 the `atlas` and `atlas-ceph` images, run without settings, listened
 
 - A PUT, copy or multipart completion could fail with `500 InternalError` (`filesystem error (errno 2)`) although it had been stored: the answer to its publishing rename was lost, and another request replaced or deleted the key before the retry. The gateway now confirms that its temporary file was consumed and reports success.
 
+### Fixed (atlas-native mounts: stale data after another client's write)
+
+- The mount's read-ahead window survived both an open and a cache-lease recall, so for up to a second a file rewritten through another mount could read as its old bytes, and once it had grown as the old bytes followed by NULs (seen through the NFS gateway with `--cache-leases`). The window is now dropped when the file is opened, when its lease is recalled, and when the file is seen to be longer than a window that ended at its end; with cache leases it is only kept under a lease. Upgrade the mounts and the NFS and SMB gateways.
+- Without `--cache-leases`, attributes cached for `--ttl-ms` outlived an open, so a file another mount had grown was read cut at its old length. An open now has the attributes read again, here and in the kernel (one more request per open).
+- Over NFSv3, where Ganesha keeps a file open, a rewrite of the same size could be served stale by the gateway's page cache for as long as the file stayed open. Mounts with `--cache-leases` now ask the kernel to drop cached data when the modification time changes (`FUSE_AUTO_INVAL_DATA`), which adds an attribute request to the mount per cached read.
+
 ### Fixed (gateway: tenant quotas under concurrency)
 
 - On Postgres, a create or expand finishing while another request was being admitted could be left out of the tenant's usage, so the tenant could exceed its quota. SQLite was not affected.

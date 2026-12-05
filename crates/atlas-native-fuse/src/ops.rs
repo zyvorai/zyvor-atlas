@@ -35,13 +35,11 @@ use crate::{
     keepcache::{KeepCache, KeepCacheStats, Observed, Verdict},
     locks::{Conflict, Locks, Recall},
     pipeline::{Pipeline, SendRun},
+    readahead::ReadAhead,
     writeback::{Dirty, WriteBack},
 };
 
 pub type Errno = i32;
-
-/// A read-ahead window: its file offset and the bytes read from there.
-type Window = (u64, Arc<Vec<u8>>);
 
 /// Told the inode of every loss, to drop copies held outside this layer.
 type LostHook = Box<dyn Fn(u64) + Send + Sync>;
@@ -63,7 +61,7 @@ pub enum WriteMode {
 struct Losses {
     handles: Arc<Handles>,
     attrs: Arc<Mutex<TtlCache<u64, Attr>>>,
-    readahead: Arc<Mutex<TtlCache<u64, Window>>>,
+    readahead: Arc<Mutex<ReadAhead>>,
     hook: Arc<OnceLock<LostHook>>,
     keep: Option<Arc<KeepCache>>,
 }
@@ -79,7 +77,7 @@ impl Losses {
             c.remove(&ino);
         }
         if let Ok(mut r) = self.readahead.lock() {
-            r.remove(&ino);
+            r.drop_file(ino);
         }
         if let Some(hook) = self.hook.get() {
             hook(ino);
@@ -127,7 +125,8 @@ pub struct OpsConfig {
     /// Largest single read or write request sent to the cluster.
     pub max_io_bytes: usize,
     /// A read fetches at least this much (from the read offset) and serves following reads from
-    /// it until the TTL expires or the file is written through this mount; 0 disables it.
+    /// it until the TTL expires, the file is opened again or written through this mount, or,
+    /// with cache leases, its lease ends; 0 disables it.
     pub readahead_bytes: usize,
     /// Read file data straight from the data nodes instead of through the metadata leader.
     pub direct_reads: Option<DirectReads>,
@@ -224,15 +223,15 @@ pub struct Ops {
     pub cfg: OpsConfig,
     attrs: Arc<Mutex<TtlCache<u64, Attr>>>,
     names: Arc<Mutex<TtlCache<(u64, String), u64>>>,
-    /// When each inode's cache lease was last recalled: a leased reply to a request sent
-    /// before that is not cached.
+    /// When each inode's cached attributes were last made stale (a lease recall, or an open):
+    /// a reply to a request sent before that is not cached.
     recalled: Arc<Mutex<HashMap<u64, Instant>>>,
     dirty: Mutex<WriteBack>,
     /// Set by [`Self::end_write_back`], and read under the `dirty` lock.
     write_through: AtomicBool,
     /// Sends full runs in the background (with `writeback_parallel` > 0).
     pipeline: Option<Pipeline>,
-    readahead: Arc<Mutex<TtlCache<u64, Window>>>,
+    readahead: Arc<Mutex<ReadAhead>>,
     /// Where each inode's last read ended: only a read that continues there reads ahead.
     last_read_end: Mutex<TtlCache<u64, u64>>,
     /// Open handles in this mount and the losses still to be reported to them.
@@ -267,6 +266,27 @@ pub enum Renamed {
 
 /// Prefix of the names open-but-unlinked files are parked under; hidden from listings.
 pub const HIDDEN_PREFIX: &str = ".atlas_hidden_";
+
+/// Marks `inos` as changed now, then drops their cached attributes. In this order, so that a
+/// reply to an earlier request either is removed here or sees the mark and is not cached.
+fn mark_stale(
+    recalled: &Mutex<HashMap<u64, Instant>>,
+    attrs: &Mutex<TtlCache<u64, Attr>>,
+    inos: &[u64],
+) {
+    let now = Instant::now();
+    if let Ok(mut r) = recalled.lock() {
+        if r.len() >= 65_536 {
+            r.retain(|_, at| now.duration_since(*at) < Duration::from_secs(60));
+        }
+        r.extend(inos.iter().map(|i| (*i, now)));
+    }
+    if let Ok(mut a) = attrs.lock() {
+        for i in inos {
+            a.remove(i);
+        }
+    }
+}
 
 fn errno(e: Error) -> Errno {
     tracing::debug!(error = %e, "native fs call failed");
@@ -304,23 +324,18 @@ impl Ops {
         let attrs = Arc::new(Mutex::new(TtlCache::new(ttl)));
         let names = Arc::new(Mutex::new(TtlCache::new(ttl)));
         let recalled = Arc::new(Mutex::new(HashMap::new()));
+        let readahead = Arc::new(Mutex::new(ReadAhead::new(cfg.ttl, cfg.readahead_bytes)));
         let recall: Option<Recall> = cfg.cache_leases.then(|| {
             let (attrs, names, recalled) = (attrs.clone(), names.clone(), recalled.clone());
+            let readahead = readahead.clone();
             Arc::new(move |inos: &[u64]| {
-                let now = Instant::now();
-                if let Ok(mut r) = recalled.lock() {
-                    if r.len() >= 65_536 {
-                        r.retain(|_, at| now.duration_since(*at) < Duration::from_secs(60));
-                    }
-                    r.extend(inos.iter().map(|i| (*i, now)));
-                }
-                if let Ok(mut a) = attrs.lock() {
-                    for i in inos {
-                        a.remove(i);
-                    }
-                }
+                mark_stale(&recalled, &attrs, inos);
                 if let Ok(mut n) = names.lock() {
                     n.retain(|(parent, _), _| !inos.contains(parent));
+                }
+                // The data too: the writer waits for this before its change commits.
+                if let Ok(mut r) = readahead.lock() {
+                    inos.iter().for_each(|i| r.drop_file(*i));
                 }
             }) as Recall
         });
@@ -336,11 +351,6 @@ impl Ops {
             .clone()
             .filter(|_| !fs.contains('@'))
             .map(|d| Arc::new(DirectWriter::new(client.clone(), &fs, d, locks.clone())));
-        let readahead = Arc::new(Mutex::new(TtlCache::new(if cfg.readahead_bytes > 0 {
-            cfg.ttl
-        } else {
-            Duration::ZERO
-        })));
         let handles = Arc::new(Handles::default());
         let keep = cfg.keep_cache.then(|| Arc::new(KeepCache::default()));
         let losses = Losses {
@@ -494,6 +504,18 @@ impl Ops {
         self.cfg.cache_leases && !self.read_only() && self.locks.session().is_ok()
     }
 
+    /// Caches until `until` the attributes a request sent at `sent` returned, unless the inode
+    /// was recalled or marked stale since.
+    fn cache_unless_stale(&self, a: Attr, sent: Instant, until: Instant) {
+        // Checked under the cache's lock: a mark is made first and then this lock taken to
+        // remove the entry, so it cannot slip between the check and the insert.
+        if let Ok(mut c) = self.attrs.lock() {
+            if self.unrecalled(a.ino, sent) {
+                c.put_until(a.ino, a, until);
+            }
+        }
+    }
+
     /// GET `rest` asking for a cache lease: the attributes, when the request was sent, and
     /// until when the lease lasts (if one was granted).
     fn leased_get(&self, rest: &str) -> Result<(Attr, Instant, Option<Instant>), Errno> {
@@ -564,8 +586,19 @@ impl Ops {
         self.adjust(a)
     }
 
-    /// `a` with this mount's buffered bytes and parked unlinks applied.
+    /// [`Self::remember`] for the reply to a read sent at `sent`: not cached if the inode was
+    /// marked stale meanwhile.
+    fn remember_reply(&self, a: Attr, sent: Instant) -> Attr {
+        self.cache_unless_stale(a.clone(), sent, sent + self.kernel_ttl());
+        self.adjust(a)
+    }
+
+    /// `a` with this mount's buffered bytes and parked unlinks applied. Every attribute handed
+    /// out passes here, so no read-ahead window is left that ends short of a size given out.
     fn adjust(&self, mut a: Attr) -> Attr {
+        if let Ok(mut r) = self.readahead.lock() {
+            r.file_size(a.ino, a.size);
+        }
         if let Some(end) = self.dirty.lock().ok().and_then(|d| d.end(a.ino)) {
             a.size = a.size.max(end);
         }
@@ -581,7 +614,27 @@ impl Ops {
     /// Opens a handle on `ino` (`writable` unless opened read-only), for
     /// [`Self::handle_write`], [`Self::fsync`], [`Self::close`] and [`Self::release`].
     pub fn open(&self, ino: u64, writable: bool) -> Result<u64, Errno> {
-        self.handles.open(ino, writable)
+        let handle = self.handles.open(ino, writable)?;
+        // Close-to-open: another mount may have changed the file since the window was read,
+        // and since the attributes were.
+        self.drop_readahead(ino);
+        if self.revalidates_on_open() {
+            self.mark_stale(&[ino]);
+        }
+        Ok(handle)
+    }
+
+    /// Whether an open has to make the attributes be read again: they are otherwise cached for
+    /// a TTL, here and in the kernel, which would cut a file another mount has grown at its old
+    /// size. Cache leases keep them current without that, and a snapshot never changes.
+    pub fn revalidates_on_open(&self) -> bool {
+        !self.read_only() && !self.kernel_ttl().is_zero()
+    }
+
+    /// Drops the cached attributes of `inos` and keeps replies to requests already sent from
+    /// putting them back.
+    fn mark_stale(&self, inos: &[u64]) {
+        mark_stale(&self.recalled, &self.attrs, inos);
     }
 
     /// Whether the open that made `handle`, read-only and through the page cache, may keep the
@@ -714,20 +767,19 @@ impl Ops {
         }
         if self.leasing() {
             let (a, sent, until) = self.leased_get(&format!("/inodes/{ino}"))?;
-            if let Some(until) = until.filter(|_| self.unrecalled(ino, sent)) {
-                if let Ok(mut c) = self.attrs.lock() {
-                    c.put_until(ino, a.clone(), until);
-                }
+            if let Some(until) = until {
+                self.cache_unless_stale(a.clone(), sent, until);
             }
             return Ok(self.adjust(a));
         }
+        let sent = Instant::now();
         let a = decode(self.call(
             Method::GET,
             &format!("/inodes/{ino}"),
             Body::Empty,
             Retry::Idempotent,
         )?)?;
-        Ok(self.remember(a))
+        Ok(self.remember_reply(a, sent))
     }
 
     pub fn lookup(&self, parent: u64, name: &str) -> Result<Attr, Errno> {
@@ -743,24 +795,21 @@ impl Ops {
             // One lease covers the name (the directory's), one the child's attributes.
             let (a, sent, until) = self.leased_get(&rest)?;
             if let Some(until) = until {
-                if self.unrecalled(parent, sent) {
-                    if let Ok(mut n) = self.names.lock() {
+                if let Ok(mut n) = self.names.lock() {
+                    if self.unrecalled(parent, sent) {
                         n.put_until(key, a.ino, until);
                     }
                 }
-                if self.unrecalled(a.ino, sent) {
-                    if let Ok(mut c) = self.attrs.lock() {
-                        c.put_until(a.ino, a.clone(), until);
-                    }
-                }
+                self.cache_unless_stale(a.clone(), sent, until);
             }
             return Ok(self.adjust(a));
         }
+        let sent = Instant::now();
         let a: Attr = decode(self.call(Method::GET, &rest, Body::Empty, Retry::Idempotent)?)?;
         if let Ok(mut n) = self.names.lock() {
             n.put(key, a.ino);
         }
-        Ok(self.remember(a))
+        Ok(self.remember_reply(a, sent))
     }
 
     /// `.` (the directory) or `..` (its parent) of directory `dir`, which the kernel looks up
@@ -1088,7 +1137,7 @@ impl Ops {
     /// with SIGBUS. The report is for fsync and close.
     pub fn read(&self, ino: u64, offset: u64, len: usize) -> Result<Vec<u8>, Errno> {
         self.drain(ino)?;
-        let cached = self.readahead.lock().ok().and_then(|mut r| r.get(&ino));
+        let cached = self.readahead.lock().ok().and_then(|mut r| r.get(ino));
         if let Some((at, buf)) = cached {
             let end = at + buf.len() as u64;
             // A window shorter than requested ended at EOF, so it still answers fully.
@@ -1112,24 +1161,45 @@ impl Ops {
                 prev
             })
             .map_or(offset == 0, |end| end == offset);
-        let want = if sequential {
+        let mut want = if sequential {
             len.max(self.cfg.readahead_bytes)
         } else {
             len
         };
         let epoch = self.fill_epoch(ino);
+        // Before the lease is looked at: a recall from here on discards what is fetched.
+        let mark = self.readahead.lock().map(|r| r.begin()).ok();
+        let mut lease = None;
+        if want > len && self.cfg.cache_leases && !self.read_only() {
+            // Without a lease on the file nothing would recall the window.
+            lease = self.leased_until(ino);
+            if lease.is_none() {
+                want = len;
+            }
+        }
         let data = self.fetch(ino, offset, want)?;
         let out = data[..len.min(data.len())].to_vec();
         if want > len {
-            if let Ok(mut r) = self.readahead.lock() {
-                // Not if it was read before a change, or before an open that dropped the
-                // cache: it must not be served after either.
+            if let (Ok(mut r), Some(mark)) = (self.readahead.lock(), mark) {
+                // Not if it was read before a change, a recall, or an open: it must not be
+                // served after any of them.
                 if self.fill_epoch(ino) == epoch {
-                    r.put(ino, (offset, Arc::new(data)));
+                    r.put(ino, mark, (offset, Arc::new(data)), lease);
                 }
             }
         }
         Ok(out)
+    }
+
+    /// Until when this mount's cache lease on `ino` lasts, taking one if it holds none. `None`
+    /// if the cluster grants none now (a change to the file is under way) or does not answer.
+    fn leased_until(&self, ino: u64) -> Option<Instant> {
+        let held = || self.attrs.lock().ok().and_then(|mut c| c.expiry(&ino));
+        held().or_else(|| {
+            // A failure here is left to the read itself to report.
+            let _ = self.getattr(ino);
+            held()
+        })
     }
 
     fn fill_epoch(&self, ino: u64) -> u64 {
@@ -1329,7 +1399,7 @@ impl Ops {
 
     fn drop_readahead(&self, ino: u64) {
         if let Ok(mut r) = self.readahead.lock() {
-            r.remove(&ino);
+            r.drop_file(ino);
         }
     }
 

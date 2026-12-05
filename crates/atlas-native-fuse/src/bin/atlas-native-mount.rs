@@ -240,9 +240,11 @@ fn mount(args: &Args, ops: Ops) -> Result<(), String> {
         .with_posix_acl(args.acl)
         .with_invalidation(invalidator);
     let lost = fs.lost_at_unmount();
+    let notifier = fs.kernel();
     let control = args.control_stdio.then(|| fs.ops.clone());
     let session =
         fuser::Session::new(fs, &args.mountpoint, &cfg).map_err(|e| format!("mount: {e}"))?;
+    let _ = notifier.set(session.notifier());
     let kernel = session.notifier();
     queue
         .serve(move |ino| {
