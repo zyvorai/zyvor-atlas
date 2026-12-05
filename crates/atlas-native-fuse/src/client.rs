@@ -215,13 +215,25 @@ impl Client {
         body: Body<'_>,
         retry: Retry,
     ) -> Result<Vec<u8>, Error> {
+        self.request_noting(method, path, body, retry, &mut false)
+    }
+
+    /// [`Self::request`], setting `ambiguous` if an attempt's outcome stayed unknown: the
+    /// answer that follows may then describe what that attempt itself changed.
+    pub fn request_noting(
+        &self,
+        method: Method,
+        path: &str,
+        body: Body<'_>,
+        retry: Retry,
+        ambiguous: &mut bool,
+    ) -> Result<Vec<u8>, Error> {
         let deadline = Instant::now() + self.cfg.retry_for;
-        let mut ambiguous = false;
         let mut pause = Duration::from_millis(50);
         // When the cluster first said it had no room, in the run of rounds that all said so.
         let mut full_since: Option<Instant> = None;
         loop {
-            match self.round(&method, path, &body, retry, &mut ambiguous) {
+            match self.round(&method, path, &body, retry, ambiguous) {
                 Round::Done(b) => return Ok(b),
                 Round::Failed(e) => return Err(e),
                 Round::Again(e) if Instant::now() >= deadline => return Err(e),

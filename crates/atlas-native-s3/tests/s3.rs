@@ -9,6 +9,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     net::{SocketAddr, TcpListener},
     path::Path,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -1436,6 +1437,200 @@ fn a_cluster_without_conditional_renames_refuses_conditions_and_keeps_plain_writ
     }
     drop(rt);
     no_temporary_files(&c.ops("older"));
+}
+
+/// What [`losing_proxy`] does around the next conditional rename it is armed with.
+enum Fault {
+    /// Forwards it, runs the hook, then loses the answer.
+    LoseAnswer(Box<dyn FnOnce() + Send>),
+    /// Runs the hook, then forwards it and relays the answer.
+    Before(Box<dyn FnOnce() + Send>),
+}
+
+/// Forwards to one metadata node, applying `fault` to the first conditional rename it takes.
+/// A lost answer is reported as a node that lost leadership mid-proposal reports it.
+fn losing_proxy(upstream: SocketAddr, fault: Arc<Mutex<Option<Fault>>>) -> String {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpStream;
+    fn relay(
+        mut client: TcpStream,
+        upstream: SocketAddr,
+        fault: &Mutex<Option<Fault>>,
+    ) -> std::io::Result<()> {
+        let mut reader = BufReader::new(client.try_clone()?);
+        let (mut head, mut len) = (String::new(), 0usize);
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line)? == 0 {
+                return Ok(());
+            }
+            if line == "\r\n" {
+                break;
+            }
+            let lower = line.to_ascii_lowercase();
+            if let Some(v) = lower.strip_prefix("content-length:") {
+                len = v.trim().parse().unwrap();
+            }
+            if !lower.starts_with("connection:") {
+                head.push_str(&line);
+            }
+        }
+        let mut body = vec![0; len];
+        reader.read_exact(&mut body)?;
+        let forward = || -> std::io::Result<Vec<u8>> {
+            let mut node = TcpStream::connect(upstream)?;
+            write!(node, "{head}Connection: close\r\n\r\n")?;
+            node.write_all(&body)?;
+            let mut answer = Vec::new();
+            node.read_to_end(&mut answer)?;
+            Ok(answer)
+        };
+        let taken = match head.lines().next().unwrap_or("").contains("/rename-if") {
+            true => fault.lock().unwrap().take(),
+            false => None,
+        };
+        let answer = match taken {
+            None => forward()?,
+            Some(Fault::Before(hook)) => {
+                hook();
+                forward()?
+            }
+            Some(Fault::LoseAnswer(hook)) => {
+                let answer = forward()?;
+                // A node that does not lead refuses it: leave the fault for the leader.
+                if !answer.starts_with(b"HTTP/1.1 204") {
+                    *fault.lock().unwrap() = Some(Fault::LoseAnswer(hook));
+                    answer
+                } else {
+                    hook();
+                    let text = r#"{"code":"unavailable","error":"leadership lost"}"#;
+                    format!(
+                        "HTTP/1.1 503 Service Unavailable\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+                        text.len()
+                    )
+                    .into_bytes()
+                }
+            }
+        };
+        client.write_all(&answer)
+    }
+    let listener = bind();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for conn in listener.incoming().flatten() {
+            let fault = fault.clone();
+            std::thread::spawn(move || relay(conn, upstream, &fault));
+        }
+    });
+    format!("http://{addr}")
+}
+
+/// A write whose rename took effect but whose answer was lost succeeds even if the key was
+/// replaced, locked or deleted before the retry, and the retry changes nothing. A temporary
+/// file that something else removed, with no answer lost, is still a failure.
+#[test]
+fn a_write_whose_answer_was_lost_is_told_apart_from_one_that_failed() {
+    let c = Cluster::start();
+    c.create_fs("lost");
+    let rt = runtime();
+    let fault: Arc<Mutex<Option<Fault>>> = Arc::default();
+    let mut cfg = ClientConfig::new(
+        c.meta
+            .iter()
+            .map(|n| losing_proxy(n.http_addr(), fault.clone()))
+            .collect(),
+    );
+    cfg.token = Some(TOKEN.into());
+    cfg.retry_for = Duration::from_secs(20);
+    let ops = Ops::new(
+        Client::new(cfg).unwrap(),
+        "lost",
+        OpsConfig {
+            max_io_bytes: 1 << 20,
+            cache_leases: true,
+            readahead_bytes: 0,
+            ..OpsConfig::default()
+        },
+    );
+    let behind = Bucket {
+        name: "lost".into(),
+        ops,
+        read_only: false,
+        uid: 0,
+        gid: 0,
+        leftovers: Default::default(),
+    };
+    let lossy = format!(
+        "http://{}/lost",
+        serve(&rt, Gateway::new(vec![behind], None), false)
+    );
+    let direct = gateways(&c, &rt, "lost", 1).remove(0);
+    let http = reqwest::Client::new();
+    rt.block_on(conditions_available(&http, &direct));
+
+    // Runs `then` on the other gateway while the faulted rename is held.
+    let meanwhile = |then: Vec<reqwest::RequestBuilder>| -> Box<dyn FnOnce() + Send> {
+        let handle = rt.handle().clone();
+        Box::new(move || {
+            for req in then {
+                let (s, _, text) = handle.block_on(send(req));
+                assert!(s == 200 || s == 204, "{s} {text}");
+            }
+        })
+    };
+    let ours = |k: &str| http.put(format!("{lossy}/{k}")).body("ours");
+    let other = |k: &str| format!("{direct}/{k}");
+    let lose = |hook| *fault.lock().unwrap() = Some(Fault::LoseAnswer(hook));
+    let done = || assert!(fault.lock().unwrap().is_none(), "the fault was not reached");
+
+    // Nothing happens in between: the repeat is recognised.
+    lose(meanwhile(vec![]));
+    assert_eq!(rt.block_on(status(ours("same"))), 200);
+    done();
+    assert_eq!(rt.block_on(send(http.get(other("same")))).2, "ours");
+
+    // Replaced in between.
+    lose(meanwhile(vec![http.put(other("replaced")).body("theirs")]));
+    let (s, _, text) = rt.block_on(send(ours("replaced")));
+    assert_eq!(s, 200, "{text}");
+    done();
+    assert_eq!(rt.block_on(send(http.get(other("replaced")))).2, "theirs");
+
+    // Replaced and the replacement locked: the repeat leaves it alone.
+    lose(meanwhile(vec![
+        http.put(other("locked")).body("theirs"),
+        http.put(format!("{}?retention", other("locked")))
+            .body(locked_for_an_hour()),
+    ]));
+    let create = ours("locked").header("if-none-match", "*");
+    let (s, _, text) = rt.block_on(send(create));
+    assert_eq!(s, 200, "{text}");
+    done();
+    assert_eq!(rt.block_on(send(http.get(other("locked")))).2, "theirs");
+
+    // Deleted in between, its directory with it.
+    lose(meanwhile(vec![http.delete(other("dir/deleted"))]));
+    let (s, _, text) = rt.block_on(send(ours("dir/deleted")));
+    assert_eq!(s, 200, "{text}");
+    done();
+    assert_eq!(rt.block_on(status(http.head(other("dir/deleted")))), 404);
+
+    // No answer lost: someone removed the temporary file, so nothing was written.
+    let ops = c.ops("lost");
+    *fault.lock().unwrap() = Some(Fault::Before(Box::new(move || {
+        let tmp = ops
+            .readdir(ROOT_INO)
+            .unwrap()
+            .into_iter()
+            .find(|e| e.name.starts_with(".atlas_s3_tmp_"))
+            .expect("the temporary file");
+        ops.unlink(ROOT_INO, &tmp.name).unwrap();
+    })));
+    assert_eq!(rt.block_on(status(ours("removed"))), 500);
+    done();
+    assert_eq!(rt.block_on(status(http.head(other("removed")))), 404);
+    drop(rt);
+    no_temporary_files(&c.ops("lost"));
 }
 
 /// An abandoned request, or a removal the cluster could not be asked for, leaves nothing behind.

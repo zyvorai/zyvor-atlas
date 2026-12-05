@@ -254,6 +254,16 @@ pub struct Ops {
 /// `keep_cache`. Answered by the mount, not stored, and not listed.
 pub const KEEP_CACHE_XATTR: &str = "user.atlas.keep_cache";
 
+/// What [`Ops::rename_if`] came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Renamed {
+    /// The cluster says the rename is applied.
+    Done,
+    /// An attempt's answer was lost and a later one found no source: the earlier one took
+    /// effect and the destination changed again since, or something else took the source.
+    SourceGone,
+}
+
 /// Prefix of the names open-but-unlinked files are parked under; hidden from listings.
 pub const HIDDEN_PREFIX: &str = ".atlas_hidden_";
 
@@ -1055,9 +1065,9 @@ impl Ops {
     /// `r.now_ns` are the server's to set). `ECANCELED`: the destination is not as expected;
     /// `EAGAIN`: it is retention-locked; `ENOENT`: the source is gone; `EOPNOTSUPP`: the
     /// cluster can't yet tell that every metadata node supports it; `ENOSYS`: the leader
-    /// predates it. In every error case nothing changed, except that `ENOENT` may follow a
-    /// retried request that took effect and whose destination changed again since.
-    pub fn rename_if(&self, r: &ConditionalRename) -> Result<(), Errno> {
+    /// predates it. In every error case nothing changed. [`Renamed::SourceGone`] is not an
+    /// error of that kind: an earlier attempt may have taken effect.
+    pub fn rename_if(&self, r: &ConditionalRename) -> Result<Renamed, Errno> {
         check_name(&r.new_name)?;
         self.forget_entry(r.parent, &r.name);
         self.forget_entry(r.new_parent, &r.new_name);
@@ -1065,18 +1075,34 @@ impl Ops {
             c.clear();
         }
         let body = serde_json::to_value(r).map_err(|_| libc::EINVAL)?;
-        // Not `Retry::Remove`: the server recognises its own repeat.
-        match self.client.request(
+        // Not `Retry::Remove`: the server recognises its own repeat only while the destination
+        // still holds the inode, and past that only the caller knows who else uses the source.
+        let mut ambiguous = false;
+        match self.client.request_noting(
             Method::POST,
             &self.path("/rename-if"),
             Body::Json(body),
             Retry::Idempotent,
+            &mut ambiguous,
         ) {
-            Ok(_) => Ok(()),
+            Ok(_) => Ok(Renamed::Done),
             Err(Error::Api {
                 status: 404, code, ..
             }) if code.is_empty() => Err(libc::ENOSYS),
+            Err(e) if ambiguous && e.is_not_found() => Ok(Renamed::SourceGone),
             Err(e) => Err(errno(e)),
+        }
+    }
+
+    /// Whether `parent` has no entry `name` once everything committed before this call is
+    /// applied (nothing cached, and a read barrier on whichever node answers).
+    pub fn is_gone(&self, parent: u64, name: &str) -> Result<bool, Errno> {
+        self.forget_entry(parent, name);
+        let rest = format!("/inodes/{parent}/lookup?name={}&barrier=1", encode(name));
+        match self.call(Method::GET, &rest, Body::Empty, Retry::Idempotent) {
+            Ok(_) => Ok(false),
+            Err(libc::ENOENT) => Ok(true),
+            Err(e) => Err(e),
         }
     }
 
