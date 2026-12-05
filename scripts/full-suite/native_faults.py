@@ -100,8 +100,10 @@ class Writer(threading.Thread):
         while not self.halt.is_set():
             env.n += 1
             data = os.urandom(random.choice(SIZES))
-            replace = env.manifest and random.random() < 0.25
-            rel = random.choice(list(env.manifest)) if replace else f"w/{env.n % 7}/f{env.n}"
+            # meta/ holds files whose links and xattrs a caller checks later: never replaced.
+            old = [r for r in env.manifest if not r.startswith("meta/")]
+            replace = bool(old) and random.random() < 0.25
+            rel = random.choice(old) if replace else f"w/{env.n % 7}/f{env.n}"
             start = time.monotonic()
             try:
                 if replace:
@@ -350,7 +352,10 @@ class Loops:
         path = self.dirs[name].parent / "ballast"
         free = os.statvfs(path.parent)
         size = free.f_bavail * free.f_frsize - leave
-        subprocess.run(["fallocate", "-l", str(max(size, 1)), str(path)], check=True)
+        # ext4 keeps some "available" blocks back from fallocate: ask for less until it fits.
+        while size > 1 << 20 and subprocess.run(["fallocate", "-l", str(size), str(path)],
+                                                capture_output=True).returncode:
+            size = size * 9 // 10
         # Whatever is still left, to the last block.
         with open(path, "ab", buffering=0) as f:
             try:
