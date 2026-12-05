@@ -197,6 +197,8 @@ pub struct Claim<'a> {
 /// admitted and records nothing.
 ///
 /// Admissions of one tenant are serialised on its quota row, which works across gateway replicas.
+/// Work that records its volume or releases its claim does not take that lock, so usage is read in
+/// a single statement.
 pub async fn admit(pool: &AnyPool, tenant_id: &str, claim: Claim<'_>) -> Result<QuotaCheck> {
     let mut tx = pool.begin().await?;
     // Write first: takes SQLite's write lock (and the row lock on Postgres) before any read.
@@ -232,23 +234,24 @@ pub async fn admit(pool: &AnyPool, tenant_id: &str, claim: Claim<'_>) -> Result<
     .execute(&mut *tx)
     .await?;
 
-    let mut sizes = std::collections::HashMap::<String, i64>::new();
-    for r in sqlx::query("SELECT id, size_bytes FROM storage_volumes WHERE tenant_id = $1")
-        .bind(tenant_id)
-        .fetch_all(&mut *tx)
-        .await?
-    {
-        sizes.insert(r.get("id"), r.get("size_bytes"));
-    }
+    // Volumes and claims must be read by one statement. Finishing work records the volume and then
+    // releases its claim without waiting for admissions, and on Postgres (READ COMMITTED) each
+    // statement sees the commits made before it started: with two statements, work that finishes
+    // between them is in neither, and its volume is not counted at all.
     // A volume counts at the larger of its recorded size and any claim on it.
-    for r in
-        sqlx::query("SELECT volume_id, target_bytes FROM storage_quota_claims WHERE tenant_id = $1")
-            .bind(tenant_id)
-            .fetch_all(&mut *tx)
-            .await?
+    let mut sizes = std::collections::HashMap::<String, i64>::new();
+    for r in sqlx::query(
+        "SELECT id AS volume_id, size_bytes AS bytes FROM storage_volumes WHERE tenant_id = $1
+         UNION ALL
+         SELECT volume_id, target_bytes AS bytes FROM storage_quota_claims WHERE tenant_id = $2",
+    )
+    .bind(tenant_id)
+    .bind(tenant_id)
+    .fetch_all(&mut *tx)
+    .await?
     {
         let size = sizes.entry(r.get("volume_id")).or_insert(0);
-        *size = (*size).max(r.get("target_bytes"));
+        *size = (*size).max(r.get("bytes"));
     }
     let count = sizes.len() as i64;
     let used = sizes.values().fold(0i64, |a, b| a.saturating_add(*b));

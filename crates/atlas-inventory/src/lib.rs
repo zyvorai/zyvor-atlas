@@ -556,8 +556,8 @@ pub async fn rename_volume_id(
         .execute(&mut *tx)
         .await?;
     // updated_at is stamped fresh (not copied) so the renamed row isn't immediately eligible for
-    // upsert_discovery's stale-volume pruning below, which compares updated_at against the
-    // current discovery pass's timestamp.
+    // upsert_discovery's stale-volume pruning, which compares updated_at against the time the
+    // current discovery pass started listing.
     sqlx::query(
         "INSERT INTO storage_volumes
             (id, tenant_id, backend_id, cluster_id, pool_id, name, kind, backend_native_id,
@@ -689,7 +689,8 @@ pub fn listing_mark() -> String {
 }
 
 /// [`upsert_discovery`] for a result the driver started listing at `listed_at`
-/// ([`listing_mark`]): volumes deleted since then are left deleted.
+/// ([`listing_mark`]): volumes deleted since then are left deleted, volumes written since then are
+/// not pruned and keep their recorded size.
 pub async fn upsert_discovery_since(
     pool: &AnyPool,
     backend_id: &str,
@@ -763,11 +764,6 @@ pub async fn upsert_discovery_since(
         .await?;
     }
 
-    // Marker taken before upserting this discovery's volumes: every volume the pass touches gets
-    // a newer `updated_at`, so anything left older is stale (deleted from the backend) and can be
-    // pruned below.
-    let discovery_ts: String = now_rfc3339(chrono::Utc::now());
-
     for v in &d.volumes {
         let deleted: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM storage_volume_tombstones
@@ -822,7 +818,11 @@ pub async fn upsert_discovery_since(
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
              ON CONFLICT(id) DO UPDATE SET
                 cluster_id=excluded.cluster_id, pool_id=excluded.pool_id, name=excluded.name, kind=excluded.kind,
-                backend_native_id=excluded.backend_native_id, size_bytes=excluded.size_bytes, used_bytes=excluded.used_bytes,
+                backend_native_id=excluded.backend_native_id, used_bytes=excluded.used_bytes,
+                -- A row written since the listing was taken may have been resized since: an older
+                -- size must not undo that (tenant quotas are counted from it).
+                size_bytes=CASE WHEN storage_volumes.updated_at > $16 THEN storage_volumes.size_bytes
+                                ELSE excluded.size_bytes END,
                 state=excluded.state, health=excluded.health,
                 -- Preserve Kubernetes correlation across re-discovery: a driver pass that can't
                 -- attribute the RBD image (e.g. the periodic monitor, which has no K8s client)
@@ -847,16 +847,20 @@ pub async fn upsert_discovery_since(
         .bind(&v.pvc_name)
         .bind(&v.storage_class_name)
         .bind(now_rfc3339(chrono::Utc::now()))
+        .bind(listed_at)
         .execute(&mut *tx)
         .await?;
     }
 
     // Prune block volumes this backend no longer reports (deleted from Ceph) so orphaned inventory
-    // doesn't linger. Protective: never touch volumes a product owns (product_bindings) or that a
-    // snapshot depends on. Self-healing — a transient miss just re-adds the row next discovery.
-    // Skipped entirely for a fixture-backed driver: its volume list never grows to include
-    // anything created directly via a job (e.g. a raw RBD image), so this would otherwise delete
-    // every such volume on the very next discovery pass.
+    // doesn't linger. Every volume this pass touched, and every one written since the listing was
+    // taken (so possibly created too late to be in it), is newer than `listed_at` and stays: a
+    // pruned new volume would stop counting against its tenant's quota, and come back unowned.
+    // Protective: never touch volumes a product owns (product_bindings) or that a snapshot depends
+    // on. Self-healing — a transient miss just re-adds the row next discovery. Skipped entirely for
+    // a fixture-backed driver: its volume list never grows to include anything created directly via
+    // a job (e.g. a raw RBD image), so this would otherwise delete every such volume on the very
+    // next discovery pass.
     if authoritative {
         let pruned = sqlx::query(
             "DELETE FROM storage_volumes
@@ -867,7 +871,7 @@ pub async fn upsert_discovery_since(
                 AND id NOT IN (SELECT volume_id FROM storage_snapshots)",
         )
         .bind(backend_id)
-        .bind(&discovery_ts)
+        .bind(listed_at)
         .execute(&mut *tx)
         .await?;
         // atlas-native filesystems too: its listing holds all of them or fails. Other filesystem

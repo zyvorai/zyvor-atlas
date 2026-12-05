@@ -54,9 +54,17 @@ fn listing(volumes: Vec<StorageVolume>) -> DiscoveryResult {
     }
 }
 
-#[tokio::test]
-async fn native_filesystems_deleted_outside_atlas_are_pruned() {
-    let path = std::env::temp_dir().join(format!("atlas-prune-{}.db", std::process::id()));
+fn block(id: &str) -> StorageVolume {
+    StorageVolume {
+        kind: VolumeKind::Block,
+        backend_native_id: Some(format!("rbd:pool/{id}")),
+        ..filesystem(id, id)
+    }
+}
+
+/// A fresh SQLite inventory with the backend registered.
+async fn inventory(label: &str) -> sqlx::AnyPool {
+    let path = std::env::temp_dir().join(format!("atlas-{label}-{}.db", std::process::id()));
     let _ = std::fs::remove_file(&path);
     let url = format!("sqlite://{}?mode=rwc", path.display());
     let pool = atlas_inventory::connect(&url).await.unwrap();
@@ -76,22 +84,37 @@ async fn native_filesystems_deleted_outside_atlas_are_pruned() {
     )
     .await
     .unwrap();
-    let gone = filesystem("vol_native_fs_gone", "fs:gone");
-    let kept = filesystem("vol_native_fs_kept", "fs:kept");
-    let claim = filesystem("vol_claim", "pvc/ns/claim");
-    for v in [&gone, &kept, &claim] {
-        atlas_inventory::upsert_volume(&pool, BACKEND, "global", v, None)
-            .await
-            .unwrap();
-    }
+    pool
+}
+
+async fn record(pool: &sqlx::AnyPool, v: &StorageVolume) {
+    atlas_inventory::upsert_volume(pool, BACKEND, "global", v, None)
+        .await
+        .unwrap();
+}
+
+/// Take a listing mark, strictly between the writes before it and those after it.
+async fn mark() -> String {
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     let listed_at = atlas_inventory::listing_mark();
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    listed_at
+}
+
+#[tokio::test]
+async fn native_filesystems_deleted_outside_atlas_are_pruned() {
+    let pool = inventory("prune").await;
+    let gone = filesystem("vol_native_fs_gone", "fs:gone");
+    let kept = filesystem("vol_native_fs_kept", "fs:kept");
+    let claim = filesystem("vol_claim", "pvc/ns/claim");
+    let gone_block = block("vol_block_gone");
+    for v in [&gone, &kept, &claim, &gone_block] {
+        record(&pool, v).await;
+    }
+    let listed_at = mark().await;
     // Created while the backend was being listed, so absent from the listing.
-    let new = filesystem("vol_native_fs_new", "fs:new");
-    atlas_inventory::upsert_volume(&pool, BACKEND, "global", &new, None)
-        .await
-        .unwrap();
+    record(&pool, &filesystem("vol_native_fs_new", "fs:new")).await;
+    record(&pool, &block("vol_block_new")).await;
 
     atlas_inventory::upsert_discovery_since(&pool, BACKEND, &listing(vec![kept]), true, &listed_at)
         .await
@@ -102,8 +125,39 @@ async fn native_filesystems_deleted_outside_atlas_are_pruned() {
         ("vol_native_fs_kept", true),
         ("vol_native_fs_new", true),
         ("vol_claim", true),
+        ("vol_block_gone", false),
+        ("vol_block_new", true),
     ] {
         let found = atlas_inventory::get_volume(&pool, id).await.unwrap();
         assert_eq!(found.is_some(), present, "{id}");
     }
+}
+
+async fn size_of(pool: &sqlx::AnyPool, id: &str) -> i64 {
+    let found = atlas_inventory::get_volume(pool, id).await.unwrap();
+    found.expect("still listed").size_bytes
+}
+
+#[tokio::test]
+async fn a_listing_taken_before_a_resize_does_not_undo_it() {
+    let pool = inventory("resize").await;
+    let disk = block("vol_block_disk");
+    record(&pool, &disk).await;
+    let listed_at = mark().await;
+    atlas_inventory::set_volume_size(&pool, &disk.id, 5)
+        .await
+        .unwrap();
+
+    let stale = listing(vec![disk.clone()]);
+    atlas_inventory::upsert_discovery_since(&pool, BACKEND, &stale, true, &listed_at)
+        .await
+        .unwrap();
+    assert_eq!(size_of(&pool, &disk.id).await, 5);
+
+    // A listing taken afterwards is believed.
+    let listed_at = mark().await;
+    atlas_inventory::upsert_discovery_since(&pool, BACKEND, &stale, true, &listed_at)
+        .await
+        .unwrap();
+    assert_eq!(size_of(&pool, &disk.id).await, 1);
 }
