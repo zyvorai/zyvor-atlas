@@ -94,7 +94,7 @@ What's covered:
 
 ```bash
 make lint         # cargo clippy --workspace --all-targets -- -D warnings  (enforced in CI)
-make fmt          # cargo fmt --all  (informational in CI — style is denser than rustfmt defaults)
+make fmt          # cargo fmt --all, and fuzz/  (CI fails on drift)
 make features     # compile-check optional DataBridge connectors
 make ui           # React console production build (enforced in CI)
 make ci           # headers, clippy, tests, cargo-deny, DataBridge features, UI

@@ -28,9 +28,7 @@ Runs: `cargo clippy -D warnings` → `cargo test --workspace` (unit + gateway in
 (`sqlserver`/`oracle`/`mongodb`, plus `kafka-lag` when `cmake` is present) → `test-connectors.sh`.
 Prints the opt-in follow-ups (Tier 3 real Ceph/k8s write path, Tier 4 UI smoke) at the end.
 
-> Note: `cargo fmt --all --check` is intentionally not part of the gate — the repo's dense one-line
-> style predates current stable rustfmt, so CI runs the fmt step `continue-on-error` and clippy/test/
-> build are the enforced gates.
+> Note: this script does not check formatting; CI does (`make fmt-check`).
 
 ## `test-connectors.sh` — real DataBridge source connectors via containers
 Spins an ephemeral DB per engine (podman or docker), seeds a `customers`/`orders` schema, exports the

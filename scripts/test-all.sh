@@ -47,10 +47,6 @@ else
   echo "!! skipping kafka-lag compile (cmake not installed)"
 fi
 
-# NOTE: `cargo fmt --all --check` is intentionally NOT a hard gate. The repo's committed style is
-# denser than stable rustfmt (~280 files of drift); CI surfaces it as informational. Prefer
-# formatting the files you touch (`rustfmt path/to/file.rs`) rather than a whole-tree rewrite.
-
 if [[ "$NO_CONTAINERS" == "0" ]] && { command -v podman >/dev/null || command -v docker >/dev/null; }; then
   log "Tier 2: real DB connectors via containers"
   ./scripts/test-connectors.sh
