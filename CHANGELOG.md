@@ -9,6 +9,10 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Changed (console sign-in)
+
+- The sign-in screen now explains where to find or how to set the administrator credentials (Kubernetes Secret, deploy scripts, `ATLAS_ADMIN_PASSWORD`). It shows no password.
+
 ### Fixed (atlas-native data safety)
 
 - The metadata log had no checksum: a record changed on disk was replayed as other data. Records now carry a SHA-256; a log that fails it is refused. Logs without checksums are still read, and earlier builds read the new ones ([`NATIVE_METADATA.md`](docs/NATIVE_METADATA.md#record-checksums)). A finished last line that is invalid and holds no NUL bytes is now an error rather than a torn tail.

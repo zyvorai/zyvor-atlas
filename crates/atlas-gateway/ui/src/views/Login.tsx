@@ -14,6 +14,48 @@ const REMEMBER_USER_KEY = "atlas.login-remember-user";
 const REMEMBER_FLAG_KEY = "atlas.login-remember";
 const DEFAULT_USER = "admin";
 
+// How to find or set the sign-in credentials, per install method. Static text only: it never shows a
+// password and says nothing about how this gateway is configured. Keep the names in step with
+// deploy/helm/atlas, deploy/k8s and scripts/ensure-atlas-auth-secret.sh.
+const READ_PASSWORD =
+  "kubectl -n zyvor-system get secret atlas-gateway-auth -o jsonpath='{.data.admin-password}' | base64 -d; echo";
+const SET_PASSWORD = `kubectl -n zyvor-system patch secret atlas-gateway-auth -p '{"stringData":{"admin-password":"<new-password>"}}'
+kubectl -n zyvor-system rollout restart deploy/atlas-gateway`;
+
+function CredentialsHelp() {
+  return (
+    <details className="lg-help">
+      <summary>Where do I find the username and password?</summary>
+      <p>
+        The administrator username is <span className="mono">admin</span>, unless the install set{" "}
+        <span className="mono">ATLAS_ADMIN_USERNAME</span> (Helm: <span className="mono">auth.adminUsername</span>).
+      </p>
+      <h3>Helm or deploy scripts</h3>
+      <p>
+        The password is the <span className="mono">admin-password</span> key of a Kubernetes Secret:
+      </p>
+      <code>{READ_PASSWORD}</code>
+      <p>
+        Real-Ceph installs use namespace <span className="mono">rook-ceph</span>. With{" "}
+        <span className="mono">auth.createSecret=true</span> and <span className="mono">ceph.enabled=true</span> the
+        Secret is <span className="mono">atlas-gateway-ceph-auth</span>; with a custom{" "}
+        <span className="mono">auth.existingSecret</span> or name override, use that name. The deploy scripts also
+        print the password once, when they first create it.
+      </p>
+      <h3>Container or binary</h3>
+      <p>
+        Set <span className="mono">ATLAS_ADMIN_PASSWORD</span> (at least 12 characters) before starting the gateway,
+        with <span className="mono">ATLAS_AUTH_REQUIRED=1</span>. With the Vault secrets backend, it is the{" "}
+        <span className="mono">admin-password</span> key at the configured secret path.
+      </p>
+      <h3>Change it</h3>
+      <p>For a Secret-based install (adjust the namespace and names as above):</p>
+      <code>{SET_PASSWORD}</code>
+      <p>Other console accounts have their own passwords; ask your administrator.</p>
+    </details>
+  );
+}
+
 function LoginError({ message }: { message: string }) {
   return (
     <div className="lg-error" role="alert" aria-live="assertive">
@@ -300,6 +342,7 @@ export function Login() {
               </button>
             </form>
           )}
+          <CredentialsHelp />
         </section>
 
         <section className="lg-facts" aria-labelledby="lg-facts-title">
