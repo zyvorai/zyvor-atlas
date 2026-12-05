@@ -9,6 +9,16 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Security (gateway: no unauthenticated network access) — breaking
+
+Up to 0.13.4 the `atlas` and `atlas-ceph` images, run without settings, listened on all interfaces with authentication off: anyone who could reach the port could use the whole API, including creating an admin user. The gateway also had a built-in default admin password. Upgrade steps: [`CONFIGURATION.md`](docs/CONFIGURATION.md#upgrading-from-0134-or-earlier).
+
+- **Breaking:** the gateway refuses to start when a REST, HTTPS or gRPC listener is not on a loopback address and authentication is off. Set `ATLAS_AUTH_REQUIRED=1`, `ATLAS_JWT_SECRET` (32+ bytes) and `ATLAS_ADMIN_PASSWORD` (12+ characters).
+- **Breaking:** the images turn authentication on, so they need those two secrets to start.
+- **Breaking:** the built-in admin password is gone. With authentication on, `ATLAS_ADMIN_PASSWORD` is required. With it off (loopback only, as `make run`), an unset password lets the console sign the admin in with any password.
+- **Breaking:** secrets left at the `REPLACE-WITH...` values of the example Secret are refused, and the Helm chart no longer renders with `authRequired=false`.
+- The bootstrap admin was never stored in the database. Console users and tokens created while a gateway was open do survive the upgrade: rotate `ATLAS_JWT_SECRET` and review the users. The gateway logs enabled accounts that were created while authentication was off.
+
 ### Fixed (gateway: rolling back an upgrade)
 
 - The documentation recommended `deploy-remote.sh --rollback` and implied `helm rollback` works. After an upgrade that adds a database migration (this release does, over 0.13.4) the older gateway crash-loops with `migration 43 was previously applied but is missing`. Rolling back needs the old build and the database backup taken before the upgrade: [`DAY2.md`](docs/DAY2.md#rolling-back-the-gateway). New `scripts/gateway-db.sh` backs up and restores the SQLite database on Kubernetes.

@@ -5,11 +5,18 @@
 use std::fmt;
 
 const DEV_JWT_DEFAULT: &str = "atlas-dev-jwt-secret-change-me-please-32b";
-/// Dev-only fallback console admin password — fine for local `make run` (auth disabled), but
-/// `validate_for_start()` refuses to boot with this value when `ATLAS_AUTH_REQUIRED` is set. Real
-/// deployments get a strong random one from `scripts/ensure-atlas-auth-secret.sh` via
-/// `secretKeyRef` (see `deploy/k8s/atlas-gateway*.yaml`), never this literal.
-const DEV_ADMIN_PASSWORD_DEFAULT: &str = "Admin@321";
+const MIN_JWT_SECRET_LEN: usize = 32;
+const MIN_ADMIN_PASSWORD_LEN: usize = 12;
+/// How the values in `deploy/k8s/atlas-auth-secret.example.yaml` start. They are published, so a
+/// Secret applied without editing them protects nothing.
+const PLACEHOLDER_PREFIX: &str = "REPLACE-WITH";
+
+/// Whether a listen address is reachable from this host only. It must be written as an IP address
+/// and port, as the listeners require.
+fn is_loopback_listener(addr: &str) -> bool {
+    addr.parse::<std::net::SocketAddr>()
+        .is_ok_and(|a| a.ip().to_canonical().is_loopback())
+}
 
 /// A boolean setting: `1`/`true`/`yes`/`on` or `0`/`false`/`no`/`off`, in any case, surrounding
 /// whitespace ignored. An empty value is off. `None` for anything else.
@@ -138,7 +145,9 @@ pub struct Config {
     pub bootstrap_admin_token: Option<String>,
     /// Console operator username for `POST /auth/login` (default `admin`).
     pub admin_username: String,
-    /// Console operator password for `POST /auth/login` (default `Admin@321`). Override in prod.
+    /// Console operator password for `POST /auth/login` (`ATLAS_ADMIN_PASSWORD`). There is no
+    /// built-in value: empty when unset. Required when authentication is on. With authentication
+    /// off (loopback listeners only) an empty value lets the console sign in with any password.
     pub admin_password: String,
     /// Monitor loop interval in seconds (0 disables the monitor/alerts worker).
     pub monitor_interval_secs: u64,
@@ -338,10 +347,7 @@ impl Config {
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| "admin".into()),
-            admin_password: std::env::var("ATLAS_ADMIN_PASSWORD")
-                .ok()
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| DEV_ADMIN_PASSWORD_DEFAULT.into()),
+            admin_password: std::env::var("ATLAS_ADMIN_PASSWORD").unwrap_or_default(),
             monitor_interval_secs: std::env::var("ATLAS_MONITOR_INTERVAL_SECS")
                 .ok()
                 .and_then(|v| v.parse().ok())
@@ -509,31 +515,82 @@ impl Config {
         }
     }
 
-    /// True when the JWT secret is the shipped dev default or too short to be safe.
+    /// True when the JWT secret is the shipped dev default, an example placeholder or too short to
+    /// be safe.
     pub fn jwt_secret_is_weak(&self) -> bool {
-        self.jwt_secret == DEV_JWT_DEFAULT || self.jwt_secret.len() < 32
+        self.jwt_secret == DEV_JWT_DEFAULT
+            || self.jwt_secret.starts_with(PLACEHOLDER_PREFIX)
+            || self.jwt_secret.len() < MIN_JWT_SECRET_LEN
     }
 
-    /// True when the console admin password is the shipped dev default or too short to be safe.
+    /// True when the console admin password is unset, an example placeholder or too short to be
+    /// safe.
     pub fn admin_password_is_weak(&self) -> bool {
-        self.admin_password == DEV_ADMIN_PASSWORD_DEFAULT || self.admin_password.len() < 12
+        self.admin_password.starts_with(PLACEHOLDER_PREFIX)
+            || self.admin_password.len() < MIN_ADMIN_PASSWORD_LEN
     }
 
-    /// Refuse to start in authenticated mode with a forgeable secret or a known/weak admin
-    /// password. Local `make run` keeps `ATLAS_AUTH_REQUIRED` unset/false so the weak defaults
-    /// remain fine for lab use.
-    pub fn validate_for_start(&self) -> Result<(), String> {
-        if self.auth_required && self.jwt_secret_is_weak() {
-            return Err(
-                "ATLAS_AUTH_REQUIRED is set but ATLAS_JWT_SECRET is the shipped dev default or shorter than 32 bytes — refuse to start"
-                    .into(),
-            );
+    /// The listeners the gateway would open that are reachable from another host, as
+    /// `VARIABLE=address`. Anything that is not a loopback IP address counts.
+    pub fn network_listeners(&self) -> Vec<String> {
+        let mut listeners = Vec::new();
+        if !self.disable_http {
+            listeners.push(("ATLAS_BIND_ADDR", self.bind_addr.as_str()));
         }
-        if self.auth_required && self.admin_password_is_weak() {
-            return Err(
-                "ATLAS_AUTH_REQUIRED is set but ATLAS_ADMIN_PASSWORD is the shipped dev default or shorter than 12 characters — refuse to start"
-                    .into(),
-            );
+        // The HTTPS listener is only opened when the address, certificate and key are all set.
+        if let (Some(addr), Some(_), Some(_)) =
+            (&self.https_addr, &self.tls_cert_path, &self.tls_key_path)
+        {
+            listeners.push(("ATLAS_HTTPS_ADDR", addr.as_str()));
+        }
+        if !self.grpc_addr.trim().is_empty() {
+            listeners.push(("ATLAS_GRPC_ADDR", self.grpc_addr.as_str()));
+        }
+        listeners
+            .into_iter()
+            .filter(|(_, addr)| !is_loopback_listener(addr))
+            .map(|(name, addr)| format!("{name}={addr}"))
+            .collect()
+    }
+
+    /// Refuse to start in a state that leaves the API open to the network: a non-loopback listener
+    /// without authentication, or authentication with a forgeable signing secret or a missing or
+    /// weak admin password. Authentication may stay off while every listener is on loopback, which
+    /// is what local `make run` does.
+    pub fn validate_for_start(&self) -> Result<(), String> {
+        let jwt_help = format!(
+            "ATLAS_JWT_SECRET to a random value of at least {MIN_JWT_SECRET_LEN} bytes (openssl rand -base64 48)"
+        );
+        let password_help = format!(
+            "ATLAS_ADMIN_PASSWORD to a password of at least {MIN_ADMIN_PASSWORD_LEN} characters (openssl rand -base64 18)"
+        );
+        if !self.auth_required {
+            let exposed = self.network_listeners();
+            if !exposed.is_empty() {
+                return Err(format!(
+                    "refusing to start: authentication is off but the gateway would listen beyond loopback ({}). \
+                     Set all of: ATLAS_AUTH_REQUIRED=1; {jwt_help}; {password_help}. \
+                     To run without authentication, listen on loopback IP addresses only: \
+                     ATLAS_BIND_ADDR=127.0.0.1:5110 and ATLAS_GRPC_ADDR=127.0.0.1:5111 (or empty), \
+                     with ATLAS_HTTPS_ADDR unset or on 127.0.0.1. See docs/CONFIGURATION.md.",
+                    exposed.join(", ")
+                ));
+            }
+        } else {
+            let mut missing = Vec::new();
+            if self.jwt_secret_is_weak() {
+                missing.push(jwt_help);
+            }
+            if self.admin_password_is_weak() {
+                missing.push(password_help);
+            }
+            if !missing.is_empty() {
+                return Err(format!(
+                    "refusing to start: authentication is on but its secrets are unset, too short or published values. \
+                     Set {}. See docs/CONFIGURATION.md.",
+                    missing.join("; and ")
+                ));
+            }
         }
         if self.disable_http
             && (self.https_addr.is_none()
@@ -562,7 +619,7 @@ impl Default for Config {
             auth_required: false,
             bootstrap_admin_token: None,
             admin_username: "admin".into(),
-            admin_password: DEV_ADMIN_PASSWORD_DEFAULT.into(),
+            admin_password: String::new(),
             monitor_interval_secs: 0,
             ceph_prometheus_url: None,
             alert_webhook_url: None,
@@ -729,49 +786,170 @@ mod tests {
         assert!(!Config::from_env().auth_required);
     }
 
+    /// A secret made up at run time, so that none is written into the source.
+    fn generated() -> String {
+        uuid::Uuid::new_v4().simple().to_string()
+    }
+
+    fn authenticated() -> Config {
+        Config {
+            auth_required: true,
+            jwt_secret: generated(),
+            admin_password: generated(),
+            ..Default::default()
+        }
+    }
+
+    /// `c` must be refused, with a message naming everything in `names`.
+    fn refused(c: &Config, names: &[&str]) {
+        let msg = c.validate_for_start().expect_err("must refuse to start");
+        for name in names {
+            assert!(msg.contains(name), "{name} not named in: {msg}");
+        }
+    }
+
+    const EVERYTHING: [&str; 3] = [
+        "ATLAS_AUTH_REQUIRED=1",
+        "ATLAS_JWT_SECRET",
+        "ATLAS_ADMIN_PASSWORD",
+    ];
+
+    /// The only test in this crate that touches this variable.
+    #[test]
+    fn there_is_no_built_in_admin_password() {
+        assert!(Config::default().admin_password.is_empty());
+        std::env::remove_var("ATLAS_ADMIN_PASSWORD");
+        // `from_env` also reads a `.env` file; the repository carries none.
+        assert!(Config::from_env().admin_password.is_empty());
+    }
+
     #[test]
     fn validate_rejects_weak_secret_when_auth_required() {
-        let mut c = Config {
-            auth_required: true,
-            ..Default::default()
-        };
-        assert!(c.validate_for_start().is_err());
-        c.jwt_secret = "a-strong-enough-secret-at-least-32b!".into();
-        // Still weak: admin_password is still the Default's dev fallback.
-        assert!(c.validate_for_start().is_err());
-        c.admin_password = "a-strong-enough-admin-password".into();
+        let mut c = authenticated();
+        assert!(c.validate_for_start().is_ok());
+        for weak in [
+            DEV_JWT_DEFAULT.to_string(),
+            generated()[..31].to_string(),
+            format!("{PLACEHOLDER_PREFIX}-{}", generated()),
+        ] {
+            c.jwt_secret = weak;
+            refused(&c, &["ATLAS_JWT_SECRET"]);
+        }
+    }
+
+    #[test]
+    fn validate_rejects_missing_or_weak_admin_password_when_auth_required() {
+        let mut c = authenticated();
+        for weak in [
+            String::new(),
+            generated()[..11].to_string(),
+            format!("{PLACEHOLDER_PREFIX}-{}", generated()),
+        ] {
+            c.admin_password = weak;
+            refused(&c, &["ATLAS_ADMIN_PASSWORD"]);
+        }
+        c.admin_password = generated()[..12].to_string();
         assert!(c.validate_for_start().is_ok());
     }
 
     #[test]
-    fn validate_rejects_weak_admin_password_when_auth_required() {
-        let mut c = Config {
-            auth_required: true,
-            jwt_secret: "a-strong-enough-secret-at-least-32b!".into(),
-            admin_password: "Admin@321".into(),
-            ..Default::default()
-        };
-        assert!(c.validate_for_start().is_err());
-        c.admin_password = "short".into();
-        assert!(c.validate_for_start().is_err());
-        c.admin_password = "a-strong-enough-admin-password".into();
-        assert!(c.validate_for_start().is_ok());
-    }
-
-    #[test]
-    fn validate_allows_weak_secret_when_auth_open() {
+    fn auth_off_is_allowed_on_loopback_only() {
         let c = Config::default();
         assert!(!c.auth_required);
+        assert!(c.network_listeners().is_empty());
+        assert!(c.validate_for_start().is_ok());
+        for loopback in [
+            "127.0.0.1:5110",
+            "127.8.0.1:80",
+            "[::1]:5110",
+            "[::ffff:127.0.0.1]:1",
+        ] {
+            let c = Config {
+                bind_addr: loopback.into(),
+                grpc_addr: String::new(),
+                ..Default::default()
+            };
+            assert!(c.validate_for_start().is_ok(), "{loopback}");
+        }
+    }
+
+    #[test]
+    fn auth_off_refuses_every_network_listener() {
+        for exposed in [
+            "0.0.0.0:5110",
+            "[::]:5110",
+            "10.0.0.5:5110",
+            "[::ffff:10.0.0.5]:5110",
+            "localhost:5110",
+        ] {
+            let rest = Config {
+                bind_addr: exposed.into(),
+                ..Default::default()
+            };
+            refused(&rest, &EVERYTHING);
+            refused(&rest, &[&format!("ATLAS_BIND_ADDR={exposed}")]);
+            let grpc = Config {
+                grpc_addr: exposed.into(),
+                ..Default::default()
+            };
+            refused(&grpc, &EVERYTHING);
+            refused(&grpc, &[&format!("ATLAS_GRPC_ADDR={exposed}")]);
+            let https = Config {
+                https_addr: Some(exposed.into()),
+                tls_cert_path: Some("tls.crt".into()),
+                tls_key_path: Some("tls.key".into()),
+                ..Default::default()
+            };
+            refused(&https, &EVERYTHING);
+            refused(&https, &[&format!("ATLAS_HTTPS_ADDR={exposed}")]);
+        }
+        // Strong secrets do not help while authentication is off.
+        let c = Config {
+            bind_addr: "0.0.0.0:5110".into(),
+            auth_required: false,
+            ..authenticated()
+        };
+        refused(&c, &EVERYTHING);
+    }
+
+    #[test]
+    fn network_listeners_need_complete_authentication() {
+        let mut c = Config {
+            bind_addr: "0.0.0.0:5110".into(),
+            grpc_addr: "0.0.0.0:5111".into(),
+            ..authenticated()
+        };
+        assert!(c.validate_for_start().is_ok());
+        c.jwt_secret = DEV_JWT_DEFAULT.into();
+        c.admin_password = String::new();
+        refused(&c, &["ATLAS_JWT_SECRET", "ATLAS_ADMIN_PASSWORD"]);
+    }
+
+    #[test]
+    fn a_listener_that_is_not_opened_does_not_count() {
+        // Plain HTTP switched off, HTTPS on loopback.
+        let c = Config {
+            bind_addr: "0.0.0.0:5110".into(),
+            disable_http: true,
+            https_addr: Some("127.0.0.1:5443".into()),
+            tls_cert_path: Some("tls.crt".into()),
+            tls_key_path: Some("tls.key".into()),
+            ..Default::default()
+        };
+        assert!(c.validate_for_start().is_ok());
+        // An HTTPS address without certificate and key opens nothing.
+        let c = Config {
+            https_addr: Some("0.0.0.0:5443".into()),
+            ..Default::default()
+        };
         assert!(c.validate_for_start().is_ok());
     }
 
     #[test]
     fn validate_rejects_disable_http_without_working_https() {
         let mut c = Config {
-            jwt_secret: "a-strong-enough-secret-at-least-32b!".into(),
-            admin_password: "a-strong-enough-admin-password".into(),
             disable_http: true,
-            ..Default::default()
+            ..authenticated()
         };
         // No ATLAS_HTTPS_ADDR/TLS_CERT/TLS_KEY at all — would leave no REST listener.
         assert!(c.validate_for_start().is_err());

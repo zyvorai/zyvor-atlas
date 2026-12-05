@@ -386,6 +386,17 @@ async fn register_external_ceph(
     Ok(Some(driver))
 }
 
+/// Enabled console accounts that were created while authentication was off. Whoever could reach the
+/// gateway then could create them, and they keep working once authentication is on.
+pub async fn accounts_created_without_auth(pool: &sqlx::AnyPool) -> Result<Vec<String>> {
+    Ok(atlas_inventory::users::list(pool)
+        .await?
+        .into_iter()
+        .filter(|u| !u.disabled && u.created_by.as_deref() == Some("anonymous"))
+        .map(|u| format!("{} ({})", u.username, u.role))
+        .collect())
+}
+
 /// Build fully-wired application state from config.
 pub async fn build_state(config: Config, opts: BuildOptions) -> Result<AppState> {
     // Rate limiter (day-2 governance): per-actor requests/min. Read first, so a bad value is
@@ -393,6 +404,15 @@ pub async fn build_state(config: Config, opts: BuildOptions) -> Result<AppState>
     let rpm = rate_limit_rpm(std::env::var_os("ATLAS_RATE_LIMIT_RPM"))?;
     let pool = atlas_inventory::connect(&config.database_url).await?;
     atlas_inventory::migrate(&pool, &config.database_url).await?;
+    if config.auth_required {
+        let accounts = accounts_created_without_auth(&pool).await?;
+        if !accounts.is_empty() {
+            tracing::warn!(
+                accounts = %accounts.join(", "),
+                "console accounts created while authentication was off can still sign in: review them and delete or reset any you do not recognise"
+            );
+        }
+    }
 
     // Register the Ceph backend row + driver.
     let (driver, mode): (Arc<dyn StorageDriver>, BackendMode) = match config.ceph_driver_mode {

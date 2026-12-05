@@ -12,6 +12,12 @@ use serde_json::{json, Value};
 
 mod common;
 
+/// A password made up at run time, so none is written into the source.
+fn admin_password() -> &'static str {
+    static PASSWORD: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    PASSWORD.get_or_init(|| format!("{:032x}", rand::random::<u128>()))
+}
+
 const CEPH: &str = "bkd_ceph_lab";
 
 async fn spawn(auth: bool) -> (String, sqlx::AnyPool) {
@@ -27,7 +33,7 @@ async fn spawn(auth: bool) -> (String, sqlx::AnyPool) {
         auth_required: auth,
         bootstrap_admin_token: None,
         admin_username: "admin".into(),
-        admin_password: "Admin@321".into(),
+        admin_password: admin_password().into(),
         monitor_interval_secs: 0,
         ceph_prometheus_url: None,
         alert_webhook_url: None,
@@ -372,7 +378,7 @@ async fn reports_need_the_operator_role() {
                 .unwrap()
         }
     };
-    let admin = login("admin", "Admin@321").await;
+    let admin = login("admin", admin_password()).await;
     let admin_jwt = admin["token"].as_str().unwrap().to_string();
     for (user, role) in [("viewer1", "viewer"), ("oper1", "operator")] {
         let r = c

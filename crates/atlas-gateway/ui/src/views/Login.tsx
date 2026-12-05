@@ -45,8 +45,10 @@ function CredentialsHelp() {
       <h3>Container or binary</h3>
       <p>
         Set <span className="mono">ATLAS_ADMIN_PASSWORD</span> (at least 12 characters) before starting the gateway,
-        with <span className="mono">ATLAS_AUTH_REQUIRED=1</span>. With the Vault secrets backend, it is the{" "}
-        <span className="mono">admin-password</span> key at the configured secret path.
+        with <span className="mono">ATLAS_AUTH_REQUIRED=1</span> and <span className="mono">ATLAS_JWT_SECRET</span>{" "}
+        (at least 32 bytes). With the Vault secrets backend, it is the <span className="mono">admin-password</span>{" "}
+        key at the configured secret path. There is no built-in password. A local gateway on loopback with
+        authentication off and no password set accepts any password for the administrator.
       </p>
       <h3>Change it</h3>
       <p>For a Secret-based install (adjust the namespace and names as above):</p>

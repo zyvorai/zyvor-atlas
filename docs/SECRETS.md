@@ -30,6 +30,9 @@ the KV v2 response's `data.data` object, overwrites:
 | `admin-password` | `ATLAS_ADMIN_PASSWORD` |
 | `oidc-client-secret` | the configured OIDC provider's client secret (only if OIDC is already configured via `ATLAS_OIDC_*`) |
 
+There is no built-in admin password: whichever backend is used, a gateway with authentication on
+refuses to start without a JWT secret and admin password of its own.
+
 These are the same key names `deploy/k8s/atlas-auth-secret.example.yaml` already uses for the K8s
 `Secret` — so the same Vault secret can back either integration path.
 
