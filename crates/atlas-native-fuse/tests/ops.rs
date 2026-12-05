@@ -201,6 +201,24 @@ impl Cluster {
         Client::new(cfg).unwrap()
     }
 
+    /// The highest term any metadata node has reached; it grows with every election.
+    fn term(&self) -> u64 {
+        self.endpoints()
+            .into_iter()
+            .map(|e| {
+                let mut cfg = ClientConfig::new(vec![e]);
+                cfg.token = Some(TOKEN.into());
+                Client::new(cfg)
+                    .unwrap()
+                    .json(Method::GET, "/v1/status", Body::Empty, Retry::Idempotent)
+                    .unwrap()["metadata"]["term"]
+                    .as_u64()
+                    .unwrap()
+            })
+            .max()
+            .unwrap()
+    }
+
     /// Stops the current Raft leader.
     fn kill_leader(&mut self) -> String {
         loop {
@@ -1668,39 +1686,35 @@ fn write_target(
     }
 }
 
-#[test]
-fn direct_writes_send_whole_extents_to_the_data_nodes() {
-    let c = Cluster::start_granted(3);
-    create_fs(&c, "dw");
-    let ops = mount(&c, "dw", direct_writes());
+/// Writes files through a direct-writing mount and checks that other mounts read every byte,
+/// which must hold however each write travelled. Returns `(direct, fallbacks)` after the aligned
+/// write, after the unaligned one and at the end.
+fn write_directly_and_read_back(c: &Cluster) -> [(u64, u64); 3] {
+    create_fs(c, "dw");
+    let ops = mount(c, "dw", direct_writes());
     let f = new_file(&ops, "ckpt.bin");
 
     // Aligned: eight whole extents in one run go as one lease.
     let a = pattern(8 * EXT, 1);
     ops.write(f, 0, &a).unwrap();
     ops.flush(f).unwrap();
-    let (direct, fallbacks) = ops.direct_write_counts();
-    assert!(
-        direct >= 1 && fallbacks == 0,
-        "direct {direct}, fallbacks {fallbacks}"
-    );
+    let aligned = ops.direct_write_counts();
 
     // Unaligned: the head and tail go through the leader, the whole extents in between direct.
     let g = new_file(&ops, "ragged.bin");
     let b = pattern(5 * EXT + 1234, 2);
     ops.write(g, 100, &b).unwrap();
     ops.flush(g).unwrap();
-    let (direct_after, fallbacks) = ops.direct_write_counts();
-    assert!(direct_after > direct && fallbacks == 0);
+    let ragged = ops.direct_write_counts();
 
     // A run smaller than an extent never leaves the leader path.
     let h = new_file(&ops, "small.bin");
     ops.write(h, 0, b"tiny").unwrap();
     ops.flush(h).unwrap();
-    assert_eq!(ops.direct_write_counts().0, direct_after);
+    assert_eq!(ops.direct_write_counts().0, ragged.0);
 
     // A plain mount (reading through the leader) sees every byte.
-    let plain = mount(&c, "dw", OpsConfig::default());
+    let plain = mount(c, "dw", OpsConfig::default());
     assert_eq!(plain.read(f, 0, a.len()).unwrap(), a);
     assert_eq!(plain.getattr(f).unwrap().size, a.len() as u64);
     let mut want = vec![0u8; 100];
@@ -1715,9 +1729,33 @@ fn direct_writes_send_whole_extents_to_the_data_nodes() {
     let mut a = a;
     a[2 * EXT..4 * EXT].copy_from_slice(&a2);
     // A new mount: `plain` may still serve this file from its read-ahead window.
-    let fresh = mount(&c, "dw", OpsConfig::default());
+    let fresh = mount(c, "dw", OpsConfig::default());
     assert_eq!(fresh.read(f, 0, a.len()).unwrap(), a);
-    assert_eq!(ops.direct_write_counts().1, 0);
+    [aligned, ragged, ops.direct_write_counts()]
+}
+
+#[test]
+fn direct_writes_send_whole_extents_to_the_data_nodes() {
+    // A direct-write lease lives in the leader's memory, so a write that an election cuts across
+    // rightly goes through the leader instead, and a busy host can hold an election at any time.
+    // Which way the writes went is judged on a run that kept one leader throughout.
+    for _ in 0..5 {
+        let c = Cluster::start_granted(3);
+        let term = c.term();
+        let [aligned, ragged, end] = write_directly_and_read_back(&c);
+        if end.1 > 0 && c.term() != term {
+            continue;
+        }
+        let counts = format!("(direct, fallbacks): {aligned:?}, {ragged:?}, {end:?}");
+        assert_eq!(end.1, 0, "fell back under one leader; {counts}");
+        // The aligned write, the whole extents of the unaligned one and the overwrite.
+        assert!(
+            aligned.0 >= 1 && ragged.0 > aligned.0 && end.0 > ragged.0,
+            "{counts}"
+        );
+        return;
+    }
+    panic!("every run fell back and saw an election");
 }
 
 #[test]
