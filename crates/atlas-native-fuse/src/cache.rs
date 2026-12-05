@@ -33,6 +33,12 @@ impl<K: Hash + Eq, V: Clone> TtlCache<K, V> {
         }
     }
 
+    /// When the entry under `k` expires, if there is a live one.
+    pub fn expiry(&mut self, k: &K) -> Option<Instant> {
+        self.get(k)?;
+        self.map.get(k).map(|(_, until)| *until)
+    }
+
     /// Stores `v` for the TTL; with a zero TTL only drops what was cached under `k`.
     pub fn put(&mut self, k: K, v: V) {
         if self.ttl.is_zero() {

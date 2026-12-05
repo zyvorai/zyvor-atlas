@@ -2577,3 +2577,102 @@ fn a_leased_read_survives_the_session_running_out() {
     assert_ne!(a.lock_session().unwrap(), session);
     assert_eq!(a.lock_sessions_lost(), 1);
 }
+
+fn rewrite(ops: &Ops, ino: u64, data: &[u8]) {
+    ops.setattr(
+        ino,
+        SetAttr {
+            size: Some(0),
+            ..SetAttr::default()
+        },
+    )
+    .unwrap();
+    ops.write(ino, 0, data).unwrap();
+    ops.flush(ino).unwrap();
+}
+
+/// A mount with one file holding `data`, written through it.
+fn with_file(c: &Cluster, fs: &str, cfg: OpsConfig, data: &[u8]) -> (Ops, u64) {
+    create_fs(c, fs);
+    let ops = mount(c, fs, cfg);
+    let f = ops
+        .mknode(ROOT_INO, "f", NodeType::File, None, 0o644, 0, 0)
+        .unwrap();
+    ops.write(f.ino, 0, data).unwrap();
+    ops.flush(f.ino).unwrap();
+    (ops, f.ino)
+}
+
+/// A read-ahead window must not outlive the next open: it would serve the old bytes, or, once the
+/// file has grown, a short read that the kernel fills with zeros up to the new size.
+#[test]
+fn an_open_after_another_mounts_rewrite_reads_the_new_data() {
+    let c = Cluster::start();
+    let long = OpsConfig {
+        ttl: Duration::from_secs(60),
+        ..OpsConfig::default()
+    };
+    let (a, f) = with_file(&c, "cto", OpsConfig::default(), b"native");
+    let b = mount(&c, "cto", long);
+    let h = b.open(f, false).unwrap();
+    assert_eq!(b.read(f, 0, 4096).unwrap(), b"native");
+    b.release(h).unwrap();
+    rewrite(&a, f, b"rewritten natively");
+    let h = b.open(f, false).unwrap();
+    assert_eq!(b.read(f, 0, 4096).unwrap(), b"rewritten natively");
+    b.release(h).unwrap();
+}
+
+/// With cache leases a recall drops the data too, so even a descriptor already open (an NFS
+/// server keeps them) reads what another mount wrote, whether or not the length changed.
+#[test]
+fn a_recalled_lease_takes_the_read_ahead_with_it() {
+    let c = Cluster::start();
+    let leased = OpsConfig {
+        cache_leases: true,
+        ttl: Duration::from_secs(60),
+        ..OpsConfig::default()
+    };
+    let (a, f) = with_file(&c, "rec", OpsConfig::default(), b"native");
+    let b = mount(&c, "rec", leased.clone());
+    let h = b.open(f, false).unwrap();
+    assert_eq!(b.getattr(f).unwrap().size, 6);
+    assert_eq!(b.read(f, 0, 4096).unwrap(), b"native");
+    rewrite(&a, f, b"rewritten natively");
+    assert_eq!(b.getattr(f).unwrap().size, 18);
+    assert_eq!(b.read(f, 0, 4096).unwrap(), b"rewritten natively");
+    a.write(f, 0, b"REWRITTEN").unwrap();
+    a.flush(f).unwrap();
+    assert_eq!(b.read(f, 0, 4096).unwrap(), b"REWRITTEN natively");
+    b.release(h).unwrap();
+    // A read that nothing took a lease before still leaves nothing a recall would miss.
+    let d = mount(&c, "rec", leased);
+    assert_eq!(d.read(f, 0, 4096).unwrap(), b"REWRITTEN natively");
+    a.write(f, 0, b"rewritten").unwrap();
+    a.flush(f).unwrap();
+    assert_eq!(d.read(f, 0, 4096).unwrap(), b"rewritten natively");
+}
+
+/// Once a mount hands out a longer size it must not answer from a window that ended at the old
+/// end of the file: the kernel would see zeros between the two.
+#[test]
+fn a_window_that_ended_at_the_old_end_goes_when_the_file_is_seen_to_grow() {
+    let c = Cluster::start();
+    let (a, f) = with_file(&c, "grow", OpsConfig::default(), b"native");
+    let b = mount(
+        &c,
+        "grow",
+        OpsConfig {
+            ttl: Duration::from_secs(60),
+            ..OpsConfig::default()
+        },
+    );
+    assert_eq!(b.read(f, 0, 4096).unwrap(), b"native");
+    a.write(f, 6, b" and more").unwrap();
+    a.flush(f).unwrap();
+    // Forgets the attributes, as their TTL running out would.
+    b.forget_entry(ROOT_INO, "f");
+    assert_eq!(b.lookup(ROOT_INO, "f").unwrap().size, 15);
+    b.forget_entry(ROOT_INO, "f");
+    assert_eq!(b.read(f, 0, 4096).unwrap(), b"native and more");
+}
