@@ -459,7 +459,7 @@ for `cold_after_secs` to object storage, freeing their space on the data nodes:
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `store` | required | `{"s3": {endpoint, bucket, access_key_file, secret_key_file, region?}}` for Ceph RGW (the default in the Helm chart, through an ObjectBucketClaim) or any S3-compatible store, through `atlas-driver-rgw::S3Target`; needs a build with the `s3` feature, which the image has. `{"dir": {"path"}}` uses a directory every metadata node mounts. |
-| `prefix` | `atlas-native/` | Each group's objects go under `<prefix>g<N>/extents/<extent id>`. Clusters sharing a bucket need different prefixes. |
+| `prefix` | `atlas-native/` | Each group's objects go under `<prefix>g<N>/extents/<extent id>.<upload id>`. Clusters sharing a bucket need different prefixes. |
 | `cold_after_secs` | 30 days | An extent is cold once this long has passed since it was written and since it was last read. Reads are tracked in the leader's memory: a new leader counts every extent as read when it took over. |
 | `interval_secs` | 3600 | Time between tiering passes; 0 tiers only on `POST /v1/tier`. |
 | `bytes_per_sec` | 64 MiB | Upload rate cap per group; 0 is unlimited. |
@@ -471,6 +471,12 @@ How it works:
   records the object key on the extent and frees its replicas or shards. Each pass first deletes
   objects under the group's prefix that no extent references, such as an upload whose commit
   never happened.
+- **Leader changes.** Every upload has an object key of its own, and its commit is refused once
+  the uploader's term has passed. The orphan sweep deletes only after a quorum has confirmed,
+  after the listing, that the sweeping replica still leads, so a leader that has been deposed
+  without noticing cannot delete what its successor tiered (`tests/tiering_failover.rs`).
+  Replicas of an earlier build have none of this: while a metadata cluster runs mixed builds, set
+  `interval_secs` to 0 and do not call `POST /v1/tier`.
 - **Reads and writes.** Reads of a tiered extent fetch its object and verify the extent's SHA-256.
   Any metadata replica can serve them, with no data node involved. Writes to a tiered range
   install new extents on the data nodes as usual, and a partial write reads the rest of the

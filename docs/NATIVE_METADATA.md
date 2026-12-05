@@ -282,6 +282,11 @@ or answer is asked again after 500 ms. An isolated old leader never confirms one
 quorum, and check-quorum deposes it. Older metadata nodes do not know these messages and drop the
 connection that carries one, so upgrade every replica before relying on barriers.
 
+`RaftServer::confirm_leadership(term, timeout)` is the same barrier for an action outside the log,
+such as the tiering sweep deleting shared objects: it fails unless this node still leads in `term`
+after a quorum round sent during the call, and a read lease never answers it. `leader_ready` alone
+asks no one, so a deposed leader passes it until it notices.
+
 ### Leader-lease reads
 
 ReadIndex stays the linearizable barrier. The leader may skip the next quorum round while a
