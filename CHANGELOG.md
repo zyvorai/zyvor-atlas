@@ -21,6 +21,7 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 - A hung metadata leader held FUSE clients for 45 to 60 s. A client now leaves a node that answers nothing once others lead.
 - Reads under cache leases failed with `ENOLCK` when the client's session had expired and its renewal had not noticed yet.
 - The S3 gateway now retries removing temporary files it could not remove, including those of abandoned requests. Files left by a killed gateway are still not removed.
+- A metadata replica that stopped (shut down, or out of space for its log) while placing a write could report it as `insufficient healthy replicas` although every data node was fine. The write now fails with the replica's own error.
 
 ### Fixed (gateway: sign-in follow-ups)
 

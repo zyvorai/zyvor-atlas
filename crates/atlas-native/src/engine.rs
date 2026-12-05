@@ -2436,6 +2436,9 @@ impl NativeEngine {
     ) -> Result<Offer, NativeError> {
         let node = self.node(node_id)?;
         let len = data.len() as u64;
+        // First, so that a catalog that cannot be read (this replica stopped) fails the write
+        // as that, and is not taken below for a device of the node failing.
+        self.learn_space(fence)?;
         let mut no_room = false;
         for device_index in self.device_order(node) {
             match self.device_usable(node, device_index) {
