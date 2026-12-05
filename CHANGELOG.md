@@ -14,6 +14,10 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 - On Postgres, a create or expand finishing while another request was being admitted could be left out of the tenant's usage, so the tenant could exceed its quota. SQLite was not affected.
 - A discovery pass could remove a block volume created while the backend was being listed (it then came back owned by `global`, outside its tenant's quota), or restore the earlier size of a volume expanded during the listing.
 
+### Fixed (gateway RBAC for PersistentVolumes)
+
+- The gateway ClusterRole in the Helm chart and `deploy/k8s/atlas-gateway.yaml` did not allow reading PersistentVolumes: `GET /kubernetes/pvs` failed with 502, new PVC-backed volumes did not get their RBD `pool/image` id, and discovery could not match RBD images to PVCs. Re-apply the chart or manifest.
+
 ### Changed (console sign-in)
 
 - The sign-in screen now explains where to find or how to set the administrator credentials (Kubernetes Secret, deploy scripts, `ATLAS_ADMIN_PASSWORD`). It shows no password.
