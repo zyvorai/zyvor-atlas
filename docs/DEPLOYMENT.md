@@ -200,12 +200,58 @@ The `atlas` and `atlas-ceph` images turn authentication on, so they need both se
 export ATLAS_JWT_SECRET="$(openssl rand -base64 48)"
 export ATLAS_ADMIN_PASSWORD="$(openssl rand -base64 18)"
 docker run -p 127.0.0.1:5110:5110 -v atlas-data:/var/lib/atlas \
-  -e ATLAS_JWT_SECRET -e ATLAS_ADMIN_PASSWORD ghcr.io/zyvorai/atlas:<version>
+  -e ATLAS_AUTH_REQUIRED=1 -e ATLAS_JWT_SECRET -e ATLAS_ADMIN_PASSWORD ghcr.io/zyvorai/atlas:<version>
 echo "$ATLAS_ADMIN_PASSWORD"   # sign in as admin; keep both values for the next run
 ```
 
-Images up to 0.13.4 do **not** do this: run without settings, they serve the API to anyone who can
-reach the port.
+Images up to 0.13.4 do **not** turn authentication on by themselves: run without settings, they serve
+the API to anyone who can reach the port. Keep `ATLAS_AUTH_REQUIRED=1` with them.
+
+## Upgrading from 0.13.4 or earlier
+
+This describes current `main`. No release has been cut with these changes, and the published 0.13.4
+images predate them. The full entries are under "Unreleased" in the [changelog](../CHANGELOG.md).
+
+**Before**
+
+1. Back up the database ([DAY2.md](DAY2.md#before-every-upgrade-back-up)). The upgrade adds
+   migrations, so going back needs the old build **and** this backup;
+   `deploy-remote.sh --rollback` now refuses.
+2. Make sure the auth Secret (or environment) has `jwt-secret` (`ATLAS_JWT_SECRET`, 32+ bytes) and
+   `admin-password` (`ATLAS_ADMIN_PASSWORD`, 12+ characters), neither left at a `REPLACE-WITH...`
+   placeholder. `ATLAS_JWT_SECRET_PREVIOUS`, if set, must pass the same checks as the secret.
+   Helm no longer renders with `authRequired=false`.
+3. `ATLAS_RATE_LIMIT_RPM` must be blank or a whole number, or the gateway does not start. An
+   unrecognised `ATLAS_AUTH_REQUIRED` or `ATLAS_DISABLE_HTTP` value now turns the switch **on**.
+4. Tenants other than `global` that use DataBridge Secrets need `ATLAS_TENANT_NAMESPACES`
+   (Helm `tenantNamespaces`), see [CONFIGURATION.md](CONFIGURATION.md#tenant-namespaces).
+
+**While upgrading**
+
+- Re-apply the whole chart or manifest, not only the image: the ClusterRole gained read access to
+  PersistentVolumes.
+- If the gateway was reachable by others while authentication was off, rotate the JWT secret and
+  review the users: [CONFIGURATION.md](CONFIGURATION.md#upgrading-from-0134-or-earlier).
+
+**Behaviour that changes for users and scripts**
+
+- Deleting a volume that has snapshots answers `409`; delete the snapshots first.
+- `atlasctl delete-volume` needs `--yes` for production-class volumes, and `atlasctl dr-failover` and
+  `volume-group-rollback` need `--yes`.
+- Service tokens minted from a console admin user's sign-in end when that user is demoted, disabled
+  or deleted ([API.md](API.md#post-apiatlasv1authtokens)). Failed console sign-ins are rate limited.
+- Earlier logs may hold the Postgres password from `ATLAS_DATABASE_URL`; if they are collected or
+  shared, consider changing it.
+
+**Atlas Native**
+
+- Upgrade every metadata node, then the data nodes, mounts and the NFS, SMB and S3 gateways. While
+  metadata replicas run mixed builds, turn tiering passes off.
+- Once an append or a conditional S3 rename has committed, do not downgrade a metadata node while
+  its log may hold one ([NATIVE_FS.md](NATIVE_FS.md#appends),
+  [NATIVE_S3.md](NATIVE_S3.md#conditional-writes)).
+- Appends are safe only between upgraded native mounts on a fully upgraded cluster. NFS and SMB
+  clients can still overwrite each other's appends ([limits](NATIVE_FS.md#appends)).
 
 ## Durable database
 

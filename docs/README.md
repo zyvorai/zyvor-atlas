@@ -91,8 +91,8 @@ Each crate with its own `README.md` is linked; the rest are plain workspace memb
 | [`atlas-api-types`](../crates/atlas-api-types/README.md) | shared serde DTOs (the contract) |
 | [`atlas-driver-core`](../crates/atlas-driver-core/README.md) | `StorageDriver` trait + registry |
 | [`atlas-driver-ceph`](../crates/atlas-driver-ceph/README.md) | real + fake Ceph drivers |
-| `atlas-driver-nfs` | `NfsDriver` — second backend, fixture-only MVP |
-| `atlas-driver-zfs` | `ZfsDriver` — third backend, fixture-only MVP + raw-disk provisioning |
+| `atlas-driver-nfs` | NFS driver, fake and real modes |
+| `atlas-driver-zfs` | ZFS driver, fake and real modes, + raw-disk provisioning |
 | `atlas-driver-rgw` | S3 client for RGW buckets/backups; the default object backend |
 | `atlas-driver-longhorn` | Longhorn driver (CRD discovery and volume/snapshot writes) |
 | `atlas-driver-weka` | WEKA driver (filesystem discovery, create and delete) |

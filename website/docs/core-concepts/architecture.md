@@ -177,8 +177,10 @@ and "which OSDs affect this VM?" — required for RCA, billing, and safe cleanup
   Rook mon Secret via an initContainer (keyring mode `0600`, process runs as uid `10001`); the
   admin key never leaves the cluster.
 - **JWT auth** — cluster manifests set `ATLAS_AUTH_REQUIRED=1` and load `ATLAS_JWT_SECRET` from
-  Secret `atlas-gateway-auth`. Local `make run` stays open. The process **refuses to start** if
-  auth is required and the JWT secret is the weak shipped default (or &lt; 32 bytes).
+  Secret `atlas-gateway-auth`. Local `make run` stays open on loopback. The process **refuses to
+  start** if it would listen beyond loopback without authentication, or if auth is required and the
+  JWT secret (or the previous one, when set) or the admin password is missing or weak
+  ([CONFIGURATION.md](https://github.com/zyvorai/zyvor-atlas/blob/main/docs/CONFIGURATION.md#network-listeners-require-authentication)).
 - **Bootstrap admin** — optional `ATLAS_BOOTSTRAP_ADMIN_TOKEN` (raw bearer) lets a fresh deploy mint
   lasting service-account JWTs; remove it from the Secret after first use.
 - **Audit everything** — discovery, backend registration, and write actions.
@@ -200,12 +202,13 @@ secret-redacting `Debug`:
 | `ATLAS_LONGHORN_ENABLE` | `0` | Register the Longhorn backend (see `docs/LONGHORN.md`) |
 | `ATLAS_NATIVE_ENABLE`, `ATLAS_NATIVE_DRIVER_MODE`, `ATLAS_NATIVE_ENDPOINTS`, `ATLAS_NATIVE_TOKEN_FILE`, `ATLAS_NATIVE_CA_CERT`, `ATLAS_NATIVE_CLIENT_CERT`/`_KEY`, `ATLAS_NATIVE_TIMEOUT_SECS` | off / `fake` / – / – / – / – / `10` | Register the atlas-native backend `bkd_native` (see `docs/NATIVE_NODE.md`, "Atlas gateway") |
 | `ATLAS_HOST_MOUNTINFO_PATH` | *(unset)* | Path to a hostPath-mounted `/proc/1/mountinfo` (e.g. `/host-mountinfo`) so the ZFS root/boot-disk safety check can see the *host's* real mount table from inside a container, not just its own mount namespace — see `docs/DISKS.md` |
-| `ATLAS_RATE_LIMIT_RPM` | `600` | Per-actor per-minute request budget |
+| `ATLAS_RATE_LIMIT_RPM` | `0` (off); the Helm chart sets `600` | Per-actor per-minute request budget |
 | `ATLAS_RATE_LIMIT_SYNC_SECS` | `2` | Cross-replica rate-limit counter sync interval (Postgres only) |
 | `ATLAS_STATE_BACKUP_SECS` | *(unset)* | Interval for periodic self-state backup to any S3-compatible endpoint (the bucket is created on first use) |
 | `ATLAS_KUBECONFIG` | *(unset)* | Explicit kubeconfig; else in-cluster/default |
 | `ATLAS_JWT_SECRET` | dev default | HS256 secret (≥32 bytes required when auth is on) |
 | `ATLAS_AUTH_REQUIRED` | `0` (local) / `1` (k8s, images) | Require JWT on `/api` routes; mandatory for listeners beyond loopback |
+| `ATLAS_ADMIN_PASSWORD` | *(unset; no built-in password)* | Console admin password (12+ characters, required when auth is on) |
 | `ATLAS_BOOTSTRAP_ADMIN_TOKEN` | *(unset)* | One-shot admin bearer for first mint |
 | `ATLAS_AI_BASE_URL` / `ATLAS_AI_MODEL` | *(unset)* | Optional OpenAI-compatible provider for the AI Ops Advisor — see [AI_ADVISOR.md](../control-plane/ai-advisor.md) |
 | `RUST_LOG` | `info` | tracing filter |

@@ -55,6 +55,15 @@ Pods roll only when the rendered config or the pod template changes (`checksum/c
 unchanged `helm upgrade` is a no-op. `deploy/native/helm-live-check.sh` installs the chart with
 both TLS layers on a throwaway PKI and checks auth, I/O, leader failover and that no-op upgrade.
 
+## Upgrading
+
+Upgrade every metadata node before the mounts that rely on a new command, and the NFS, SMB and S3
+gateways with the mounts. Once an append (`O_APPEND` on a mount) or a conditional S3 rename has
+committed, do not downgrade a metadata node while its log may hold one. See
+[NATIVE_FS.md](../../../docs/NATIVE_FS.md#appends),
+[NATIVE_S3.md](../../../docs/NATIVE_S3.md#conditional-writes) and the
+[changelog](../../../CHANGELOG.md).
+
 ## Scaling
 
 New pods join as non-voters (the chart pins `metadata.bootstrap` to the release's original pods), so

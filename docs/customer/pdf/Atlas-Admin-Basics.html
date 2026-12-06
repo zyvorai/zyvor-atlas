@@ -65,7 +65,7 @@ hr{border:none;border-top:1px solid #e5e7eb;margin:1.2em 0}
 <li>Mint tokens: <code>POST /api/atlas/v1/auth/tokens</code>, or paste into the rail <strong>key</strong> icon.</li>
 <li>Local users: <strong>GOVERNANCE → Access → Create user</strong>.</li>
 <li>CLI: <code>--token</code> / <code>ATLAS_TOKEN</code>; API base <code>/api/atlas/v1/...</code>.</li>
-<li>Unauthenticated: <code>/health</code>, <code>/metrics</code>.</li>
+<li>No token needed: <code>/health</code>, <code>/livez</code>, <code>/readyz</code>, <code>/doctor</code>, <code>/version</code>. <code>/metrics</code> needs a bearer token when auth is on.</li>
 </ul>
 <h2>Install sketch</h2>
 <pre><code class="language-bash">make run          # local gateway + UI

@@ -93,7 +93,9 @@ for stage in assess provision full-load cdc/start validate cutover; do curl -sX 
 1. Install the edge operators: [`deploy/databridge/up.sh`](https://github.com/zyvorai/zyvor-atlas/blob/main/deploy/databridge/README.md)
    (CloudNativePG + Percona + Strimzi) — needs the `zyvor-rbd-prod` StorageClass.
 2. Register a source with `driver_mode: real` and `secret_ref`/`secret_namespace` pointing at a k8s
-   Secret holding the source credentials (never sent in the API).
+   Secret holding the source credentials (never sent in the API). For a tenant other than `global`
+   the Secret must be in a namespace listed for it in `ATLAS_TENANT_NAMESPACES` (see
+   [Tenant namespaces](https://github.com/zyvorai/zyvor-atlas/blob/main/docs/CONFIGURATION.md#tenant-namespaces)).
 3. Run the pipeline; the edge `Cluster` CR binds PVCs on Ceph, the reconciler polls it to `ready`.
 
 ## REST endpoints (`/api/atlas/v1`)

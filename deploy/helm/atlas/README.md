@@ -69,29 +69,40 @@ to the raw-manifest gateway. `namespace.create: false` is used there because `--
 already creates the namespace. Cluster-scoped RBAC names include the release namespace, so two
 installs (or the raw manifest's `atlas-gateway-readonly`) do not collide.
 
-## Published images (0.5.0)
+## Published images
 
-Lab quickstart above keeps `localhost/atlas-gateway:dev`. A tagged release is
-`ghcr.io/zyvorai/atlas:0.5.0` (fake/k8s image) and `ghcr.io/zyvorai/atlas-ceph:0.5.0` (real Ceph
-image). Pin the immutable version tag; do not deploy `:latest`.
+The lab quickstart above keeps `localhost/atlas-gateway:dev`. Published releases are
+`ghcr.io/zyvorai/atlas` (fake/k8s image) and `ghcr.io/zyvorai/atlas-ceph` (real Ceph image).
+`values-release.yaml` still pins `0.5.0`, so name the version you want; `0.13.4` is the newest
+published tag (amd64 only) and does not contain the changes listed as unreleased in the
+[changelog](../../../CHANGELOG.md). Pin an immutable version tag; do not deploy `:latest`.
 
 ```bash
 helm install atlas ./deploy/helm/atlas \
-  -f ./deploy/helm/atlas/values-release.yaml \
+  -f ./deploy/helm/atlas/values-release.yaml --set image.tag=0.13.4 \
   --create-namespace \
   --set auth.createSecret=true
 
 helm install atlas-ceph ./deploy/helm/atlas \
-  -f ./deploy/helm/atlas/values-release.yaml \
+  -f ./deploy/helm/atlas/values-release.yaml --set image.tag=0.13.4 \
   --set ceph.enabled=true \
   --set image.repository=ghcr.io/zyvorai/atlas-ceph \
   --set service.grpc.enabled=true
 ```
 
+## Authentication
+
+The chart always turns authentication on; `authRequired=false` fails to render. The auth Secret
+(`auth.existingSecret`, or `<deployment name>-auth` with `auth.createSecret=true`) needs the keys
+`jwt-secret` and `admin-password`; there is no built-in password. The chart has no value for
+`ATLAS_JWT_SECRET_PREVIOUS`, so changing `jwt-secret` ends every issued token. Rotating it:
+[CONFIGURATION.md](../../../docs/CONFIGURATION.md#upgrading-from-0134-or-earlier).
+
 ## What's parameterized
 
 See `values.yaml` for the full set — image, replicas/resources, database backend, service
-type/ports, ingress, PVC size/class, OIDC/SSO, self-state backup, native alerting sinks
+type/ports, ingress or Gateway API, PVC size/class, tenant namespaces (`tenantNamespaces`,
+`tenantEndpointDeny`), the atlas-native backend (`native.*`), raw disks (`disks.enabled`), OIDC/SSO, self-state backup, native alerting sinks
 (webhook/PagerDuty/Slack/Opsgenie — `docs/ALERTING.md`), the secrets backend (env vars or Vault —
 `docs/SECRETS.md`), OpenTelemetry tracing (`docs/TRACING.md`), and the NFS/ZFS demo backends.
 
@@ -123,6 +134,8 @@ separate chart value; it rides `database.kind` automatically.
 
 ## Upgrading and rolling back
 
+Before upgrading from 0.13.4 or earlier, read
+[Deployment: upgrading](../../../docs/DEPLOYMENT.md#upgrading-from-0134-or-earlier).
 Back up the database before `helm upgrade`. `helm rollback` alone does not work after an upgrade
 that added a database migration: the old gateway refuses the newer database and crash-loops. See
 [Rolling back the gateway](../../../docs/DAY2.md#rolling-back-the-gateway).

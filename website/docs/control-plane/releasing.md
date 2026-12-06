@@ -23,7 +23,8 @@ A release is a `v*` tag on `main`. Two workflows fire on the tag push:
 
 1. Branch `release/X.Y.Z` from `main`. Move `## [Unreleased]` entries under `## [X.Y.Z] — date` in `CHANGELOG.md`.
 2. Bump the version in: `Cargo.toml` (workspace) and the workspace members in `Cargo.lock`, `README.md` badge,
-   `docs/DEPLOYMENT.md`, `docs/STATUS.md`, both Helm `Chart.yaml` (`version`/`appVersion`),
+   `docs/DEPLOYMENT.md`, `docs/STATUS.md`, the "published tag" and "unreleased" notes in `README.md`, `docs/DEPLOYMENT.md` and
+   `deploy/helm/atlas/README.md`, both Helm `Chart.yaml` (`version`/`appVersion`),
    `crates/atlas-gateway/ui/package*.json`, `website/package*.json`. Check with `cargo metadata --locked`.
 3. Open the PR, merge it.
 4. Tag the merge commit (`git tag -a vX.Y.Z -m vX.Y.Z`) and push the tag.

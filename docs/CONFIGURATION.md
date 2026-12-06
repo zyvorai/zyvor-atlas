@@ -68,6 +68,37 @@ secrets.
   recognise; at startup the gateway logs a warning naming enabled accounts created while
   authentication was off. Review the audit log, and rotate backend credentials that could have been
   read or used.
+- On Kubernetes, replace the signing secret and restart. For the chart's default
+  `auth.existingSecret` (and `deploy/k8s/atlas-gateway.yaml`):
+
+  ```bash
+  kubectl -n zyvor-system patch secret atlas-gateway-auth --type=merge \
+    -p "{\"stringData\":{\"jwt-secret\":\"$(openssl rand -hex 32)\"}}"
+  kubectl -n zyvor-system rollout restart deploy/atlas-gateway
+  ```
+
+  The real-Ceph manifest uses namespace `rook-ceph` and Deployment `atlas-gateway-ceph`. With
+  `auth.createSecret=true` the chart's Secret is `<deployment name>-auth`; if you set
+  `auth.jwtSecret` in your values, change it there instead. With the Vault backend, change
+  `jwt-secret` in Vault and restart.
+- To review the users, sign in as the bootstrap admin and list them. Accounts created while
+  authentication was off show `"created_by": "anonymous"`:
+
+  ```bash
+  B=http://127.0.0.1:5110   # your gateway
+  curl -s -H 'Content-Type: application/json' \
+    -d "{\"username\":\"admin\",\"password\":\"$ATLAS_ADMIN_PASSWORD\"}" $B/api/atlas/v1/auth/login
+  export ATLAS_TOKEN='<the "token" field of the answer>'
+  curl -s -H "Authorization: Bearer $ATLAS_TOKEN" $B/api/atlas/v1/auth/users
+  curl -s -X DELETE -H "Authorization: Bearer $ATLAS_TOKEN" $B/api/atlas/v1/auth/users/<name>
+  ```
+
+  `PUT` on the same path with `{"password": "..."}` or `{"disabled": true}` keeps the account
+  instead. The last enabled admin among the created users cannot be deleted, disabled or demoted: if
+  that is an account you do not recognise, first create an admin of your own (`POST /auth/users`),
+  or reset its password.
+- The other changes to check when upgrading are listed in
+  [DEPLOYMENT.md](DEPLOYMENT.md#upgrading-from-0134-or-earlier).
 - A Secret copied from `deploy/k8s/atlas-auth-secret.example.yaml` without replacing its
   `REPLACE-WITH...` values is now refused.
 - Helm: `authRequired=false` now fails to render.
