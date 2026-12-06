@@ -616,6 +616,10 @@ of its file sizes (0 when empty), expanding it is refused, and the requested siz
 only used for tenant quota admission. Block data routes (`/volumes/{id}/data`) refuse filesystems;
 mount them with `atlas-native-mount` instead.
 
+A new filesystem's root directory is `root:root`, mode `0755`: through a mount, an unprivileged user
+gets `EACCES` on the first write until root changes it (`chown` or `chmod` on any mount, or
+`POST /v1/fs/<fs>/inodes/1/attr`).
+
 `atlasctl checkpoint seal` snapshots and retention-locks a finished training checkpoint on a
 filesystem and prunes older ones (`docs/CHECKPOINTS.md`).
 

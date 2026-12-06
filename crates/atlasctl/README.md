@@ -9,7 +9,8 @@ atlasctl [--base-url URL] [--token JWT] <command>
 ```
 
 Env: `ATLAS_BASE_URL` (default `http://127.0.0.1:5110`), `ATLAS_TOKEN`. Output is pretty-printed
-JSON; non-2xx exits non-zero. Run `atlasctl --help` / `atlasctl <cmd> --help` for flags.
+JSON; non-2xx exits non-zero. A queued job is followed for
+`--wait-secs` (default 30); if it fails, the exit code is non-zero too. Run `atlasctl --help` / `atlasctl <cmd> --help` for flags.
 
 The full reference (every command, its REST call, global flags and exit codes) is
 [`docs/ATLASCTL.md`](../../docs/ATLASCTL.md); the list below is a selection. `volumes`, `snapshots` and

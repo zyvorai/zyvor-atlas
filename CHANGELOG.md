@@ -9,6 +9,12 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Fixed (atlasctl reported success for writes that failed) — behaviour change
+
+- A queued write was reported as `queued` with exit 0 even when its job failed at once, for example every PVC volume, snapshot or bucket on a gateway with no Kubernetes cluster. `atlasctl` now follows the job for up to 30 seconds (`--wait-secs` / `ATLAS_WAIT_SECS`, `0` to turn it off) and exits 1 if it fails or is cancelled. A job still unfinished then exits 0 with a notice on stderr. stdout is unchanged. Scripts that queue long jobs may want `--wait-secs 0`.
+- `atlasctl --version` is now accepted.
+- Docs: which writes the clusterless fake install cannot do, `sudo --preserve-env=ATLAS_TOKEN` for `docker exec`, and the amd64-only image on ARM64 Linux.
+
 ### Fixed (atlas-native mounts: appends from several mounts overwrote each other)
 
 - On a mount without `--cache-leases`, an `O_APPEND` write went to the end the kernel remembered, so data another mount had appended since could be overwritten (and appends in flight at the same moment could, with leases too). Appends are now sent to the cluster as appends, which the leader places at the file's end and applies once even when a request is repeated. Limits (older mounts, a cluster not yet upgraded, NFS and SMB clients, very large writes): [`NATIVE_FS.md`](docs/NATIVE_FS.md#appends).

@@ -6,9 +6,10 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 
 mod checkpoint;
+mod jobwait;
 
 #[derive(Parser)]
-#[command(name = "atlasctl", about = "Atlas storage control-plane CLI")]
+#[command(name = "atlasctl", version, about = "Atlas storage control-plane CLI")]
 struct Cli {
     /// Gateway base URL.
     #[arg(long, env = "ATLAS_BASE_URL", default_value = "http://127.0.0.1:5110")]
@@ -21,6 +22,11 @@ struct Cli {
     /// Observe-first I/O agent base URL (`atlas-io-agent`, not the gateway).
     #[arg(long, env = "ATLAS_IO_URL", default_value = "http://127.0.0.1:5111")]
     io_url: String,
+
+    /// Seconds to follow a job the gateway queued: a failed or cancelled job exits 1. A job still
+    /// unfinished after that exits 0 with a notice on stderr. 0 returns as soon as it is queued.
+    #[arg(long, env = "ATLAS_WAIT_SECS", default_value_t = 30, global = true)]
+    wait_secs: u64,
 
     #[command(subcommand)]
     command: Command,
@@ -1682,6 +1688,20 @@ async fn main() -> Result<()> {
 
     if !status.is_success() {
         anyhow::bail!("request failed: HTTP {status}");
+    }
+    // 202 with a job id: accepted, not done. `--background` asked for the job itself.
+    let background = matches!(
+        cli.command,
+        Command::DedupEstimate {
+            background: true,
+            ..
+        }
+    );
+    if status == reqwest::StatusCode::ACCEPTED && !background && cli.wait_secs > 0 {
+        if let Some(job_id) = parsed.as_ref().ok().and_then(|v| v["job_id"].as_str()) {
+            let limit = std::time::Duration::from_secs(cli.wait_secs);
+            jobwait::follow(&client, base, cli.token.as_deref(), job_id, limit).await?;
+        }
     }
     Ok(())
 }

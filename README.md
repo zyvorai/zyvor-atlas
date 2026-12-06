@@ -42,7 +42,7 @@
 | Databases must move from the cloud to the edge | DataBridge: discovery, full load, CDC and cutover onto edge databases on Ceph |
 | NVMe drives wear out or hosts are undersized, and nobody sees it | Read-only NVMe health, BlueStore DB/WAL on a separate device, NVMe-oF namespaces as PVCs, and a **Fast storage** console page ([NVMe guide](docs/NVME.md)) |
 | AI training and inference jobs hit storage in patterns generic dashboards miss | Heuristic AI I/O shapes per device, data-ready job gating and an MLPerf Storage harness ([AI data services](docs/AI_DATA_SERVICES.md)) |
-| You want to try it without a storage cluster | `make run` starts the gateway against a fake driver so you can click through the whole console |
+| You want to try it without a storage cluster | `make run` starts the gateway against a fake driver so you can click through the console; [creating volumes, snapshots, buckets and backups needs a Kubernetes cluster](#without-a-cluster) |
 
 ![Capabilities at a glance: Intent, Drivers, Data, Native, Day 2](docs/ux/readme-capabilities.jpg)
 
@@ -137,7 +137,11 @@ Full tour: [Gallery](https://zyvorai.github.io/zyvor-atlas/gallery). Screenshots
 
 ## Install
 
-Three ways to run the gateway (REST, gRPC and the console). All three start with the fake Ceph driver, so no storage cluster is needed.
+Three ways to run the gateway (REST, gRPC and the console). All three start with the fake Ceph driver, so no storage cluster is needed to start it and look around.
+
+<a id="without-a-cluster"></a>
+
+> **What works without a cluster:** discovery, the inventory and the console run on fixture data. The fake driver does not fake Kubernetes, and volumes (without `--backend`), their snapshots, buckets and backups are Kubernetes objects. With no cluster attached (the container and source installs below, unless a kubeconfig is found) the gateway accepts such a write and the job then fails with `no Kubernetes cluster is attached; cannot run the write path`. To create them, attach a cluster that has the StorageClasses and CRDs they use. Block volumes and filesystems on `--backend bkd_native` need a running [Atlas Native](#atlas-native) cluster instead of Kubernetes. `atlasctl` on current `main` follows a queued job for 30 seconds (`--wait-secs`) and exits 1 if it fails; the `atlasctl` in `0.13.4` prints `queued` and exits 0, so check `atlasctl jobs <id>` there.
 
 > **Published images:** `0.13.4`, the newest tag, is **amd64 only**, and run without settings it **starts with authentication off**: anyone who can reach the port can use the whole API. Keep the three `ATLAS_*` settings below. Current `main` ([#528](https://github.com/zyvorai/zyvor-atlas/pull/528)) turns authentication on in the images and refuses to start without the two secrets; no published image contains that yet, and the same commands are written to work with it. Do not deploy `:latest`. Coming from 0.13.4 or earlier? Read [Upgrading](#upgrading-from-0134-or-earlier) first.
 
@@ -152,6 +156,8 @@ brew install colima docker && colima start                                      
 ```
 
 Run this once and keep `~/atlas.env`; it holds the generated secrets. On Linux, put `sudo` before `docker` unless your user is in the `docker` group. On Apple Silicon, add `--platform linux/amd64`.
+
+On ARM64 Linux the image needs amd64 emulation registered with the kernel (`binfmt_misc`, for example QEMU user mode or Rosetta in a VM that offers it) as well as `--platform linux/amd64`; without it the container exits with `exec /usr/local/bin/atlas-gateway: exec format error`. Without emulation, [build from source](#from-source).
 
 ```bash
 (umask 077; cat > ~/atlas.env <<EOF
