@@ -1,0 +1,460 @@
+# Copyright (c) 2026 ZyvorAI Labs Private Limited.
+# SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
+# End-to-end tests that atlas-ci does not run: real binaries as multi-process clusters, upgrade
+# and rollback from the last published release, fault injection, FUSE/S3/NFS/SMB through real
+# clients, Helm installs on kind, load, dependency audit and repeated runs of the test suite.
+# On demand, and on pull requests that change the suite itself.
+name: Full suite
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/full-suite.yml"
+      - "scripts/full-suite/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: full-suite-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  # Newest and older published gateway releases (ghcr.io/zyvorai/atlas).
+  RELEASE_TAG: "0.13.4"
+  # The oldest commit of main (workspace version 0.13.0, 42 migrations): the native binaries of
+  # the 0.13 releases are not publicly pullable, so they are built from this.
+  OLD_COMMIT: 46eb8c9
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@ce678459e9fc7500d337468f904b95f1b5c10b5e # 1.98.1
+      - run: sudo apt-get update && sudo apt-get install -y protobuf-compiler cmake libcurl4-openssl-dev
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: full-suite-release-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Build the release binaries
+        run: |
+          cargo build --release --locked -p atlas-gateway -p atlasctl -p atlas-native-s3 -p atlas-native-csi
+          cargo build --release --locked -p atlas-native --bin atlas-native-node
+          cargo build --release --locked -p atlas-native-fuse --features fuse --bins
+          cd target/release
+          tar czf ../../bin.tgz atlas-gateway atlasctl atlas-native-node atlas-native-mount atlas-native-s3 \
+            atlas-native-nfs atlas-native-smb atlas-native-replicate atlas-native-csi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bin
+          path: bin.tgz
+          retention-days: 3
+
+  build-old:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@ce678459e9fc7500d337468f904b95f1b5c10b5e # 1.98.1
+      - run: sudo apt-get update && sudo apt-get install -y protobuf-compiler cmake libcurl4-openssl-dev
+      - name: Build the native binaries of the 0.13 baseline
+        run: |
+          git worktree add ../old "$OLD_COMMIT"
+          cd ../old
+          cargo build --release --locked -p atlas-native --bin atlas-native-node
+          cargo build --release --locked -p atlas-native-fuse --features fuse --bin atlas-native-mount
+          tar czf "$GITHUB_WORKSPACE/old-bin.tgz" -C target/release atlas-native-node atlas-native-mount
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: old-bin
+          path: old-bin.tgz
+          retention-days: 3
+
+  gateway-e2e:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-retries 20
+    env:
+      BIN: ${{ github.workspace }}/bin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bin
+      - run: mkdir -p bin && tar xzf bin.tgz -C bin && sudo apt-get update && sudo apt-get install -y fuse3
+      - name: deploy/native/smoke.sh (3 metadata + 3 data processes)
+        run: bash deploy/native/smoke.sh "$BIN/atlas-native-node"
+      - name: deploy/native/lab-verify.sh (locks, S3 retention, ransomware, reduction)
+        if: ${{ !cancelled() }}
+        run: bash deploy/native/lab-verify.sh
+      - name: Gateway on a real native cluster, SQLite
+        if: ${{ !cancelled() }}
+        run: python3 scripts/full-suite/gateway_native.py
+      - name: Gateway on a real native cluster, Postgres
+        if: ${{ !cancelled() }}
+        env:
+          DATABASE_URL: postgres://postgres@127.0.0.1:5432/postgres
+        run: python3 scripts/full-suite/gateway_native.py
+
+  upgrade-gateway:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        from: ["0.13.4", "0.10.0", "0.5.0"]
+        db: [sqlite, postgres]
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-retries 20
+    env:
+      BIN: ${{ github.workspace }}/bin
+      PG_ADMIN_URL: postgres://postgres@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bin
+      - run: mkdir -p bin && tar xzf bin.tgz -C bin && docker pull "ghcr.io/zyvorai/atlas:${{ matrix.from }}"
+      - name: Upgrade from the published release, then roll back
+        run: python3 scripts/full-suite/upgrade_gateway.py "ghcr.io/zyvorai/atlas:${{ matrix.from }}" "${{ matrix.db }}"
+
+  upgrade-native:
+    needs: [build, build-old]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      BIN: ${{ github.workspace }}/bin
+      OLD_BIN: ${{ github.workspace }}/old-bin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - run: |
+          tar xzf bin/bin.tgz -C bin
+          tar xzf old-bin/old-bin.tgz -C old-bin
+          sudo apt-get update && sudo apt-get install -y fuse3
+      - name: Rolling upgrade and rolling downgrade of a native cluster
+        run: python3 scripts/full-suite/upgrade_native.py
+
+  native-faults:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        scenarios:
+          - leader-kill hung-leader crash-all
+          - node-loss no-replicas wiped-disk corrupt-replica
+          - full-data full-metadata
+    env:
+      BIN: ${{ github.workspace }}/bin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bin
+      - run: mkdir -p bin && tar xzf bin.tgz -C bin && sudo apt-get update && sudo apt-get install -y fuse3
+      - name: Fault injection with byte-for-byte verification
+        run: python3 scripts/full-suite/native_faults.py ${{ matrix.scenarios }}
+
+  fuse:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      BIN: ${{ github.workspace }}/bin
+      PJDFSTEST_COMMIT: 85a8aea9e685999ef0540392fd80535f873d7ff7
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bin
+      - run: mkdir -p "$RUNNER_TEMP/bin" && tar xzf bin.tgz -C "$RUNNER_TEMP/bin" && rm bin.tgz
+      - run: sudo apt-get update && sudo apt-get install -y fuse3 fio autoconf automake perl
+      - name: Build pjdfstest
+        run: |
+          git clone -q https://github.com/pjd/pjdfstest "$RUNNER_TEMP/pjdfstest"
+          cd "$RUNNER_TEMP/pjdfstest"
+          git checkout -q "$PJDFSTEST_COMMIT"
+          autoreconf -ifs && ./configure -q && make -s pjdfstest
+      - name: FUSE mount tests
+        run: |
+          BIN="$RUNNER_TEMP/bin" PJDFSTEST="$RUNNER_TEMP/pjdfstest" python3 scripts/full-suite/fuse_tests.py
+
+  s3:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      BIN: ${{ github.workspace }}/bin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bin
+      - run: mkdir -p bin && tar xzf bin.tgz -C bin && sudo apt-get update && sudo apt-get install -y fuse3
+      - name: S3 gateway with aws-cli
+        run: python3 scripts/full-suite/s3_gateway.py
+
+  file-gateways:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [nfs, smb]
+    env:
+      BIN: ${{ github.workspace }}/bin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bin
+      - run: mkdir -p "$RUNNER_TEMP/bin" && tar xzf bin.tgz -C "$RUNNER_TEMP/bin" && rm bin.tgz
+      - run: |
+          sudo apt-get update && sudo apt-get install -y fuse3 nfs-common smbclient cifs-utils
+          sudo modprobe cifs || sudo apt-get install -y linux-modules-extra-azure
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: Dockerfile.native-${{ matrix.kind }}
+          load: true
+          push: false
+          tags: atlas.local/atlas-native-${{ matrix.kind }}:e2e
+          cache-from: type=gha,scope=full-${{ matrix.kind }}
+          cache-to: type=gha,mode=max,scope=full-${{ matrix.kind }}
+      - name: Gateway image with real kernel and userspace clients
+        run: |
+          BIN="$RUNNER_TEMP/bin" python3 scripts/full-suite/nfs_smb.py "${{ matrix.kind }}" "atlas.local/atlas-native-${{ matrix.kind }}:e2e"
+
+  kind-gateway:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: Dockerfile
+          load: true
+          push: false
+          tags: localhost/atlas-gateway:dev
+          cache-from: type=gha,scope=full-gateway
+          cache-to: type=gha,mode=max,scope=full-gateway
+      - run: kind create cluster --wait 120s && kind load docker-image localhost/atlas-gateway:dev
+      - name: Gateway chart, by its README (install, upgrade, rollback, Postgres HA)
+        run: python3 scripts/full-suite/kind_gateway.py
+
+  kind-native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: Dockerfile.native
+          load: true
+          push: false
+          tags: atlas.local/atlas-native-node:e2e
+          cache-from: type=gha,scope=full-native
+          cache-to: type=gha,mode=max,scope=full-native
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: Dockerfile.native-csi
+          load: true
+          push: false
+          tags: atlas.local/atlas-native-csi:e2e
+          cache-from: type=gha,scope=full-csi
+          cache-to: type=gha,mode=max,scope=full-csi
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: Dockerfile
+          load: true
+          push: false
+          tags: localhost/atlas-gateway:dev
+          cache-from: type=gha,scope=full-gateway
+      - name: kind cluster with three workers
+        run: |
+          printf 'kind: Cluster\napiVersion: kind.x-k8s.io/v1alpha4\nnodes:\n- role: control-plane\n- role: worker\n- role: worker\n- role: worker\n' > "$RUNNER_TEMP/kind.yaml"
+          kind create cluster --config "$RUNNER_TEMP/kind.yaml" --wait 180s
+          kind load docker-image atlas.local/atlas-native-node:e2e atlas.local/atlas-native-csi:e2e localhost/atlas-gateway:dev
+      - name: atlas-native chart, CSI volumes and snapshots, gateway in native mode
+        run: python3 scripts/full-suite/kind_native.py
+
+  load:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    env:
+      BIN: ${{ github.workspace }}/bin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bin
+      - run: mkdir -p bin && tar xzf bin.tgz -C bin
+      - name: Install k6
+        run: |
+          curl -fsSL https://dl.k6.io/key.gpg | gpg --dearmor | sudo tee /usr/share/keyrings/k6-archive-keyring.gpg >/dev/null
+          echo "deb [signed-by=/usr/share/keyrings/k6-archive-keyring.gpg] https://dl.k6.io/deb stable main" | sudo tee /etc/apt/sources.list.d/k6.list
+          sudo apt-get update && sudo apt-get install -y k6
+      - name: kind cluster with the CSI hostpath driver and snapshots
+        run: |
+          kind create cluster --wait 120s
+          S=https://github.com/kubernetes-csi/external-snapshotter
+          kubectl apply -k "$S//client/config/crd?ref=v8.2.0"
+          kubectl apply -k "$S//deploy/kubernetes/snapshot-controller?ref=v8.2.0"
+          git clone -q --depth 1 --branch v1.19.0 https://github.com/kubernetes-csi/csi-driver-host-path "$RUNNER_TEMP/hostpath"
+          "$RUNNER_TEMP/hostpath/deploy/kubernetes-latest/deploy.sh"
+          cat <<'EOF' | kubectl apply -f -
+          apiVersion: storage.k8s.io/v1
+          kind: StorageClass
+          metadata: {name: zyvor-rbd-prod}
+          provisioner: hostpath.csi.k8s.io
+          allowVolumeExpansion: true
+          volumeBindingMode: Immediate
+          ---
+          apiVersion: snapshot.storage.k8s.io/v1
+          kind: VolumeSnapshotClass
+          metadata: {name: zyvor-rbd-snapclass}
+          driver: hostpath.csi.k8s.io
+          deletionPolicy: Delete
+          EOF
+          kubectl rollout status statefulset/csi-hostpathplugin --timeout=300s
+      - name: Live suite and k6 load against a gateway with a real Kubernetes API
+        run: python3 scripts/full-suite/load.py
+
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@ce678459e9fc7500d337468f904b95f1b5c10b5e # 1.98.1
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83
+        with:
+          tool: cargo-deny,cargo-audit
+      - name: cargo deny, advisories, default features (what CI gates)
+        run: cargo deny check advisories
+      - name: cargo deny, advisories, all features (not in CI)
+        if: ${{ !cancelled() }}
+        run: cargo deny --all-features check advisories
+      - name: cargo audit, whole lockfile with warnings listed
+        if: ${{ !cancelled() }}
+        run: cargo audit
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: ${{ !cancelled() }}
+        with:
+          node-version: 24
+      - name: npm audit, console and website, every severity
+        if: ${{ !cancelled() }}
+        run: |
+          rc=0
+          for d in crates/atlas-gateway/ui website; do
+            echo "== $d"; (cd "$d" && npm audit --package-lock-only) || rc=1
+          done
+          exit $rc
+      - name: pip-audit, atlas-data requirement files
+        if: ${{ !cancelled() }}
+        run: |
+          python3 -m venv "$RUNNER_TEMP/audit" && "$RUNNER_TEMP/audit/bin/pip" install -q pip-audit
+          rc=0
+          for f in tools/atlas_data/requirements-iceberg.lock tools/atlas_data/requirements-postgres.txt; do
+            echo "== $f"; "$RUNNER_TEMP/audit/bin/pip-audit" -r "$f" || rc=1
+          done
+          exit $rc
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: ${{ !cancelled() }}
+        with:
+          go-version: stable
+      - name: Go client, tests and govulncheck
+        if: ${{ !cancelled() }}
+        working-directory: clients/go
+        run: |
+          go vet ./... && go test -count=3 -race ./...
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          "$(go env GOPATH)/bin/govulncheck" ./...
+
+  repeat-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - uses: dtolnay/rust-toolchain@ce678459e9fc7500d337468f904b95f1b5c10b5e # 1.98.1
+      - run: sudo apt-get update && sudo apt-get install -y protobuf-compiler cmake libcurl4-openssl-dev
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: full-suite-test-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: The workspace tests, five times over
+        run: |
+          cargo test --workspace --locked --no-run
+          failed=0
+          for i in 1 2 3 4 5; do
+            if timeout 1500 cargo test --workspace --locked --no-fail-fast >"run$i.log" 2>&1; then
+              echo "run $i: pass"
+            else
+              echo "run $i: FAIL (exit $?)"; failed=$((failed + 1))
+              grep -E '^test .* FAILED|^---- .* stdout ----|panicked at|has been running for over|error: test failed' "run$i.log" | head -80
+            fi
+          done
+          {
+            echo "shard ${{ matrix.shard }}: $failed of 5 runs failed"
+            grep -hE '^test .* FAILED' run*.log | sort | uniq -c || true
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$failed" = 0 ]
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: repeat-logs-${{ matrix.shard }}
+          path: run*.log
+          retention-days: 7
