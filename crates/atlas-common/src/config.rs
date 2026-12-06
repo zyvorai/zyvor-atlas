@@ -7,6 +7,9 @@ use std::fmt;
 const DEV_JWT_DEFAULT: &str = "atlas-dev-jwt-secret-change-me-please-32b";
 const MIN_JWT_SECRET_LEN: usize = 32;
 const MIN_ADMIN_PASSWORD_LEN: usize = 12;
+/// A JWT secret needs at least this many different bytes. Any random secret of the required
+/// length (base64, hex, a passphrase) has far more; `aaaa...` or `abababab...` do not.
+const MIN_JWT_SECRET_DISTINCT: usize = 6;
 /// How the values in `deploy/k8s/atlas-auth-secret.example.yaml` start. They are published, so a
 /// Secret applied without editing them protects nothing.
 const PLACEHOLDER_PREFIX: &str = "REPLACE-WITH";
@@ -17,6 +20,11 @@ fn is_weak_jwt_secret(secret: &str) -> bool {
     secret == DEV_JWT_DEFAULT
         || secret.starts_with(PLACEHOLDER_PREFIX)
         || secret.len() < MIN_JWT_SECRET_LEN
+        || secret
+            .bytes()
+            .collect::<std::collections::HashSet<u8>>()
+            .len()
+            < MIN_JWT_SECRET_DISTINCT
 }
 
 /// Whether a listen address is reachable from this host only. It must be written as an IP address
@@ -851,9 +859,19 @@ mod tests {
             DEV_JWT_DEFAULT.to_string(),
             generated()[..31].to_string(),
             format!("{PLACEHOLDER_PREFIX}-{}", generated()),
+            "a".repeat(40),
+            "abc".repeat(14),
         ] {
             c.jwt_secret = weak;
             refused(&c, &["ATLAS_JWT_SECRET"]);
+        }
+        // Hex of the shortest accepted length (16 random bytes) and a plain passphrase are fine.
+        for ok in [
+            "0123456789abcdef0123456789abcdef",
+            "correct horse battery staple, 4 words",
+        ] {
+            c.jwt_secret = ok.to_string();
+            assert!(c.validate_for_start().is_ok(), "{ok}");
         }
     }
 

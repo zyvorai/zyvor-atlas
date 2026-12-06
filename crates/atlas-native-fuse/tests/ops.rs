@@ -2950,3 +2950,88 @@ fn an_append_request_repeated_to_a_new_leader_is_applied_once() {
         (&json!(4), &json!(8))
     );
 }
+
+fn new_file(name: &str) -> NewNode {
+    NewNode {
+        name: name.into(),
+        op_id: String::new(),
+        kind: NodeType::File,
+        target: None,
+        rdev: 0,
+        mode: 0o644,
+        create_mode: Some(0o644),
+        uid: 0,
+        gid: 0,
+    }
+}
+
+/// Two mounts that both found the name missing and both create it: the loser of the race opens
+/// the file the winner made (POSIX `O_CREAT` without `O_EXCL`) instead of failing with EEXIST.
+#[test]
+fn a_lost_create_race_opens_the_existing_file() {
+    let c = Cluster::start();
+    create_fs(&c, "race");
+    let a = mount(&c, "race", OpsConfig::default());
+    let b = mount(&c, "race", OpsConfig::default());
+    let flags = libc::O_WRONLY | libc::O_APPEND | libc::O_CREAT;
+    // `b` looked the name up before `a` created it, so its create arrives second.
+    assert_eq!(b.lookup(ROOT_INO, "log").unwrap_err(), libc::ENOENT);
+    let (ha, fa) = a
+        .create_open(ROOT_INO, new_file("log"), flags, true)
+        .unwrap();
+    let (hb, fb) = b
+        .create_open(ROOT_INO, new_file("log"), flags, true)
+        .unwrap();
+    assert_eq!(fa.ino, fb.ino);
+    a.close(ha).unwrap();
+    b.close(hb).unwrap();
+}
+
+/// `O_EXCL` keeps its meaning: the second creator fails, and a directory is not opened as a file.
+#[test]
+fn a_lost_exclusive_create_still_fails() {
+    let c = Cluster::start();
+    create_fs(&c, "excl");
+    let a = mount(&c, "excl", OpsConfig::default());
+    let b = mount(&c, "excl", OpsConfig::default());
+    let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL;
+    let (h, _) = a.create_open(ROOT_INO, new_file("f"), flags, true).unwrap();
+    a.close(h).unwrap();
+    assert_eq!(
+        b.create_open(ROOT_INO, new_file("f"), flags, true)
+            .unwrap_err(),
+        libc::EEXIST
+    );
+    let mut dir = new_file("d");
+    dir.kind = NodeType::Dir;
+    a.create(ROOT_INO, dir).unwrap();
+    assert_eq!(
+        b.create_open(
+            ROOT_INO,
+            new_file("d"),
+            libc::O_WRONLY | libc::O_CREAT,
+            true
+        )
+        .unwrap_err(),
+        libc::EISDIR
+    );
+}
+
+/// `O_CREAT|O_TRUNC` that loses the race empties the winner's file.
+#[test]
+fn a_lost_create_race_honours_o_trunc() {
+    let c = Cluster::start();
+    let (a, f) = with_file(&c, "trunc", OpsConfig::default(), b"data");
+    let b = mount(&c, "trunc", OpsConfig::default());
+    let (h, attr) = b
+        .create_open(
+            ROOT_INO,
+            new_file("f"),
+            libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC,
+            true,
+        )
+        .unwrap();
+    assert_eq!((attr.ino, attr.size), (f, 0));
+    b.close(h).unwrap();
+    assert_eq!(a.getattr(f).unwrap().size, 0);
+}
