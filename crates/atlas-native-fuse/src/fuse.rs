@@ -692,10 +692,12 @@ impl Filesystem for AtlasFs {
     ) {
         tri!(reply, self.mutate());
         let n = tri!(reply, name(n));
-        let created = self
-            .ops
-            .create(parent.0, new_node(owner, n, NodeType::File, mode, umask))
-            .and_then(|a| Ok((self.ops.open(a.ino, writable(flags))?, a)));
+        let created = self.ops.create_open(
+            parent.0,
+            new_node(owner, n, NodeType::File, mode, umask),
+            flags,
+            writable(flags),
+        );
         match created {
             Ok((h, a)) => {
                 let (fh, open_flags) = handle(h, flags);

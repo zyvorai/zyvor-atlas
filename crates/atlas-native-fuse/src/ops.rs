@@ -102,13 +102,25 @@ impl Losses {
             k.changed(ino);
         }
         // Last: nothing the loss depends on comes after the log.
-        tracing::error!(
-            ino,
-            offset,
-            len,
-            errno,
-            "write-back failed: accepted bytes were not stored"
-        );
+        if errno == libc::ENOENT {
+            // The file was unlinked (from another mount) while its bytes were still buffered:
+            // they have nowhere to go, and the file is gone anyway. Expected, not a fault.
+            tracing::warn!(
+                ino,
+                offset,
+                len,
+                errno,
+                "write-back dropped: the file was removed before its buffered bytes were stored"
+            );
+        } else {
+            tracing::error!(
+                ino,
+                offset,
+                len,
+                errno,
+                "write-back failed: accepted bytes were not stored"
+            );
+        }
     }
 
     /// Sending a run of `ino` panicked, so nothing says its bytes were stored. The loss is made
@@ -1003,6 +1015,52 @@ impl Ops {
             n.put((parent, name), a.ino);
         }
         Ok(self.remember(a))
+    }
+
+    /// `open(O_CREAT)` of a regular file: creates it and opens a handle. Without `O_EXCL` a file
+    /// that appeared between the kernel's lookup and this create (another mount, or another
+    /// process, made it first) is opened instead of failing with EEXIST, as POSIX requires;
+    /// `O_TRUNC` then empties it. With `O_EXCL` the loser of the race still gets EEXIST.
+    pub fn create_open(
+        &self,
+        parent: u64,
+        node: NewNode,
+        flags: i32,
+        writable: bool,
+    ) -> Result<(u64, Attr), Errno> {
+        // A name that is deleted again between our create and our lookup is retried a few times.
+        for _ in 0..4 {
+            match self.create(parent, node.clone()) {
+                Ok(a) => return Ok((self.open(a.ino, writable)?, a)),
+                Err(e) if e == libc::EEXIST && flags & libc::O_EXCL == 0 => {
+                    let existing = match self.lookup(parent, &node.name) {
+                        Ok(a) => a,
+                        Err(e) if e == libc::ENOENT => continue,
+                        Err(e) => return Err(e),
+                    };
+                    match existing.kind {
+                        NodeType::File => {}
+                        NodeType::Dir => return Err(libc::EISDIR),
+                        _ => return Err(libc::EEXIST),
+                    }
+                    let h = self.open(existing.ino, writable)?;
+                    if flags & libc::O_TRUNC != 0 {
+                        let cut = SetAttr {
+                            size: Some(0),
+                            ..SetAttr::default()
+                        };
+                        if let Err(e) = self.setattr(existing.ino, cut) {
+                            let _ = self.release(h);
+                            return Err(e);
+                        }
+                    }
+                    let a = self.getattr(existing.ino).unwrap_or(existing);
+                    return Ok((h, a));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Err(libc::EEXIST)
     }
 
     pub fn link(&self, ino: u64, parent: u64, name: &str) -> Result<Attr, Errno> {
