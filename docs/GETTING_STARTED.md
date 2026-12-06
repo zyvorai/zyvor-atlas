@@ -13,7 +13,8 @@ Exact install commands for Ubuntu/Debian, Fedora, the RHEL 9 family and macOS ar
 - Node.js and npm to build the console (`make run` runs `make ui` first; version in `crates/atlas-gateway/ui/.nvmrc`).
   Use npm 11 or later: older distribution packages of Node.js are too old.
 - No database server needed — Atlas uses **SQLite** (file created automatically).
-- No Kubernetes/Ceph needed for the fake path.
+- No Kubernetes/Ceph needed to run the fake path. Creating volumes, snapshots, buckets and backups
+  does need a Kubernetes cluster ([what works without one](../README.md#without-a-cluster)).
 
 ### Optional packages
 
@@ -100,7 +101,10 @@ export ATLAS_TOKEN='<the "token" field of the answer>'
 cargo run -p atlasctl -- volumes        # atlasctl reads ATLAS_TOKEN
 ```
 
-The container image also ships the CLI: `docker exec -e ATLAS_TOKEN atlas atlasctl volumes`.
+The container image also ships the CLI: `docker exec -e ATLAS_TOKEN atlas atlasctl volumes`. If
+you run Docker through `sudo`, which drops your environment, keep the variable explicitly:
+`sudo --preserve-env=ATLAS_TOKEN docker exec -e ATLAS_TOKEN atlas atlasctl volumes`. Without it
+the answer is `401 missing bearer token`.
 
 ## Point the live k8s driver at a cluster
 

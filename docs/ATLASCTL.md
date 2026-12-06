@@ -12,15 +12,28 @@
 |---|---|---|---|
 | `--base-url <URL>` | `ATLAS_BASE_URL` | `http://127.0.0.1:5110` | Gateway base URL (a trailing `/` is trimmed). |
 | `--token <TOKEN>` | `ATLAS_TOKEN` | none | Bearer token, needed when the gateway runs with `ATLAS_AUTH_REQUIRED`. Treat as a secret: prefer the environment variable, since a flag is visible in `ps`. Mint one with `issue-token` (admin) or log in through the console. |
+| `--wait-secs <N>` | `ATLAS_WAIT_SECS` | `30` | How long to follow a job the gateway queued (see below). `0` returns as soon as it is queued. |
 | `--io-url <URL>` | `ATLAS_IO_URL` | `http://127.0.0.1:5111` | `atlas-io-agent` base URL, used only by `atlasctl io ...`. |
 
 Path parameters are not URL-encoded by `atlasctl`; pass ids exactly as the API returns them. `{v1}` below stands for `/api/atlas/v1`.
 
+`atlasctl --version` (`-V`) prints the version of the CLI itself; `atlasctl version` asks the gateway for its version.
+
+## Queued jobs
+
+Most writes are answered `202` with a `job_id`: the gateway has accepted the write, not done it. `atlasctl` prints that reply on stdout, then polls `GET {v1}/jobs/{job_id}` for up to `--wait-secs` and reports on stderr:
+
+- `job <id> succeeded`: exit 0.
+- `job <id> failed: <error>` (or `cancelled`): exit 1.
+- `job <id> has NOT been confirmed finished (...)`: it was still queued or running when the time ran out, or its state could not be read. Exit 0; check it with `atlasctl jobs <id>`.
+
+`dedup-estimate --background` returns at once.
+
 ## Output and exit codes
 
 - The response body is printed to stdout (pretty-printed when it is JSON), including on an error status, so an error body is visible.
-- **0**: success (HTTP 2xx).
-- **1**: any failure: a non-2xx response (`request failed: HTTP <status>` on stderr), a connection or file error (unreadable or invalid JSON file, a file over 4 MiB, unknown DataBridge stage), or a `checkpoint seal` precondition failure (volume not found or not a filesystem, bad flags).
+- **0**: success (HTTP 2xx), unless a followed job failed.
+- **1**: any failure: a followed job that failed or was cancelled, a non-2xx response (`request failed: HTTP <status>` on stderr), a connection or file error (unreadable or invalid JSON file, a file over 4 MiB, unknown DataBridge stage), or a `checkpoint seal` precondition failure (volume not found or not a filesystem, bad flags).
 - **2**: command-line usage error reported by clap (missing required argument, `--limit` outside 1-1000, conflicting flags).
 - **3**: `checkpoint seal` only: the completion marker or preset check failed; nothing was created and a JSON `{"sealed": false, "refused": true, ...}` is printed.
 - **4**: `checkpoint seal` only: the snapshot is sealed but pruning an older one failed for a reason other than a lock.
