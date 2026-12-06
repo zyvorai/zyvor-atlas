@@ -16,14 +16,16 @@ Implemented:
   `migrations-postgres/` Postgres dialect) — axum 0.8 REST + `tonic` gRPC; async **job engine**.
 - **Pluggable backends** behind `StorageDriver`, each with a `fake`/`real` `DriverMode` (fixture-only
   by default, zero external dependency): Ceph (`ceph`/`rbd` CLI), **NFS** (`showmount`/`df`),
-  **ZFS** (local `zpool`/`zfs list`) and read-only **Longhorn** — plus a live K8s driver. Real drivers
+  **ZFS** (local `zpool`/`zfs list`) and **Longhorn** (`docs/LONGHORN.md`; its write path is unit-tested
+  only and `POST /volumes` still provisions a PVC) — plus a live K8s driver. Real drivers
   never fabricate data; they propagate a real error when the target is unreachable. Discovery worker
   → inventory. **Object storage defaults to Ceph RGW** (`bkd_ceph_lab`, Rook `ObjectBucketClaim`);
   any S3-compatible endpoint (MinIO, Garage, AWS, ...) is usable as a
   bring-your-own backend via the generic `atlas-driver-rgw::S3Target` client — see `docs/RUSTFS.md`
   for the history of Atlas's now-removed first-party RustFS product integration (Helm chart, admin
-  proxy, console pages, drive/instance install jobs) and what replaced it. CI gates run on the lab
-  host via `scripts/ci-remote.sh` (never locally).
+  proxy, console pages, drive/instance install jobs) and what replaced it. GitHub Actions runs CI on
+  GitHub-hosted runners only; manual gates run on the lab host via `scripts/ci-remote.sh` (never
+  locally; see `docs/CI_RUNNERS.md`).
 - **Raw disk provisioning** (`docs/DISKS.md`): Disks console page + `GET /zfs/devices`,
   `GET /ceph/nodes/{node}/devices` pickers, `POST /zfs/pools/from-device` (with explicit
   `wipe_existing`) and `POST /ceph/devices`. **ZFS verified live on a real disk** (wiped a stale Ceph
@@ -44,8 +46,8 @@ Implemented:
   rather than scoring on stale/missing telemetry (>15 min old). All four are also exposed as MCP
   tools (`crates/atlas-gateway/src/mcp.rs`, `mcp` feature) for agent-driven ops.
 - **React console** embedded in the gateway (HTTPS, login, Observatory, Ceph page, Ops Advisor).
-  UI identity: **Soundings** bathymetric system — see `docs/ATLAS_UI_CONTRACT.md`
-  and `crates/atlas-gateway/ui/src/atlas-soundings.css`.
+  UI design system: `crates/atlas-gateway/ui/src/design/` (tokens `--a-*`), policy in
+  `docs/ATLAS_UI_CONTRACT.md`.
 - `deploy/rook-ceph-lab/` (single-node overlay + day-2 ops scripts), `deploy/k8s/` ceph deployment,
   `deploy/postgres-lab/`, and a Helm chart (`deploy/helm/atlas/`, `database.kind: sqlite|postgres`)
   for production rollout.
@@ -68,6 +70,13 @@ Implemented:
   source's `database` is `CDB/PDB`. The Ceph gateway image (`Dockerfile.ceph`) now
   builds with `mongodb`/`sqlserver`/`oracle`/`kafka-lag` features to match the fake/k8s image.
   See `docs/DATABRIDGE.md` + `deploy/databridge/`.
+
+**Authentication** (`docs/CONFIGURATION.md`): the gateway refuses to start when a REST, HTTPS or gRPC
+listener is not on loopback and authentication is off; with it on, `ATLAS_JWT_SECRET` (32+ bytes,
+`ATLAS_JWT_SECRET_PREVIOUS` held to the same check) and `ATLAS_ADMIN_PASSWORD` (12+ characters) are
+required. There is no built-in admin password, the gateway images set `ATLAS_AUTH_REQUIRED=1`, and the
+Helm chart does not render with `authRequired=false`. Not in any release yet (published 0.13.4 images
+predate it). Upgrade checklist: `docs/DEPLOYMENT.md`.
 
 Day-2 operations added (slices, all fake-first tested): control-plane durability (job recovery, graceful
 shutdown, self-state backup, deep readyz/livez), alerting maturity (ack/silence + job/CDC/quota rules,
@@ -97,15 +106,18 @@ fabricating data. The same object measures scheduler queue time (`block_rq_inser
 **Atlas Native maps** (`atlas_native_io.bpf.c` ABI): a userspace-filled PID set of the native
 binaries, per-(device, op, cgroup) kernel aggregates and a ≥5 ms slow-I/O ring buffer, pinned under
 `/sys/fs/bpf/atlas/native` (`/io/native`, `atlasctl io native`) — verified live against a real
-six-process native cluster. NFS/ZFS/io_uring programs and the cgroup→volume map are still
-contracts only.
+six-process native cluster. NFS/ZFS/io_uring probes are scaffolding with best-effort attach, not
+verified on a live host; the cgroup→volume map has an API (`/io/cgroup`).
 
 **atlas-native filesystems** (`docs/NATIVE_FS.md`): POSIX files and directories in the native
 cluster's replicated catalog (inodes, hard links, rename, setattr/truncate, symlinks, special files, extended attributes; per-filesystem extent grid),
 file data on the same copy-on-write extents as block volumes, metadata-only snapshots (read-only,
 `<fs>@<snap>`) and clones. `atlas-native-mount` (`crates/atlas-native-fuse`, `fuse` feature, Linux)
 mounts them through FUSE with leader failover, TTL attribute/name caching, write-back and
-read-ahead; close-to-open consistency across mounts. The gateway serves them as `filesystem`
+read-ahead; close-to-open consistency across mounts (a `stat` that opens nothing may be old for up to
+`--ttl-ms`). `O_APPEND` writes are replicated append commands, so native mounts do not overwrite each
+other's appends; limits (NFS/SMB clients, older mounts, a partly upgraded cluster, large writes) are in
+`docs/NATIVE_FS.md#appends`. The gateway serves them as `filesystem`
 volumes `vol_native_fs_<id>` (create/snapshot/clone/restore/delete via `atlasctl create-volume
 --backend bkd_native --kind filesystem`). pjdfstest (12 suites, 8565 tests), git clone + fsck and
 snapshot/clone isolation verified over FUSE on the lab. Scaling limit: one Raft group whose
@@ -248,7 +260,11 @@ integrations beyond the gRPC surface.
   fake/real, read-only discovery plus guarded external-disk lifecycle (`ops.rs`); pure parsing in `parse.rs` is tested on recorded plists on any OS); see `docs/MACOS.md`.
 - `crates/atlas-mac-agent` — per-Mac read-only HTTP agent (bin `atlas-mac-agent`) serving `RemoteMacosDriver`
   (`ATLAS_MACOS_AGENTS` on the gateway); see `docs/MACOS.md`.
-- `crates/atlas-driver-weka` — read-only WEKA discovery over its REST API (`ATLAS_WEKA_ENABLE`, fake/real).
+- `crates/atlas-driver-weka` — WEKA over its REST API (`ATLAS_WEKA_ENABLE`, fake/real): discovery, plus
+  filesystem create/delete in the driver.
+- `crates/atlas-driver-longhorn`, `atlas-driver-san` (iSCSI), `atlas-driver-cloudblock` — further
+  drivers; SAN and cloud block are experimental (`docs/STATUS.md`).
+- `crates/atlas-native-ublk` — userspace block device for native volumes (`docs/NATIVE_UBLK.md`).
 - `crates/atlas-driver-k8s` — `kube-rs` read-only StorageClass/PVC/PV listing.
 - `crates/atlas-inventory` — read/upsert model against `sqlx::AnyPool` (SQLite or Postgres); also
   DB-backed rate-limit counters (`rate_limit.rs`).
@@ -293,6 +309,9 @@ cargo run -p atlasctl -- --base-url http://127.0.0.1:5110 health
 Live K8s path (needs KUBECONFIG): `atlasctl storage-classes`.
 
 ## Deploy script gotchas
+
+- **Rolling back across a migration needs the pre-upgrade database backup** (`scripts/gateway-db.sh`,
+  `docs/DAY2.md`); `deploy-remote.sh --rollback` refuses and changes nothing.
 
 - **`scripts/deploy-ceph-gateway-remote.sh` no longer restarts `atlas-gateway-ceph`
   unconditionally.** It used to run `kubectl rollout restart` after every `kubectl apply`,

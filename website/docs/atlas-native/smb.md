@@ -71,8 +71,8 @@ smbclient //<service-ip>/team -U alice
 The chart adds a ConfigMap with the shares, the users Secret (or uses `existingSecret`), a
 single-replica Deployment (`Recreate`, privileged for `/dev/fuse` and for `smbd` to switch to each
 user's uid) and a Service on 445. The supervisor reaches the storage nodes with the release's API
-token; with `httpTls.enabled` the mounts trust the Secret's `ca.crt`. `httpTls.requireClientCert`
-is not supported yet. `smb.mountArgs` (default `--cache-leases`) is passed to every mount.
+token; with `httpTls.enabled` the mounts trust the Secret's `ca.crt`. With `httpTls.requireClientCert` the chart also needs a client certificate for the gateways: `httpTls.client.existingSecret` (`tls.crt`/`tls.key`, signed by the CA in the `httpTls` Secret's `ca.crt`) or `httpTls.client.certManager.enabled` with an `issuerRef` for that CA; without one the render fails. The certificate is passed to every mount as
+`--identity-file`. See [`NATIVE_NODE.md`](./node.md#client-certificates-for-the-gateways). `smb.mountArgs` (default `--cache-leases`) is passed to every mount.
 `smb.users.list` takes the user list inline and renders it into a Secret, so the passwords end up
 in the Helm release; prefer `existingSecret`. Changing the shares replaces the pod.
 
@@ -114,7 +114,7 @@ in the Helm release; prefer `existingSecret`. Changing the shares replaces the p
 - **Appends from several writers.** An SMB client sends a write at an offset, normally one it chose
   from the size it last saw, so SMB clients (or an SMB client and a native mount) appending to one
   file can overwrite each other; native mounts appending among themselves do not
-  ([Appends](filesystem.md#appends)). What Samba does with an append-only handle has not been tested.
+  ([Appends](./filesystem.md#appends)). What Samba does with an append-only handle has not been tested.
 - Throughput is bounded by the gateway pod's single FUSE mount per share.
 
 ## Verification

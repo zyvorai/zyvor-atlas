@@ -32,6 +32,12 @@ with `atlas-native-mount`; the Atlas gateway creates, snapshots and clones files
 - Hard links, `rename` (including over an existing entry, across directories, and refusing to move a
   directory into itself), `setattr` (mode, owner, size, times) and `truncate` follow POSIX. Shrinking
   a file drops the extents past the new end and trims the extent that straddles it.
+- **Setgid directories** work as on Linux: a node made in a directory with the setgid bit (by any
+  client: a FUSE mount and so NFS and SMB, the S3 gateway, or `POST …/entries`, whose `gid` is then
+  replaced) gets the directory's group, and a new subdirectory is setgid too. Hard links and renames
+  keep a node's group. The leader decides this when it proposes the create, so it takes effect once
+  the metadata nodes run a build that has it (nodes created before keep their group), and a
+  mixed-version cluster applies every create identically. Clients need no upgrade.
 - File data is written through the extent path the volumes use, on the filesystem's own grid
   (`extent_bytes`, chosen at create time): a write covering part of an extent rewrites that extent
   with the old bytes merged in; never-written ranges are holes and read as
@@ -175,6 +181,11 @@ modes and ownership.
   503s and unreachable nodes until `--retry-secs` runs out. Creates reuse their `op_id` and writes
   are absolute, so retrying after an ambiguous failure cannot apply twice; a remove that finds the
   entry already gone after such a failure counts as done.
+- **A hung node**: a node that leaves a request unanswered for 5 s, does not answer a status
+  request either, while other nodes say they lead every metadata group, is given up on, and the
+  request goes to them as after a lost reply. The deposed leader cannot commit what it was asked
+  (its term is over). A node that is only slow answers the status request and is waited for, up to
+  the request timeout of 60 s; so is any node while no other leads, and with a single endpoint.
 - **Write-back**: sequential writes to an open file are buffered per inode and sent when the buffer
   fills, on `fsync`/close, and before a read, truncate or unlink of that file; `getattr`
   already reports the buffered and in-flight size. Full runs go out in the background,
@@ -305,11 +316,16 @@ A write that fails because data nodes have no room is retried like one that find
 since space may be freed meanwhile, but only for a short grace (`--full-grace-secs`, 3 by default)
 once the cluster has said it has no room (`"cluster_full": true` in the 503 body), not for the whole
 `--retry-secs`. The call then fails with `ENOSPC` (an older client reports `EIO` and keeps retrying
-for `--retry-secs`). If an earlier attempt of the same call had an unknown outcome (a lost reply,
-or a 503 other than `no_space`, such as a timed-out proposal), the call reports `EIO` instead, since
-it may have taken effect before the cluster filled; the client cannot tell a stopped replica's plain
-`unavailable` from a timed-out proposal, so it treats both as unknown. Too few replicas for another reason stays `EIO` and is retried for the full
-window.
+for `--retry-secs`). If an earlier attempt of the same call had an unknown outcome (a request that
+was sent and not fully answered, or a 503 other than `no_space` and `no_replicas`, such as a
+timed-out proposal), the call reports `EIO` instead, since it may have taken effect before the
+cluster filled; the client cannot tell a stopped replica's plain `unavailable` from a timed-out
+proposal, so it treats both as unknown. A metadata node that cannot be connected to was sent
+nothing, so one that is down does not change the answer. Too few replicas for a reason other than
+space is code `no_replicas`, refused before anything is proposed: it is retried for the full window
+and then reported as `EIO`. Whether a write lacked room is judged by what its own placement found,
+so another write that succeeds on a nearly full node meanwhile does not change that. Upgrade
+metadata nodes and clients for `no_replicas`; an older client treats it like `unavailable`.
 
 A metadata replica whose disk fills up stops, and answers a change with the same `no_space` code
 (HTTP 503), so the client tries the other metadata nodes: while a quorum of them has room, calls
@@ -425,7 +441,10 @@ writes continue at the new end.
 
 **Unmount and crashes.** Unmounting sends what is still buffered and logs an error for every file
 with a loss that no `fsync` reported (`lost writes were never reported to an fsync`); `umount`
-itself cannot return it. Each failed send of buffered bytes is also logged when it happens,
+itself cannot return it, but `atlas-native-mount` then exits with a failure status. A mount started
+with `--control-stdio` also takes a `flush` request on standard input, which stores what is
+buffered and switches the mount to write through for the rest of its life (the CSI node plugin
+uses it before detaching a volume still in use, [`NATIVE_CSI.md`](./csi.md)). Each failed send of buffered bytes is also logged when it happens,
 with inode, offset, length and errno. The record of failures lives in the mount process: after a
 restart or crash it is gone, together with any buffered bytes (open descriptors then fail with
 `ENOTCONN`). For files that no handle has open, at most 16384 unreported failures are kept; the
@@ -473,7 +492,8 @@ once, taking nothing from open handles.
   third of `--session-ttl-ms`; the session holds its locks. Closing a file drops its process's
   locks on it, unmounting closes the session, and a mount that dies (or loses the cluster for a
   whole TTL) has its session expired by the metadata leader and its locks released. A mount whose
-  session expired under it logs the loss and starts a new session on its next lock. `flock`
+  session expired under it logs the loss and starts a new session on its next lock, or, with
+  `--cache-leases`, on its next read that asks for a lease. `flock`
   reaches the cluster as a whole-file lock, as on Linux NFS, so it conflicts with `fcntl` locks
   on the same file. `F_SETLKW` polls the leader (10–250 ms backoff) while it waits; at most
   `--fuse-threads` − 1 waits run at once, more fail with ENOLCK, so waiters never take the
@@ -799,6 +819,8 @@ everything paged.
 
 Engine-level create rates without FUSE or HTTP (`crates/atlas-native/tests/metadata_bench.rs`, one
 host, tmpfs) are ~9k/s from one proposer and ~12k/s from eight on a 3-voter group at 20k files.
+The bench runs only in release builds: with debug assertions every command serializes the whole
+catalog, so a run of the default size takes hours.
 The table below predates pipelined replication and the catalog store.
 
 Measured 2026-10-04, file creates through the node API with 16 concurrent clients on a 3-node

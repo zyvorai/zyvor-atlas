@@ -52,7 +52,8 @@ mount -t nfs -o vers=3,mountproto=tcp <service-ip>:/team-share /mnt/team-share
 The chart adds a ConfigMap with the exports, a single-replica Deployment (`Recreate`, privileged
 for `/dev/fuse`), and a Service on 2049, plus 111 (rpcbind), 20048 (mountd) and 32803 (NLM) with
 v3. The supervisor reaches the storage nodes with the release's API token; with `httpTls.enabled`
-it trusts the Secret's `ca.crt`. `httpTls.requireClientCert` is not supported yet.
+it trusts the Secret's `ca.crt`. With `httpTls.requireClientCert` the chart also needs a client certificate for the gateways: `httpTls.client.existingSecret` (`tls.crt`/`tls.key`, signed by the CA in the `httpTls` Secret's `ca.crt`) or `httpTls.client.certManager.enabled` with an `issuerRef` for that CA; without one the render fails. The certificate is passed to every mount as
+`--identity-file` (certificate, then key). See [`NATIVE_NODE.md`](./node.md#client-certificates-for-the-gateways).
 `nfs.mountArgs` (default `--cache-leases`) is passed to every mount.
 
 Changing the exports changes the ConfigMap checksum and replaces the pod.
@@ -99,7 +100,7 @@ Changing the exports changes the ConfigMap checksum and replaces the pod.
 - **Appends from several writers are not safe.** NFS has no append: a client sends each write at an
   offset it chose from the size it last saw, so two NFS clients (or an NFS client and a native
   mount) appending to one file can overwrite each other. Native mounts appending among themselves
-  do not ([Appends](filesystem.md#appends)).
+  do not ([Appends](./filesystem.md#appends)).
 - Throughput is bounded by the gateway pod's single FUSE mount per export.
 
 ## Verification

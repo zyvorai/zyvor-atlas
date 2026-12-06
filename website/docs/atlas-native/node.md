@@ -276,6 +276,40 @@ Limits:
 `deploy/native/writeback-error-lab.sh` runs `tests/writeback_errors.rs` against real kernel
 writeback errors (a device-mapper target that fails chosen blocks; needs sudo on a lab host).
 
+### A replaced or wiped data disk
+
+A device never shrinks, so one that is shorter than what the catalog refers to on it (its replicas
+and free space) was replaced, wiped or cut short. The leader notices before its first write to the
+device in a term, on an append that lands in space already in use, or when it probes devices. It
+logs it, lists the device under `awaiting_rejoin` in the node's status, and writes nothing more to
+it. The other nodes take the writes if placement allows; with as many data nodes as replicas,
+writes fail (`no_replicas`) until a device is rejoined.
+
+It is not rejoined by itself: an empty directory is also what a disk that failed to mount looks
+like, with the data still on it. Check that first. If the old contents are gone, on the current
+leader:
+
+```
+POST /v1/data-nodes/{node}/devices/{index}/rejoin
+```
+
+The device is lengthened (sparsely) past everything referred to, offered writes again, and the
+extents with a part on it are checked and rebuilt from the other copies before the call returns.
+Nothing on it is trusted: added space reads as zeros and every copy is checked against its
+checksum. The reply has `groups` (per metadata group: `length_before`, `length`, `repair`;
+`repair.unrecoverable` counts extents with no good copy left) and `led_elsewhere`.
+
+Limits:
+
+- With several metadata groups, repeat the call on the leader of each group in `led_elsewhere`.
+  Each group knows only its own space: one with nothing on the device does not notice that it was
+  replaced, and its appends can make the device long enough again before another group looks.
+- Only the length is checked. A disk replaced by another one that is at least as long (an old
+  copy, say) is not noticed here; reads still reject whatever does not match its checksum, and
+  scrub repairs it.
+- Data nodes must be upgraded to be lengthened; the call fails against an older one.
+- Covered by tests on files in temporary directories only; no real disk has been replaced.
+
 ### Full data disks
 
 A data node records the highest term it has accepted before it accepts a write under it, normally
@@ -434,7 +468,7 @@ for `cold_after_secs` to object storage, freeing their space on the data nodes:
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `store` | required | `{"s3": {endpoint, bucket, access_key_file, secret_key_file, region?}}` for Ceph RGW (the default in the Helm chart, through an ObjectBucketClaim) or any S3-compatible store, through `atlas-driver-rgw::S3Target`; needs a build with the `s3` feature, which the image has. `{"dir": {"path"}}` uses a directory every metadata node mounts. |
-| `prefix` | `atlas-native/` | Each group's objects go under `<prefix>g<N>/extents/<extent id>`. Clusters sharing a bucket need different prefixes. |
+| `prefix` | `atlas-native/` | Each group's objects go under `<prefix>g<N>/extents/<extent id>.<upload id>`. Clusters sharing a bucket need different prefixes. |
 | `cold_after_secs` | 30 days | An extent is cold once this long has passed since it was written and since it was last read. Reads are tracked in the leader's memory: a new leader counts every extent as read when it took over. |
 | `interval_secs` | 3600 | Time between tiering passes; 0 tiers only on `POST /v1/tier`. |
 | `bytes_per_sec` | 64 MiB | Upload rate cap per group; 0 is unlimited. |
@@ -446,6 +480,12 @@ How it works:
   records the object key on the extent and frees its replicas or shards. Each pass first deletes
   objects under the group's prefix that no extent references, such as an upload whose commit
   never happened.
+- **Leader changes.** Every upload has an object key of its own, and its commit is refused once
+  the uploader's term has passed. The orphan sweep deletes only after a quorum has confirmed,
+  after the listing, that the sweeping replica still leads, so a leader that has been deposed
+  without noticing cannot delete what its successor tiered (`tests/tiering_failover.rs`).
+  Replicas of an earlier build have none of this: while a metadata cluster runs mixed builds, set
+  `interval_secs` to 0 and do not call `POST /v1/tier`.
 - **Reads and writes.** Reads of a tiered extent fetch its object and verify the extent's SHA-256.
   Any metadata replica can serve them, with no data node involved. Writes to a tiered range
   install new extents on the data nodes as usual, and a partial write reads the rest of the
@@ -497,6 +537,7 @@ leading the group; resubmit them to the new leader. `GET /v1/transfers/{id}` rep
 | `GET /readyz` | no | 200 once every metadata group has a known leader (metadata role; a non-voter waiting to be added counts as ready) or the data node is serving; 503 otherwise, including after a fatal storage error, while a restart is wanted, and when no data device accepts writes. |
 | `GET /metrics` | no | Prometheus text: Raft/transport, engine (including `atlas_native_client_sessions` and `atlas_native_file_locks`), data node (including `atlas_native_data_device_failed`), storage failures (`atlas_native_restart_required`, `atlas_native_failed_without_restart`, `atlas_native_failure_restarts`, `atlas_native_metadata_failed`, `atlas_native_replica_stopped`), `atlas_native_{repair,gc}_{runs,errors}_total`, `atlas_native_client_sessions_expired_total` and `atlas_native_cache_leases{group}` (cache leases this node holds out as a group leader). |
 | `GET /v1/status` | yes | Raft role/term/leader/indexes and voter flag (`metadata`, group 0; `metadata_groups` lists `{group, leader, ...}` for every group), `layout` (`extent_bytes`, `replicas`), per-data-node health, last repair result, data-node fence and failed devices, `failures` (components failed until a restart, their `reason`, and whether a restart is wanted), `restarts_counted`, `gpu_io` (a startup GPU/GDS capability probe, files only and unverified on real GPU hardware: [`NATIVE_GPU.md`](https://github.com/zyvorai/zyvor-atlas/blob/main/docs/NATIVE_GPU.md)). |
+| `POST /v1/data-nodes/{node}/devices/{index}/rejoin` | yes | Accept a replaced or wiped data device back, in the groups this node leads ([A replaced or wiped data disk](#a-replaced-or-wiped-data-disk)). Needs cluster-wide rights. |
 | `GET /v1/volumes` | yes | Volumes in the applied catalog. |
 | `POST /v1/volumes` | yes | `{"name": "...", "size_bytes": N, "id"?: "..."}` → 201 `{"id": "..."}`. An optional client-chosen `id` (1–64 of `[A-Za-z0-9-]`) makes the create idempotent: repeating it with the same parameters is a no-op, different parameters get 409. |
 | `DELETE /v1/volumes/{id}` | yes | 204. |
@@ -519,7 +560,8 @@ leading the group; resubmit them to the new leader. `GET /v1/transfers/{id}` rep
 | `/v1/fs/...`, `/v1/fs-snapshots/...` | yes | Filesystems, inodes, file data and filesystem snapshots/clones: see `docs/NATIVE_FS.md`. |
 
 Errors are JSON `{"error": "...", "code": "...", "leader": ...}`; `code` is a stable machine-readable
-reason (`not_found`, `exists`, `invalid`, `read_only`, `not_leader`, `unavailable`, …). A mutation sent
+reason (`not_found`, `exists`, `invalid`, `read_only`, `not_leader`, `unavailable`, `no_space`,
+`no_replicas` — too few data nodes to place a write on, found before anything was proposed — …). A mutation sent
 to a follower returns **421** with the leader's node id in `leader` (null while unknown). Status codes: 400 bad request, 401 missing or
 invalid token, 403 `forbidden` (a [scoped token](#api-tokens) whose roles or limits do not cover
 the request), 404 unknown volume/snapshot/route (or no metadata role), 409 rejected by the state
@@ -775,6 +817,63 @@ every pod name as a SAN), optional HTTPS with client-certificate auth, and a `Se
 its [README](https://github.com/zyvorai/zyvor-atlas/blob/main/deploy/helm/atlas-native/README.md). `deploy/native/helm-live-check.sh <repo> <tag>`
 installs it with both TLS layers on a throwaway PKI and verifies auth refusals, unaligned I/O,
 leader-pod failover and that an unchanged `helm upgrade` restarts nothing.
+
+#### Client certificates for the gateways
+
+With `httpTls.requireClientCert=true` every `/v1/*` request needs a client certificate signed by
+the `ca.crt` of the `httpTls` Secret, so the NFS, SMB, S3, CSI and replication gateways must
+present one. The chart wires a shared identity into all of them (each gets `--identity-file` for
+the certificate and then for the key; the NFS and SMB supervisors pass it to every
+`atlas-native-mount`, the CSI node plugin to its mounts):
+
+```yaml
+httpTls:
+  enabled: true
+  existingSecret: node-http-tls      # tls.crt, tls.key, ca.crt
+  requireClientCert: true
+  client:
+    existingSecret: gateway-client   # tls.crt + tls.key, "client auth", signed by that ca.crt
+    # or let cert-manager issue it (the issuer of the CA behind ca.crt):
+    # certManager: { enabled: true, issuerRef: { name: atlas-ca, kind: Issuer } }
+replication:
+  target:
+    clientSecret: dr-client          # only when the other cluster also requires one
+```
+
+`httpTls.client.existingSecret` wins over `certManager`; with neither, `helm template` fails
+naming the value, and so does `requireClientCert` without `httpTls.enabled` once a gateway is
+enabled. `/healthz`, `/readyz` and `/metrics` stay open, so the node probes and the
+ServiceMonitor need no change. The cluster's Raft/data TLS (`tls.*`) is separate and unchanged. If a
+mount also uses `--direct-reads`/`--direct-writes` against data nodes that use mTLS, its
+`--identity-file` must be valid for both listeners.
+
+The `ca.crt` of the `httpTls` Secret is both what the gateways trust for the server certificate
+and what the nodes verify client certificates against (put two CAs in it to separate them). The
+gateways dial each pod by name, so the server certificate needs a DNS SAN for every
+`<fullname>-<n>.<fullname>.<namespace>.svc.<clusterDomain>`, not only the API Service.
+
+**Renewing certificates.** Every gateway reads its client certificate when it starts, and the
+nodes read their server certificate and client CA when they start. Updating the Secret (including
+a cert-manager renewal) changes nothing in a running process, so restart the gateways after each
+renewal, before the old certificate expires. For CSI, a restarted controller and mounts made
+afterwards use the new files, but each existing mount keeps the old certificate until its
+consuming pod is restarted. Do not rely on a running gateway to show that its certificate is still
+good: a node refuses an expired certificate in a full TLS handshake, but accepts a resumed TLS
+session that was opened before the expiry. Gateways therefore keep working past it and then all
+fail at once when the nodes restart.
+
+Check it without a cluster: `scripts/helm-native-mtls-check.sh` renders the chart and asserts that
+every gateway gets the identity flags and Secret volume, that the cert-manager `Certificate` is
+rendered and that the refused value combinations are refused. The client side is tested in process
+(`crates/atlas-native-fuse/tests/mtls.rs`: a node requiring client certificates accepts the
+two-file, combined and key-first identities and refuses none or a foreign CA). To check it on a
+cluster, install with `deploy/native/helm-live-check.sh`'s flags plus `s3.enabled` and
+`httpTls.client.existingSecret` on a throwaway PKI whose server certificate also names every pod
+(that script's own does not), and `aws s3 ls` through the Service. It has not been run on
+Kubernetes. It was run with the rendered arguments and mounts of the chart in plain podman
+containers: S3, SMB, CSI (controller and node publish) and replication to a second cluster worked
+with the identity and were refused without it; the NFS gateway mounted its export, but NFS-Ganesha
+does not start in a rootless container, so NFS clients were not tried.
 
 ## Smoke test
 

@@ -32,7 +32,7 @@ This is the customer-facing onboarding guide — how to access the product, your
 - **Web:** "Storage Center" React console served from the gateway binary at `http://127.0.0.1:5110/` (local `make run`), or `http://:30511/` on a Ceph-mode NodePort deploy.
 - **CLI:** `atlasctl` headless REST client — `cargo run -p atlasctl -- ` (health, ready, discover, pools, volumes, snapshots, backups, buckets, tenants, tokens, ceph-status …); global flags `--base-url` (`ATLAS_BASE_URL`) and `--token` (`ATLAS_TOKEN`).
 - **API:** REST base `/api/atlas/v1/...` (all JSON); a `tonic` gRPC edge (`atlas.v1.AtlasStorage`) on `ATLAS_GRPC_ADDR` (`:5111`, NodePort 30512) with server-streaming `WatchJob`; async writes return `202 + job_id`, streamable over SSE at `/api/atlas/v1/jobs/{id}/watch`.
-- **Login:** Auth is off by default for a loopback-only dev gateway (actor is `anonymous`); listening beyond loopback, as the container images do, requires it. Set `ATLAS_AUTH_REQUIRED=1` to require an HS256 JWT (`Authorization: Bearer `); mint one via `POST /api/atlas/v1/auth/tokens`.
+- **Login:** Auth is off by default for a loopback-only dev gateway (actor is `anonymous`); listening beyond loopback, as the container images do, requires it. With `ATLAS_AUTH_REQUIRED=1` set `ATLAS_JWT_SECRET` and `ATLAS_ADMIN_PASSWORD` (there is no built-in password), sign in as `admin`, and send the HS256 JWT as `Authorization: Bearer`; an admin mints more via `POST /api/atlas/v1/auth/tokens`.
 - **Needs:** A Ceph (RBD/CephFS/RGW), NFS, ZFS, or Longhorn backend. For evaluation you need no cluster at all — run the fake driver with `ATLAS_CEPH_DRIVER_MODE=fake` (this is what `make run` does).
 
 **Your first workflows**
@@ -48,18 +48,14 @@ This is the customer-facing onboarding guide — how to access the product, your
 - **Register an NFS or ZFS backend**
   1. `POST /api/atlas/v1/backends` with `{ "name": "nas-1", "backend_type": "nfs", ... }` — Atlas instantiates the driver and discovers it immediately (not just a catalog row).
   1. Confirm with `GET /api/atlas/v1/backends`; filter pools by `GET /api/atlas/v1/pools?backend=`.
-  1. **Honest status**: NFS and ZFS are architecture-proof drivers today — they exist to show a
-     non-Ceph backend flows through the same discovery → inventory → REST/gRPC/UI surface as Ceph,
-     not to talk to a real NFS/ZFS host yet. Registration always succeeds and always reports the
-     same deterministic capacity fixture (8 TB / 30% used) regardless of what server/exports you
-     give it — it never actually runs `showmount`/`df` or `zpool list`/`zfs list` against it. Real
-     capacity/volume discovery for these two backends is not implemented; only Ceph is backed by
-     the real driver. **Object buckets** default to Ceph RGW (via `ObjectBucketClaim`); bucket
+  1. **Honest status**: NFS and ZFS run in `fake` mode by default (the same deterministic capacity
+     fixture whatever server or exports you give it). `ATLAS_NFS_DRIVER_MODE=real` /
+     `ATLAS_ZFS_DRIVER_MODE=real` run `showmount`/`df` and `zpool`/`zfs` and return real errors when
+     the target is unreachable; neither is production-supported. **Object buckets** default to Ceph RGW (via `ObjectBucketClaim`); bucket
      create/delete and object PUT/GET/DELETE/list/presigned-URLs are real, signed S3 calls against
-     it. **Longhorn** has a real, signed read path (node
-     disk capacity, volume health via its Kubernetes CRDs) but no native write path of its own —
-     PVC provisioning for it goes through the existing Kubernetes StorageClass path, not this
-     driver.
+     it. **Longhorn** discovery reads its Kubernetes CRDs;
+     its driver's write path is unit-tested only and has not run on a live Longhorn cluster, and
+     `POST /volumes` provisions a PVC through its StorageClass.
 - **Provision a volume by intent**
   1. `POST /api/atlas/v1/volumes` with `{ "tenant_id": "...", "name": "billing-db-root", "size_bytes": 3221225472, "kind": "block", "policy": "database", "owner": {...} }` → `202 + job_id`.
   1. Poll `GET /api/atlas/v1/jobs/{id}` (or watch SSE at `/api/atlas/v1/jobs/{id}/watch`) until `succeeded`.

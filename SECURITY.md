@@ -5,15 +5,15 @@
 
 ## Supported versions
 
-Atlas is pre-1.0: only the latest tagged release (currently `v0.5.0`) and `main` receive security
-fixes. There is no long-term-support line yet — upgrade to the latest tag to stay covered. See
+Atlas is pre-1.0: only the latest release and `main` receive security
+fixes. There is no long-term-support line yet — upgrade to the latest release to stay covered. See
 [CHANGELOG.md](CHANGELOG.md) for what changed between releases.
 
 ## Reporting a vulnerability
 
 Please **do not** open a public GitHub issue for security vulnerabilities.
 
-Preferred: use [GitHub's private vulnerability reporting](https://github.com/zyvorai/atlas/security/advisories/new)
+Preferred: use [GitHub's private vulnerability reporting](https://github.com/zyvorai/zyvor-atlas/security/advisories/new)
 for this repository (Security tab → Report a vulnerability).
 
 Alternative: email **[sales@zyvor.dev](mailto:sales@zyvor.dev)** with a description of the

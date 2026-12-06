@@ -21,7 +21,7 @@ Always document hosts as `<host>` — never paste lab IPs into customer runbooks
 - Mint tokens: `POST /api/atlas/v1/auth/tokens`, or paste into the rail **key** icon.
 - Local users: **GOVERNANCE → Access → Create user**.
 - CLI: `--token` / `ATLAS_TOKEN`; API base `/api/atlas/v1/...`.
-- Unauthenticated: `/health`, `/metrics`.
+- No token needed: `/health`, `/livez`, `/readyz`, `/doctor`, `/version`. `/metrics` needs a bearer token when auth is on.
 
 ## Install sketch
 

@@ -45,7 +45,7 @@ enabled, external-snapshotter sidecars, leader-elected), a node DaemonSet (atlas
 node-driver-registrar), the StorageClass `atlas-native-fs`, and the VolumeSnapshotClass
 `atlas-native-fs`. Both plugins reach the storage nodes through their per-pod DNS names with the
 release's API token Secret; with `httpTls.enabled` they trust the Secret's `ca.crt` (only that key
-is mounted). `httpTls.requireClientCert` is not supported with the CSI driver yet.
+is mounted). With `httpTls.requireClientCert` the chart also needs a client certificate for the gateways: `httpTls.client.existingSecret` (`tls.crt`/`tls.key`, signed by the CA in the `httpTls` Secret's `ca.crt`) or `httpTls.client.certManager.enabled` with an `issuerRef` for that CA; without one the render fails. Controller and node plugins take it as `--identity-file`; the node plugin hands it on to every `atlas-native-mount`. See [`NATIVE_NODE.md`](./node.md#client-certificates-for-the-gateways).
 
 The node plugin runs privileged with `/dev/fuse` and the kubelet directory mounted
 `Bidirectional`, so the FUSE mounts it makes are visible to the kubelet and the pods.
@@ -95,15 +95,16 @@ mount at another endpoint or credential.
   first attempt made; the same snapshot name on a different source volume is AlreadyExists.
 - **Deletes** of a missing volume or snapshot succeed. Clones keep their own references to the
   shared extents, so deleting a source volume or snapshot never affects its clones.
-- **Publish** spawns `atlas-native-mount --fs <id> --allow-other [--read-only] <target>` (the
-  connection flags pass file paths only, never the token itself) and waits up to
+- **Publish** spawns `atlas-native-mount --fs <id> --allow-other --control-stdio [--read-only]
+  <target>` (the connection flags pass file paths only, never the token itself) and waits up to
   `--mount-timeout-secs` (30) for the target to appear in `/proc/self/mountinfo`. Publishing a
-  healthy mounted target again is a no-op; a target whose FUSE process is gone (`ENOTCONN`) is
-  unmounted and mounted again.
-- **Unpublish** unmounts with `umount2(2)` (falling back to a lazy unmount), reaps the mount
-  process, and removes the target directory. It does not use `fusermount3 -u`: Ubuntu's AppArmor
-  profile for `fusermount3` refuses unmounts under the kubelet root even from a privileged
-  container (found on the lab).
+  healthy mounted target again is a no-op. A target whose FUSE process has exited, or whose mount
+  answers `ENOTCONN` when asked past the kernel's attribute cache, is unmounted and mounted again;
+  any other failure to answer (an unreachable cluster) leaves a live mount alone.
+- **Unpublish** unmounts with `umount2(2)`, waits for the mount process to exit, and removes the
+  target directory; see below for a volume still in use. It does not use `fusermount3 -u`: Ubuntu's
+  AppArmor profile for `fusermount3` refuses unmounts under the kubelet root even from a
+  privileged container (found on the lab).
 - **Restarting a node plugin pod breaks the mounts it made.** The FUSE processes are its
   children, so a DaemonSet rollout or plugin crash leaves the pods on that node with
   `Transport endpoint is not connected` until they are restarted; the replacement plugin then
@@ -111,13 +112,47 @@ mount at another endpoint or credential.
   `updateStrategy: OnDelete` (`csi.node.updateStrategy`): a chart upgrade doesn't roll it; drain
   a node, then delete its plugin pod to pick up a new image.
 
+## Unpublish and unstored writes
+
+A mount process buffers writes (`NATIVE_FS.md`, "Durability and write errors"), so the plugin
+never kills one that has mounted.
+
+- **Volume not in use**: the unmount ends the process, which sends what it still has and exits.
+- **Volume still in use** (a file open or mapped, a working directory inside it): while the mount
+  is still in place the plugin has the kernel write back dirty mapped pages (`syncfs`) and asks the
+  process, over its standard input, to flush. The process stores everything buffered and from then
+  on commits every write before the call returns. The plugin then detaches the mount (lazy
+  unmount) and returns success without waiting for the holder: the process stays, serving the open
+  files, until the last one is closed. It uses memory until then.
+- **Bytes that cannot be stored** (quota, a cluster unreachable for `--retry-secs`) are dropped by
+  the client as they always are. That unpublish fails with `Internal` and a message saying writes
+  are lost, so the loss shows in the pod's events and the plugin log; the files' holders get the
+  error from `fsync`/`close`. The kubelet's retry then succeeds (there is nothing left to send).
+  Likewise, an unpublish that finds the mount process gone with a failure status (killed, or it
+  exited reporting writes never reported to an `fsync`) fails once and succeeds on the retry.
+- **A mount process that does not answer** within 60 s (hung, or still retrying): the unpublish
+  fails with `Unavailable`, the mount stays, and each retry waits again for the same flush. After
+  `--unpublish-grace-secs` (300) the mount is detached anyway, so the pod can be removed; the
+  process is still not killed, and stores its data if it recovers.
+
+Not covered: the processes are children of the node plugin, so restarting or deleting the plugin
+pod (or the node) ends them with whatever they had not stored, detached ones included; a detached
+process that has answered the flush holds no buffered writes. Pages dirtied through a mapping that
+survives the detach reach the cluster only when the kernel writes them back (`msync`, `munmap`).
+On kernels older than 6.14, `syncfs` may return before the mapped pages reach the mount process,
+so a page written back that way can be stored just after the unpublish returns.
+
 ## Verification
 
 `cargo test -p atlas-native-csi`: the controller over a real Unix socket against an in-process
 cluster (idempotent create, hashed names, block refused, snapshot create retry with a stable
 creation time, AlreadyExists across volumes, snapshot and volume clones checked through the FUSE
 operations layer, NotFound sources, validate, idempotent deletes, clones outliving their sources),
-the node service's validation, mount-option whitelisting, and mountinfo parsing. Capacity: the
+the node service's validation, mount-option whitelisting, and mountinfo parsing. With root,
+`/dev/fuse` and a FUSE build of the mount client, `ATLAS_NATIVE_MOUNT_BIN=... cargo test -p
+atlas-native-csi live_mount -- --ignored --test-threads=1` runs the node service on real mounts:
+unpublish with a file held open and a page mapped, with writes that cannot be stored, with a hung
+(stopped) mount process, and republish right after the mount process is killed. Capacity: the
 PVC size becoming the quota, expansion raising it and never lowering it, `enforceCapacity: "false"`
 staying thin, a snapshot clone getting its own size, NotFound on a missing volume, and `EDQUOT`
 on a 64 KiB volume until it is expanded. `statvfs` mapping and node capabilities.

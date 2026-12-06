@@ -22,7 +22,8 @@
 | Mode | What you do |
 |------|-------------|
 | Open (lab) | No token when `ATLAS_AUTH_REQUIRED=0` (loopback listeners only) |
-| JWT | Paste bearer token from the top-bar **Account** menu, or `POST /api/atlas/v1/auth/tokens` |
+| Admin password | Sign in as `admin` with `ATLAS_ADMIN_PASSWORD` (Secret key `admin-password`); there is no built-in password |
+| JWT | Paste a bearer token from the top-bar **Account** menu; an admin mints them with `POST /api/atlas/v1/auth/tokens` |
 | Local user | **GOVERNANCE → Access** → Create user, then sign in on the login page |
 | CLI | `atlasctl --token …` or `ATLAS_TOKEN` |
 

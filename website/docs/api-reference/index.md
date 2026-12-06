@@ -37,7 +37,9 @@ MVP covers the full control plane: inventory, async write path, day-2 ops, DR sc
 DataBridge, and the embedded console. See [ROADMAP.md](../evaluate/roadmap.md) for deferred items.
 
 Auth: when `ATLAS_AUTH_REQUIRED=1`, send `Authorization: Bearer <HS256 JWT>`.
-When `0` (dev default), routes are open and the actor is `anonymous`.
+When `0` (local dev default), routes are open and the actor is `anonymous`; the gateway only runs
+that way with every listener on loopback
+([CONFIGURATION.md](https://github.com/zyvorai/zyvor-atlas/blob/main/docs/CONFIGURATION.md#network-listeners-require-authentication)).
 
 ## Meta
 
@@ -84,7 +86,8 @@ jobs by state and backend breakdown:
 ```
 
 ### `GET /metrics`
-Prometheus text exposition of Atlas's own gauges (unauthenticated, like `/health`).
+Prometheus text exposition of Atlas's own gauges. Unlike `/health`, it needs a bearer token when
+authentication is on.
 
 ### `GET /api/atlas/v1/events`
 Unified activity feed (audit + jobs + alerts). Optional `?limit=`.
