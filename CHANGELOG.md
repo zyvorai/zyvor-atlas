@@ -9,6 +9,8 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+## [0.13.5] — 2026-12-07
+
 ### Fixed (atlasctl reported success for writes that failed) — behaviour change
 
 - A queued write was reported as `queued` with exit 0 even when its job failed at once, for example every PVC volume, snapshot or bucket on a gateway with no Kubernetes cluster. `atlasctl` now follows the job for up to 30 seconds (`--wait-secs` / `ATLAS_WAIT_SECS`, `0` to turn it off) and exits 1 if it fails or is cancelled. A job still unfinished then exits 0 with a notice on stderr. stdout is unchanged. Scripts that queue long jobs may want `--wait-secs 0`.
