@@ -1,6 +1,6 @@
 {
   "name": "atlas-storage-center",
-  "version": "0.13.0",
+  "version": "0.13.5",
   "private": true,
   "license": "LicenseRef-Zyvor-Production-2.0",
   "type": "module",
