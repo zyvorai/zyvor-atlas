@@ -55,7 +55,7 @@
   }
   .lg-title {
     margin: var(--a-s3) 0 0;
-    font-size: clamp(52px, 9vw, 88px);
+    font-size: clamp(40px, 6vw, 60px);
     font-weight: 700;
     letter-spacing: -0.038em;
     line-height: 1.02;
@@ -65,7 +65,7 @@
     max-width: 30ch;
     margin: var(--a-s3) auto 0;
     color: var(--a-ink-2);
-    font-size: clamp(17px, 2.2vw, 23px);
+    font-size: clamp(15px, 1.6vw, 18px);
     line-height: 1.35;
     text-wrap: balance;
     animation: a-rise 0.8s var(--a-ease) 0.18s backwards;
@@ -240,7 +240,7 @@
   }
   .lg-facts h2 {
     margin: 0;
-    font-size: clamp(28px, 4.4vw, 48px);
+    font-size: clamp(24px, 3vw, 32px);
     font-weight: 700;
     letter-spacing: -0.028em;
   }
@@ -319,11 +319,11 @@
   }
   .lg-title {
     margin-top: 12px;
-    font-size: clamp(44px, 7vw, 64px);
+    font-size: clamp(36px, 5vw, 48px);
   }
   .lg-tagline {
     margin-top: 8px;
-    font-size: clamp(16px, 2vw, 19px);
+    font-size: clamp(14px, 1.4vw, 16px);
   }
   .lg-card {
     margin-top: 20px;
