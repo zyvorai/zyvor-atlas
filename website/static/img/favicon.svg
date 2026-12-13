@@ -1,17 +1,18 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Zyvor favicon">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <title>Atlas</title>
   <defs>
-    <linearGradient id="bg" x1="8" y1="8" x2="56" y2="56" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#ff5a15"/>
-      <stop offset="1" stop-color="#cc420a"/>
+    <linearGradient id="bg" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#172044"/>
+      <stop offset="1" stop-color="#070a14"/>
+    </linearGradient>
+    <linearGradient id="layers" x1="256" y1="124" x2="256" y2="388" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#8ff0ff"/>
+      <stop offset="0.55" stop-color="#4f8cff"/>
+      <stop offset="1" stop-color="#8b6bff"/>
     </linearGradient>
   </defs>
-  <rect width="64" height="64" rx="15" fill="url(#bg)"/>
-  <path
-    d="M18.5,20.5 45.5,20.5 18.5,43.5 45.5,43.5"
-    fill="none"
-    stroke="#ffffff"
-    stroke-width="8.3"
-    stroke-linecap="round"
-    stroke-linejoin="round"
-  />
+  <rect width="512" height="512" rx="115" fill="url(#bg)"/>
+  <rect x="200" y="124" width="112" height="72" rx="36" fill="url(#layers)"/>
+  <rect x="144" y="220" width="224" height="72" rx="36" fill="url(#layers)"/>
+  <rect x="88" y="316" width="336" height="72" rx="36" fill="url(#layers)"/>
 </svg>

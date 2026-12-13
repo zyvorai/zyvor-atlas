@@ -7,6 +7,7 @@ import {
   canModuleAccess,
   modulesForRole,
   navSections,
+  MODULES,
   shortcutTargets,
   type NavModule,
 } from "./routes";
@@ -64,5 +65,16 @@ describe("routes", () => {
     const admin = shortcutTargets(ROLE_ADMIN);
     expect(admin.get("g")).toBe("/settings");
     expect(admin.get("v")).toBe("/volumes");
+  });
+
+  it("every page shown in the navigation has its own icon", () => {
+    const seen = new Map<unknown, string>();
+    const repeats: string[] = [];
+    for (const m of MODULES.filter((x) => !x.hiddenFromNav)) {
+      const first = seen.get(m.icon);
+      if (first) repeats.push(`${m.id} repeats the icon of ${first}`);
+      else seen.set(m.icon, m.id);
+    }
+    expect(repeats).toEqual([]);
   });
 });

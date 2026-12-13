@@ -201,7 +201,7 @@ export function Login() {
       <header className="lg-nav">
         <div className="lg-nav-inner">
           <span className="at-mark">
-            <img src="/zyvor-mark.svg" alt="Zyvor" width={16} height={16} />
+            <img src="/atlas-icon.svg" alt="Atlas" width={18} height={18} />
             <span className="at-brand-name">{PRODUCT}</span>
           </span>
           <span className="lg-nav-host" title={loginDest.origin}>
