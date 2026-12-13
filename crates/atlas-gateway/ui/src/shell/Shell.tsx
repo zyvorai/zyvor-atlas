@@ -166,7 +166,7 @@ function MenuBar({
 
           <NavLink to="/" end className="at-mark" title="Atlas — Storage Center" aria-label="Atlas — Storage Center">
             <span className="at-brand-logo" aria-hidden>
-              <img src="/atlas-icon.svg" alt="" width={18} height={18} />
+              <img src="/atlas-icon.svg" alt="" width={24} height={24} />
             </span>
             <span className="at-brand-name">Atlas</span>
           </NavLink>

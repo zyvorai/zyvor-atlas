@@ -189,6 +189,20 @@ export function pinnedModules(actorLevel: number): NavModule[] {
 }
 
 /** Role-filtered sections for the global nav flyouts and local nav. Overview is its own nav item. */
+/** Launch pad groups: the home page stands alone ("Home"), then one group per section. */
+export function launchPadGroups(modules: NavModule[]): { key: string; label: string; items: NavModule[] }[] {
+  const home = modules.filter((m) => m.id === "overview");
+  const groups = [
+    { key: "HOME", label: "Home", items: home },
+    ...SECTIONS.map((sec) => ({
+      key: sec,
+      label: SECTION_META[sec].short,
+      items: modules.filter((m) => m.section === sec && m.id !== "overview"),
+    })),
+  ];
+  return groups.filter((g) => g.items.length > 0);
+}
+
 export function navSections(actorLevel: number): { sec: SectionId; short: string; items: NavModule[] }[] {
   return SECTIONS.map((sec) => ({
     sec,

@@ -299,8 +299,39 @@
   }
 }
 
-/* Decorative layers above the headline. Unlayered, because graphics.css is. */
-.lg-art.ag-spot {
-  width: clamp(130px, 20vh, 210px);
+/* The Atlas mark above the headline. It replaces a generic illustration so the page and the favicon
+   share one identity; the glow is the mark's own blue, and the short-window rules keep the sign-in
+   form inside a ~700px viewport instead of pushing it below the fold. */
+.lg-mark {
+  display: block;
+  width: clamp(72px, 12vh, 104px);
+  height: auto;
   margin: 0 auto;
+  border-radius: 22.5%;
+  box-shadow:
+    0 0 0 1px var(--a-line-strong),
+    0 18px 44px -14px rgba(79, 140, 255, 0.5);
+  animation: a-rise 0.8s var(--a-ease) backwards;
+}
+@media (max-height: 780px) {
+  .lg-hero {
+    padding-top: 20px;
+  }
+  .lg-title {
+    margin-top: 12px;
+    font-size: clamp(44px, 7vw, 64px);
+  }
+  .lg-tagline {
+    margin-top: 8px;
+    font-size: clamp(16px, 2vw, 19px);
+  }
+  .lg-card {
+    margin-top: 20px;
+    margin-bottom: 24px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .lg-mark {
+    animation: none;
+  }
 }

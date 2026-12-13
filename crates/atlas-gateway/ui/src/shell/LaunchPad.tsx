@@ -5,7 +5,7 @@ import { useEffect, useMemo } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
 import { X } from "lucide-react";
-import { modulesForRole, SECTION_META, SECTIONS } from "../nav/routes";
+import { launchPadGroups, modulesForRole } from "../nav/routes";
 import { NavAppIcon } from "../nav/NavAppIcon";
 import { useUi } from "../store/ui";
 
@@ -13,15 +13,7 @@ export function LaunchPad({ open, onClose }: { open: boolean; onClose: () => voi
   const nav = useNavigate();
   const roleLevel = useUi((s) => s.roleLevel);
   const modules = useMemo(() => modulesForRole(roleLevel), [roleLevel]);
-  const groups = useMemo(
-    () =>
-      SECTIONS.map((sec) => ({
-        sec,
-        label: SECTION_META[sec].short,
-        items: modules.filter((m) => m.section === sec),
-      })).filter((g) => g.items.length > 0),
-    [modules],
-  );
+  const groups = useMemo(() => launchPadGroups(modules), [modules]);
 
   useEffect(() => {
     if (!open) return;
@@ -54,7 +46,7 @@ export function LaunchPad({ open, onClose }: { open: boolean; onClose: () => voi
         </div>
         <div className="at-launchpad-body">
           {groups.map((g) => (
-            <section key={g.sec} className="at-launchpad-section">
+            <section key={g.key} className="at-launchpad-section">
               <h3 className="at-launchpad-section-title">{g.label}</h3>
               <div className="at-launchpad-grid">
                 {g.items.map((m) => (

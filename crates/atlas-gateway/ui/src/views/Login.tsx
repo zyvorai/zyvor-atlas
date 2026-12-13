@@ -5,7 +5,6 @@ import { useEffect, useState, type FormEvent, useMemo } from "react";
 import { ArrowRight, ChevronLeft, CircleAlert, Eye, EyeOff, Loader2 } from "lucide-react";
 import { useUi } from "../store/ui";
 import { API_BASE, clearToasts } from "../api/client";
-import { SpotIllustration } from "../graphics";
 import { ThemeMenu } from "../ui/ThemeMenu";
 import "./Login.css";
 
@@ -201,7 +200,7 @@ export function Login() {
       <header className="lg-nav">
         <div className="lg-nav-inner">
           <span className="at-mark">
-            <img src="/atlas-icon.svg" alt="Atlas" width={18} height={18} />
+            <img src="/atlas-icon.svg" alt="Atlas" width={24} height={24} />
             <span className="at-brand-name">{PRODUCT}</span>
           </span>
           <span className="lg-nav-host" title={loginDest.origin}>
@@ -213,7 +212,7 @@ export function Login() {
 
       <main className="lg-main">
         <div className="lg-hero">
-          <SpotIllustration kind="pool" size={200} className="lg-art" />
+          <img className="lg-mark" src="/atlas-icon.svg" alt="" width={96} height={96} />
           <h1 className="lg-title">Atlas.</h1>
           <p className="lg-tagline">Volumes, pools and protection on one storage control plane.</p>
         </div>

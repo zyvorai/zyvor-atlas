@@ -77,6 +77,10 @@ service:
     enabled: false
     port: 5443
     nodePort: 30543
+    # With enabled: true, serve the console and API over TLS from the Secret `atlas-tls`
+    # (tls.crt, tls.key). only: true also stops exposing plain HTTP outside the cluster: the main
+    # Service becomes ClusterIP and a separate "<release>-https" Service carries the HTTPS port.
+    only: false
 
 ingress:
   enabled: false

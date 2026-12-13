@@ -6,6 +6,7 @@ import {
   activeModuleFromPath,
   canModuleAccess,
   modulesForRole,
+  launchPadGroups,
   navSections,
   MODULES,
   shortcutTargets,
@@ -76,5 +77,14 @@ describe("routes", () => {
       else seen.set(m.icon, m.id);
     }
     expect(repeats).toEqual([]);
+  });
+
+  it("the launch pad lists Overview under Home, not under Storage", () => {
+    const groups = launchPadGroups(modulesForRole(ROLE_ADMIN));
+    expect(groups[0].label).toBe("Home");
+    expect(groups[0].items.map((m) => m.id)).toEqual(["overview"]);
+    const storage = groups.find((g) => g.label === "Storage");
+    expect(storage?.items.some((m) => m.id === "overview")).toBe(false);
+    expect(storage?.items.some((m) => m.id === "volumes")).toBe(true);
   });
 });
