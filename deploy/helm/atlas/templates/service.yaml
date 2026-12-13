@@ -1,5 +1,11 @@
 # Copyright (c) 2026 ZyvorAI Labs Private Limited.
 # SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
+{{- /* service.https.only: the console is reachable from outside only over TLS. The main Service
+       (plain HTTP, and gRPC when enabled) becomes ClusterIP, and a second Service exposes just the
+       HTTPS port. The pod's probes keep using plain HTTP inside the cluster. */ -}}
+{{- $httpsOnly := and .Values.service.https.enabled .Values.service.https.only -}}
+{{- $svcType := .Values.service.type -}}
+{{- if $httpsOnly }}{{- $svcType = "ClusterIP" }}{{- end }}
 apiVersion: v1
 kind: Service
 metadata:
@@ -8,29 +14,50 @@ metadata:
   labels:
     {{- include "atlas.labels" . | nindent 4 }}
 spec:
-  type: {{ .Values.service.type }}
+  type: {{ $svcType }}
   selector:
     app: {{ include "atlas.fullname" . }}
   ports:
     - name: http
       port: {{ .Values.service.httpPort }}
       targetPort: {{ .Values.service.httpPort }}
-      {{- if eq .Values.service.type "NodePort" }}
+      {{- if eq $svcType "NodePort" }}
       nodePort: {{ .Values.service.httpNodePort }}
       {{- end }}
     {{- if .Values.service.grpc.enabled }}
     - name: grpc
       port: {{ .Values.service.grpc.port }}
       targetPort: {{ .Values.service.grpc.port }}
-      {{- if eq .Values.service.type "NodePort" }}
+      {{- if eq $svcType "NodePort" }}
       nodePort: {{ .Values.service.grpc.nodePort }}
       {{- end }}
     {{- end }}
-    {{- if .Values.service.https.enabled }}
+    {{- if and .Values.service.https.enabled (not .Values.service.https.only) }}
+    - name: https
+      port: {{ .Values.service.https.port }}
+      targetPort: {{ .Values.service.https.port }}
+      {{- if eq $svcType "NodePort" }}
+      nodePort: {{ .Values.service.https.nodePort }}
+      {{- end }}
+    {{- end }}
+{{- if $httpsOnly }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "atlas.fullname" . }}-https
+  namespace: {{ include "atlas.namespace" . }}
+  labels:
+    {{- include "atlas.labels" . | nindent 4 }}
+spec:
+  type: {{ .Values.service.type }}
+  selector:
+    app: {{ include "atlas.fullname" . }}
+  ports:
     - name: https
       port: {{ .Values.service.https.port }}
       targetPort: {{ .Values.service.https.port }}
       {{- if eq .Values.service.type "NodePort" }}
       nodePort: {{ .Values.service.https.nodePort }}
       {{- end }}
-    {{- end }}
+{{- end }}

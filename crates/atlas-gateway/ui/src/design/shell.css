@@ -71,6 +71,15 @@
 .at-brand-logo {
   display: inline-flex;
 }
+/* The Atlas mark is a dark navy tile: a hairline keeps its edge visible on a true-black bar, and the
+   22.5% radius matches the tile so the ring follows the rounded corners. */
+.at-brand-logo img,
+.at-mark > img {
+  width: 24px;
+  height: 24px;
+  border-radius: 22.5%;
+  box-shadow: 0 0 0 1px var(--a-line-strong);
+}
 .at-brand-name {
   font-size: 17px;
   font-weight: 600;

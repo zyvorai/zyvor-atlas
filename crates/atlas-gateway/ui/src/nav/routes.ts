@@ -16,7 +16,9 @@ import {
   Clock,
   Cloud,
   CloudCog,
+  CloudUpload,
   Database,
+  DatabaseZap,
   Disc,
   FileClock,
   Gauge,
@@ -26,6 +28,7 @@ import {
   KeyRound,
   Layers,
   LayoutDashboard,
+  Network,
   Orbit,
   Radio,
   Route as RouteIcon,
@@ -136,10 +139,10 @@ export const MODULES: NavModule[] = [
 
   { id: "cloud-databases", codename: "prometheus", label: "DataBridge", path: "/databridge/sources", icon: CloudCog, section: "DATABRIDGE", minRole: "operator", element: Sources },
   { id: "migration-plans", codename: "iris", label: "Migration Plans", path: "/databridge/plans", icon: RouteIcon, section: "DATABRIDGE", minRole: "operator", element: Plans },
-  { id: "edge-clusters", codename: "epimetheus", label: "Edge DB Clusters", path: "/databridge/edge-clusters", icon: Database, section: "DATABRIDGE", minRole: "operator", element: EdgeClusters },
+  { id: "edge-clusters", codename: "epimetheus", label: "Edge DB Clusters", path: "/databridge/edge-clusters", icon: DatabaseZap, section: "DATABRIDGE", minRole: "operator", element: EdgeClusters },
   { id: "replication", codename: "echo", label: "Replication", path: "/databridge/replication", icon: Radio, section: "DATABRIDGE", minRole: "operator", element: Replication },
   { id: "validation", codename: "astraea", label: "Validation", path: "/databridge/validation", icon: BadgeCheck, section: "DATABRIDGE", minRole: "operator", element: Validation },
-  { id: "object-migrations", codename: "hyperion", label: "Object Migrations", path: "/databridge/object", icon: Database, section: "DATABRIDGE", minRole: "operator", element: ObjectMigrations },
+  { id: "object-migrations", codename: "hyperion", label: "Object Migrations", path: "/databridge/object", icon: CloudUpload, section: "DATABRIDGE", minRole: "operator", element: ObjectMigrations },
 
   { id: "observatory", codename: "orrery", label: "Observatory", path: "/observatory", icon: Orbit, section: "OBSERVABILITY", pinned: true, shortcut: "O", element: Observatory },
   { id: "ops-advisor", codename: "metis", label: "Ops Advisor", path: "/ops-advisor", icon: BrainCircuit, section: "OBSERVABILITY", minRole: "operator", element: OpsAdvisor },
@@ -157,7 +160,7 @@ export const MODULES: NavModule[] = [
 
   { id: "backends", codename: "gaia", label: "Backends", path: "/backends", icon: Server, section: "INFRASTRUCTURE", minRole: "admin", element: Backends },
   { id: "kubernetes", codename: "talos", label: "Kubernetes", path: "/kubernetes", icon: Boxes, section: "INFRASTRUCTURE", minRole: "operator", element: Kubernetes },
-  { id: "cluster", codename: "oracle", label: "Cluster", path: "/cluster", icon: Database, section: "INFRASTRUCTURE", minRole: "operator", element: Cluster },
+  { id: "cluster", codename: "oracle", label: "Cluster", path: "/cluster", icon: Network, section: "INFRASTRUCTURE", minRole: "operator", element: Cluster },
   { id: "ceph", codename: "kraken", label: "Ceph", path: "/ceph", icon: Aperture, section: "INFRASTRUCTURE", minRole: "operator", pinned: true, shortcut: "C", element: Ceph },
   { id: "fast-storage", codename: "boreas", label: "Fast storage", path: "/fast-storage", icon: Zap, section: "INFRASTRUCTURE", minRole: "operator", element: FastStorage },
   { id: "maintenance", codename: "hestia", label: "Maintenance", path: "/maintenance", icon: Wrench, section: "INFRASTRUCTURE", minRole: "operator", element: Maintenance },
@@ -186,6 +189,20 @@ export function pinnedModules(actorLevel: number): NavModule[] {
 }
 
 /** Role-filtered sections for the global nav flyouts and local nav. Overview is its own nav item. */
+/** Launch pad groups: the home page stands alone ("Home"), then one group per section. */
+export function launchPadGroups(modules: NavModule[]): { key: string; label: string; items: NavModule[] }[] {
+  const home = modules.filter((m) => m.id === "overview");
+  const groups = [
+    { key: "HOME", label: "Home", items: home },
+    ...SECTIONS.map((sec) => ({
+      key: sec,
+      label: SECTION_META[sec].short,
+      items: modules.filter((m) => m.section === sec && m.id !== "overview"),
+    })),
+  ];
+  return groups.filter((g) => g.items.length > 0);
+}
+
 export function navSections(actorLevel: number): { sec: SectionId; short: string; items: NavModule[] }[] {
   return SECTIONS.map((sec) => ({
     sec,

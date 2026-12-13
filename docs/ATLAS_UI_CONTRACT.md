@@ -12,7 +12,7 @@ graphics that carry real data. It borrows the feel of a modern product page and 
 console: **tables stay dense, legible and fast.**
 
 - System font stack only. No web fonts, no remote stylesheets, no third-party logos, product
-  imagery or marketing copy. The Zyvor mark is the only brand image.
+  imagery or marketing copy. The Atlas mark (`public/atlas-icon.svg`: three storage layers on a navy tile) is the only brand image.
 - Dark (true black) and light (white and `#f5f5f7`) are equal; neither is an afterthought.
 
 ## Where things live (`ui/src`)
