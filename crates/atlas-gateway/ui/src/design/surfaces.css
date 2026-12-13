@@ -12,7 +12,7 @@
   align-items: flex-end;
   justify-content: space-between;
   gap: var(--a-s5);
-  padding: clamp(24px, 5vw, 52px) 0 clamp(20px, 3vw, 32px);
+  padding: clamp(16px, 3vw, 32px) 0 clamp(14px, 2vw, 22px);
 }
 .at-head > div:first-child {
   min-width: 0;
