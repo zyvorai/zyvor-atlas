@@ -74,13 +74,22 @@ service:
     port: 5111
     nodePort: 30512
   https:
-    enabled: false
+    # HTTPS is on by default. Unless you bring your own certificate (secretName), the chart generates a
+    # self-signed one on first install and keeps it across upgrades, so the console is encrypted with no
+    # setup. Browsers will warn about a self-signed certificate; use secretName for a trusted one.
+    enabled: true
     port: 5443
     nodePort: 30543
-    # With enabled: true, serve the console and API over TLS from the Secret `atlas-tls`
-    # (tls.crt, tls.key). only: true also stops exposing plain HTTP outside the cluster: the main
-    # Service becomes ClusterIP and a separate "<release>-https" Service carries the HTTPS port.
-    only: false
+    # Existing kubernetes.io/tls Secret (tls.crt, tls.key) in the release namespace. Empty = generate.
+    secretName: ""
+    # Extra DNS names or IPs for the generated certificate (e.g. the node's address). The Service DNS
+    # names and localhost are always included.
+    hosts: []
+    # Validity of the generated certificate, in days.
+    days: 825
+    # true: plain HTTP stays cluster-internal (the main Service becomes ClusterIP) and a separate
+    # "<release>-https" Service is the only thing exposed outside. false: also expose plain HTTP.
+    only: true
 
 ingress:
   enabled: false

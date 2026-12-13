@@ -141,7 +141,7 @@ Also in `Config`. See [DEPLOYMENT.md](DEPLOYMENT.md).
 | `ATLAS_HTTPS_ADDR` | host:port | unset (TLS off) | no | HTTPS listen address, served alongside plain HTTP unless `ATLAS_DISABLE_HTTP` is set. |
 | `ATLAS_TLS_CERT` | path | unset | with HTTPS unless self-signed | PEM certificate for HTTPS. |
 | `ATLAS_TLS_KEY` | path | unset | with HTTPS unless self-signed | PEM private key for HTTPS. |
-| `ATLAS_TLS_SELF_SIGNED` | bool | off | no | Generate a self-signed certificate at startup when no cert/key is given (lab convenience). |
+| `ATLAS_TLS_SELF_SIGNED` | bool | off | no | Parsed but not acted on: the gateway only starts HTTPS when `ATLAS_TLS_CERT` and `ATLAS_TLS_KEY` are set. The Helm chart generates a self-signed certificate Secret by default (`service.https.*`). |
 | `ATLAS_DISABLE_HTTP` | bool | off | no | Do not bind the plain HTTP listener. Startup is refused unless `ATLAS_HTTPS_ADDR`, `ATLAS_TLS_CERT` and `ATLAS_TLS_KEY` are all set. |
 
 ## SSO (OIDC console login)
