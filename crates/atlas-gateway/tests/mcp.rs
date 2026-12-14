@@ -1601,3 +1601,58 @@ async fn mcp_list_fleet_and_fleet_review_prompt() {
         .await;
     assert!(denied.is_err(), "a viewer must not read the fleet");
 }
+
+/// A tenant-bound operator token sees only the clusters that hold its volumes through `list_fleet`,
+/// with no alert counts, as the tool's description promises.
+#[tokio::test]
+async fn mcp_list_fleet_is_tenant_confined() {
+    use rmcp::model::CallToolRequestParams;
+
+    let secret = "mcp-test-secret-at-least-32-bytes!!";
+    let (addr, pool) = spawn(true, secret).await;
+
+    // The fixture driver discovers one cluster; give "acme" one volume on it and "globex" none.
+    let cluster = atlas_inventory::list_clusters(&pool).await.unwrap()[0].clone();
+    let v = atlas_api_types::StorageVolume {
+        id: "vol_fleet_acme".into(),
+        cluster_id: Some(cluster.id.clone()),
+        pool_id: None,
+        name: "vol_fleet_acme".into(),
+        kind: atlas_api_types::VolumeKind::Block,
+        backend_native_id: Some("rbd:pool/vol_fleet_acme".into()),
+        size_bytes: 1073741824,
+        used_bytes: None,
+        state: "bound".into(),
+        health: atlas_api_types::Health::Ok,
+        kubernetes_namespace: None,
+        pvc_name: None,
+        storage_class_name: None,
+    };
+    atlas_inventory::upsert_volume(&pool, &cluster.backend_id, "acme", &v, None)
+        .await
+        .unwrap();
+
+    let fleet = |tenant: &'static str| async move {
+        let c = connect_as(addr, secret, "operator", tenant).await;
+        let r = c
+            .call_tool(CallToolRequestParams::new("list_fleet"))
+            .await
+            .unwrap();
+        serde_json::from_str::<serde_json::Value>(&text_of(&r)).unwrap()
+    };
+
+    let acme = fleet("acme").await;
+    let rows = acme["clusters"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{acme}");
+    assert_eq!(rows[0]["volumes"], 1);
+    assert!(
+        rows[0]["open_alerts"].is_null(),
+        "no alert counts for a tenant"
+    );
+
+    let globex = fleet("globex").await;
+    assert!(
+        globex["clusters"].as_array().unwrap().is_empty(),
+        "a tenant with no volumes sees no clusters: {globex}"
+    );
+}

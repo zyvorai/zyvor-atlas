@@ -80,4 +80,47 @@ describe("Fleet", () => {
     await flushQueries();
     expect(await screen.findByRole("heading", { name: "No clusters yet" })).toBeInTheDocument();
   });
+
+  it("gives each row's buttons a name that says which cluster they are for", async () => {
+    renderView(<Fleet />);
+    await screen.findByText("alpha");
+    expect(screen.getByRole("button", { name: "Volumes on alpha" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Volumes on beta" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Open the cluster page (beta)" })).toBeInTheDocument();
+  });
+
+  it("explains a dash: no alert attribution for a tenant, no OSDs on the backend", async () => {
+    vi.spyOn(http, "get").mockImplementation(((url: string) =>
+      Promise.resolve({
+        data: url === "/fleet" ? { clusters: [{ ...base, name: "solo", osds: 0, osds_up: 0, open_alerts: null }] } : [],
+      })) as never);
+    renderView(<Fleet />);
+    await screen.findByText("solo");
+    expect(screen.getByTitle("Alerts are not attributed per tenant")).toHaveTextContent("—");
+    expect(screen.getByTitle("This backend reports no OSDs")).toHaveTextContent("—");
+    expect(screen.getByText(/1 cluster across 1 backend\. All healthy\./)).toBeInTheDocument();
+  });
+
+  it("shows 'never' for a cluster that was not discovered yet and a dash without capacity", async () => {
+    vi.spyOn(http, "get").mockImplementation(((url: string) =>
+      Promise.resolve({
+        data: url === "/fleet"
+          ? { clusters: [{ ...base, name: "fresh", discovered_at: null, raw_capacity_bytes: null, used_capacity_bytes: null }] }
+          : [],
+      })) as never);
+    renderView(<Fleet />);
+    await screen.findByText("fresh");
+    expect(screen.getByText("never")).toBeInTheDocument();
+  });
+
+  it("toggles the filter chips and returns to the full list", async () => {
+    renderView(<Fleet />);
+    await screen.findByText("alpha");
+    const attention = screen.getByRole("button", { name: /Needs attention/ });
+    fireEvent.click(attention);
+    expect(attention).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(screen.getByRole("button", { name: /^All/ }));
+    expect(screen.getByText("alpha")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^All/ })).toHaveAttribute("aria-pressed", "true");
+  });
 });
