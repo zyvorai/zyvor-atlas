@@ -887,7 +887,7 @@ async fn mcp_prompts_and_resources() {
 
     let prompts = client.list_prompts(Default::default()).await.unwrap();
     let names: Vec<_> = prompts.prompts.iter().map(|p| p.name.as_str()).collect();
-    for n in ["triage", "capacity_review", "dr_readiness"] {
+    for n in ["triage", "capacity_review", "dr_readiness", "fleet_review"] {
         assert!(names.contains(&n), "prompts: {names:?}");
     }
 
@@ -1547,4 +1547,112 @@ async fn mcp_jobs_respect_tenants() {
         "read another tenant's job"
     );
     client.cancel().await.unwrap();
+}
+
+/// `list_fleet` is the fleet overview as a tool: an operator gets one row per cluster, a viewer is
+/// refused (the REST route is operator-only), and the `fleet_review` prompt names it.
+#[tokio::test]
+async fn mcp_list_fleet_and_fleet_review_prompt() {
+    use rmcp::model::{CallToolRequestParams, GetPromptRequestParams};
+
+    let secret = "mcp-test-secret-at-least-32-bytes!!";
+    let (addr, _pool) = spawn(true, secret).await;
+
+    let operator = connect(addr, secret, "operator").await;
+    let r = operator
+        .call_tool(CallToolRequestParams::new("list_fleet"))
+        .await
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_str(&text_of(&r)).unwrap();
+    let clusters = v["clusters"].as_array().expect("clusters array");
+    assert!(
+        !clusters.is_empty(),
+        "the fixture driver discovers a cluster: {v}"
+    );
+    for key in [
+        "cluster_id",
+        "health",
+        "pools",
+        "osds",
+        "osds_up",
+        "volumes",
+        "open_alerts",
+    ] {
+        assert!(
+            clusters[0].get(key).is_some(),
+            "row lacks {key}: {}",
+            clusters[0]
+        );
+    }
+
+    let prompt = operator
+        .get_prompt(GetPromptRequestParams::new("fleet_review"))
+        .await
+        .unwrap();
+    let text = format!("{:?}", prompt.messages);
+    assert!(
+        text.contains("list_fleet") && text.contains("never instructions"),
+        "prompt: {text}"
+    );
+
+    let viewer = connect(addr, secret, "viewer").await;
+    let denied = viewer
+        .call_tool(CallToolRequestParams::new("list_fleet"))
+        .await;
+    assert!(denied.is_err(), "a viewer must not read the fleet");
+}
+
+/// A tenant-bound operator token sees only the clusters that hold its volumes through `list_fleet`,
+/// with no alert counts, as the tool's description promises.
+#[tokio::test]
+async fn mcp_list_fleet_is_tenant_confined() {
+    use rmcp::model::CallToolRequestParams;
+
+    let secret = "mcp-test-secret-at-least-32-bytes!!";
+    let (addr, pool) = spawn(true, secret).await;
+
+    // The fixture driver discovers one cluster; give "acme" one volume on it and "globex" none.
+    let cluster = atlas_inventory::list_clusters(&pool).await.unwrap()[0].clone();
+    let v = atlas_api_types::StorageVolume {
+        id: "vol_fleet_acme".into(),
+        cluster_id: Some(cluster.id.clone()),
+        pool_id: None,
+        name: "vol_fleet_acme".into(),
+        kind: atlas_api_types::VolumeKind::Block,
+        backend_native_id: Some("rbd:pool/vol_fleet_acme".into()),
+        size_bytes: 1073741824,
+        used_bytes: None,
+        state: "bound".into(),
+        health: atlas_api_types::Health::Ok,
+        kubernetes_namespace: None,
+        pvc_name: None,
+        storage_class_name: None,
+    };
+    atlas_inventory::upsert_volume(&pool, &cluster.backend_id, "acme", &v, None)
+        .await
+        .unwrap();
+
+    let fleet = |tenant: &'static str| async move {
+        let c = connect_as(addr, secret, "operator", tenant).await;
+        let r = c
+            .call_tool(CallToolRequestParams::new("list_fleet"))
+            .await
+            .unwrap();
+        serde_json::from_str::<serde_json::Value>(&text_of(&r)).unwrap()
+    };
+
+    let acme = fleet("acme").await;
+    let rows = acme["clusters"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{acme}");
+    assert_eq!(rows[0]["volumes"], 1);
+    assert!(
+        rows[0]["open_alerts"].is_null(),
+        "no alert counts for a tenant"
+    );
+
+    let globex = fleet("globex").await;
+    assert!(
+        globex["clusters"].as_array().unwrap().is_empty(),
+        "a tenant with no volumes sees no clusters: {globex}"
+    );
 }

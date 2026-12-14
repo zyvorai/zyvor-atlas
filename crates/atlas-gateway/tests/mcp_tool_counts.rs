@@ -8,10 +8,10 @@
 //!
 //! | gate                                     | tools | made of                                   |
 //! |------------------------------------------|-------|-------------------------------------------|
-//! | default (read-only)                      | 56    | `mcp.rs` 22 + `mcp/ops.rs` 31 + 3 workspace reads |
-//! | `ATLAS_MCP_WRITE_ENABLE`                 | 62    | + 3 guarded writes + 3 workspace writes   |
-//! | `ATLAS_DATA_URL`                         | 63    | default + 7 `atlas_data` reads            |
-//! | both                                     | 73    | write + 7 reads + 4 `atlas_data` writes   |
+//! | default (read-only)                      | 57    | `mcp.rs` 23 + `mcp/ops.rs` 31 + 3 workspace reads |
+//! | `ATLAS_MCP_WRITE_ENABLE`                 | 63    | + 3 guarded writes + 3 workspace writes   |
+//! | `ATLAS_DATA_URL`                         | 64    | default + 7 `atlas_data` reads            |
+//! | both                                     | 74    | write + 7 reads + 4 `atlas_data` writes   |
 #![cfg(feature = "mcp")]
 
 use std::collections::HashSet;
@@ -20,10 +20,10 @@ mod common;
 mod mcp_data_support;
 use mcp_data_support::*;
 
-const COUNT_READ_ONLY: usize = 56;
-const COUNT_WITH_WRITES: usize = 62;
-const COUNT_WITH_DATA: usize = 63;
-const COUNT_WITH_BOTH: usize = 73;
+const COUNT_READ_ONLY: usize = 57;
+const COUNT_WITH_WRITES: usize = 63;
+const COUNT_WITH_DATA: usize = 64;
+const COUNT_WITH_BOTH: usize = 74;
 
 fn tool_attrs(src: &str) -> usize {
     src.matches("#[tool(").count()
@@ -37,7 +37,7 @@ fn source_attribute_counts_match_the_documented_breakdown() {
     let ws = tool_attrs(include_str!("../src/mcp/workspaces.rs"));
     let write = tool_attrs(include_str!("../src/mcp/write.rs"));
     let data = tool_attrs(include_str!("../src/mcp/data.rs"));
-    assert_eq!((core, ops, ws, write, data), (22, 31, 6, 3, 11));
+    assert_eq!((core, ops, ws, write, data), (23, 31, 6, 3, 11));
     assert_eq!(
         core + ops + 3,
         COUNT_READ_ONLY,

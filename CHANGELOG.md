@@ -9,6 +9,10 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Added (agents can read the fleet)
+
+- MCP tool `list_fleet` (the `GET /fleet` overview: every cluster with health, capacity, pool, OSD and volume counts and the open alerts that name it) and the `fleet_review` prompt. Operator role like the REST route; a tenant-confined token sees only its own clusters. A resource-scoped token is refused it, like the other whole-inventory lists. The gateway now lists 57 read-only tools.
+
 ## [0.13.5] — 2026-12-07
 
 ### Fixed (atlasctl reported success for writes that failed) — behaviour change
