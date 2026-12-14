@@ -149,6 +149,7 @@ pub fn router(state: AppState) -> Router {
             post(enable_mirror).delete(disable_mirror),
         )
         .route("/clusters", get(list_clusters))
+        .route("/fleet", get(fleet))
         .route("/clusters/{id}/health", get(cluster_health))
         .route("/clusters/{id}/capabilities", get(cluster_capabilities))
         .route("/nodes", get(list_nodes))

@@ -403,3 +403,134 @@ async fn operator_cannot_write_across_tenants() {
         "tenant A operator must not delete tenant B's bucket"
     );
 }
+
+/// Seed a backend with one cluster (no pools, OSDs or volumes of its own).
+async fn seed_cluster(pool: &sqlx::AnyPool, backend_id: &str, cluster: &str) {
+    use atlas_api_types::{
+        BackendMode, BackendType, Capabilities, DiscoveryResult, Health, StorageBackend,
+        StorageCluster, StorageHealth,
+    };
+    atlas_inventory::upsert_backend(
+        pool,
+        &StorageBackend {
+            id: backend_id.into(),
+            name: backend_id.into(),
+            backend_type: BackendType::Ceph,
+            mode: BackendMode::External,
+            status: "active".into(),
+            capabilities: Capabilities::default(),
+            connection_ref: None,
+            cordoned: false,
+        },
+    )
+    .await
+    .unwrap();
+    let listing = DiscoveryResult {
+        cluster: StorageCluster {
+            id: cluster.into(),
+            backend_id: backend_id.into(),
+            name: cluster.into(),
+            native_fsid: None,
+            health: Health::Ok,
+            raw_capacity_bytes: Some(1000),
+            used_capacity_bytes: Some(250),
+            available_capacity_bytes: Some(750),
+        },
+        pools: vec![],
+        osds: vec![],
+        volumes: vec![],
+        health: StorageHealth {
+            status: Health::Ok,
+            summary: String::new(),
+            raw_capacity_bytes: None,
+            used_capacity_bytes: None,
+            available_capacity_bytes: None,
+            recovering: false,
+            degraded_objects: 0,
+        },
+    };
+    atlas_inventory::upsert_discovery(pool, backend_id, &listing, false)
+        .await
+        .unwrap();
+}
+
+/// `GET /fleet`: operator-only, a viewer is refused, an operator sees every cluster, and a
+/// tenant-confined operator sees only the clusters that hold its volumes, with no alert count.
+#[tokio::test]
+async fn fleet_is_operator_only_and_tenant_confined() {
+    let secret = "tenant-iso-test-secret-key-32-bytes!!";
+    let (addr, pool) = spawn_auth(secret).await;
+    let base = format!("http://{addr}/api/atlas/v1");
+    let c = client();
+
+    seed_cluster(&pool, "bkd_fleet_a", "fleet-a").await;
+    seed_cluster(&pool, "bkd_fleet_b", "fleet-b").await;
+    let mut va = atlas_api_types::StorageVolume {
+        id: "vol_fleet_a".into(),
+        cluster_id: Some("fleet-a".into()),
+        pool_id: None,
+        name: "fa".into(),
+        kind: atlas_api_types::VolumeKind::Block,
+        backend_native_id: Some("rbd:pool/vol_fleet_a".into()),
+        size_bytes: 1,
+        used_bytes: None,
+        state: "bound".into(),
+        health: atlas_api_types::Health::Ok,
+        kubernetes_namespace: None,
+        pvc_name: None,
+        storage_class_name: None,
+    };
+    atlas_inventory::upsert_volume(&pool, "bkd_fleet_a", "tenant-a", &va, None)
+        .await
+        .unwrap();
+    va.id = "vol_fleet_b".into();
+    va.cluster_id = Some("fleet-b".into());
+    va.backend_native_id = Some("rbd:pool/vol_fleet_b".into());
+    atlas_inventory::upsert_volume(&pool, "bkd_fleet_b", "tenant-b", &va, None)
+        .await
+        .unwrap();
+
+    let token = |user: &str, role: &str, tenant: &str| {
+        atlas_gateway::auth::mint_token(secret, user, role, tenant, 3600)
+            .unwrap()
+            .0
+    };
+    let get = |t: String| {
+        let c = c.clone();
+        let url = format!("{base}/fleet");
+        async move { c.get(url).bearer_auth(t).send().await.unwrap() }
+    };
+
+    assert_eq!(
+        get(token("v", "viewer", "global")).await.status(),
+        403,
+        "the fleet is operator-only"
+    );
+
+    let all: serde_json::Value = get(token("op", "operator", "global"))
+        .await
+        .json()
+        .await
+        .unwrap();
+    let names: Vec<_> = all["clusters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["name"].as_str().unwrap().to_string())
+        .collect();
+    assert!(
+        names.contains(&"fleet-a".to_string()) && names.contains(&"fleet-b".to_string()),
+        "{names:?}"
+    );
+
+    let mine: serde_json::Value = get(token("op-a", "operator", "tenant-a"))
+        .await
+        .json()
+        .await
+        .unwrap();
+    let rows = mine["clusters"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{mine}");
+    assert_eq!(rows[0]["name"], "fleet-a");
+    assert_eq!(rows[0]["volumes"], 1);
+    assert!(rows[0]["open_alerts"].is_null());
+}
