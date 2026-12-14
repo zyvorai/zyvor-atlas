@@ -119,17 +119,14 @@ What exists today: heuristic I/O shape labels per device from the eBPF sensor (`
 ## The console
 
 <div align="center">
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/ux/night-00-overview.png">
-  <img src="docs/ux/day-00-overview.png" alt="Atlas Storage Center overview" width="820">
-</picture>
+<img src="docs/ux/night-00-overview.png" alt="Atlas Storage Center overview" width="820">
 </div>
 
 <table>
 <tr>
-<td width="33%"><img src="docs/ux/day-01-volumes.png" alt="Volumes"><br><sub>Volumes</sub></td>
-<td width="33%"><img src="docs/ux/day-02-observatory.png" alt="Observatory"><br><sub>Observatory</sub></td>
-<td width="33%"><img src="docs/ux/day-04-databridge.png" alt="DataBridge"><br><sub>DataBridge</sub></td>
+<td width="33%"><img src="docs/ux/night-01-volumes.png" alt="Volumes"><br><sub>Volumes</sub></td>
+<td width="33%"><img src="docs/ux/night-03-ceph.png" alt="Ceph"><br><sub>Ceph</sub></td>
+<td width="33%"><img src="docs/ux/night-05-alerts.png" alt="Alerts"><br><sub>Alerts</sub></td>
 </tr>
 </table>
 
