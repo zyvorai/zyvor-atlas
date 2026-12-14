@@ -7,6 +7,7 @@ import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-quer
 import { http, kubeUnavailable, onKubeUnavailable } from "./client";
 import { useUi } from "../store/ui";
 import type {
+  Health,
   ActivityEvent, AlertRecord, AuditRow, BackupRecord, CephNodeDevice, ClusterHealthState, JobRecord, MetricForecast, MetricHistoryPoint, MetricSample, MetricsSummary, Osd,
   SnapshotSchedule, StorageBucket, StorageCluster, StoragePool, StorageSnapshot, StorageVolume,
   TenantPolicy, TenantQuota, VolumeProtectionStatus, ZfsBlockDevice,
@@ -84,6 +85,26 @@ export const useHistory = () =>
   useApiQuery<MetricHistoryPoint[]>(["history"], "/metrics/history?minutes=60", 30000);
 export const useForecast = () =>
   useApiQuery<MetricForecast>(["forecast"], "/metrics/forecast?minutes=1440", 30000);
+export type FleetCluster = {
+  cluster_id: string;
+  backend_id: string;
+  name: string;
+  health: Health;
+  backend_type: string;
+  mode: string;
+  status: string;
+  cordoned: boolean;
+  raw_capacity_bytes: number | null;
+  used_capacity_bytes: number | null;
+  discovered_at: string | null;
+  pools: number;
+  osds: number;
+  osds_up: number;
+  volumes: number;
+  /** Null for a tenant-confined caller: alerts are not attributed per tenant. */
+  open_alerts: number | null;
+};
+export const useFleet = () => useApiQuery<{ clusters: FleetCluster[] }>(["fleet"], "/fleet", 10000);
 export const useClusters = () => useApiQuery<StorageCluster[]>(["clusters"], "/clusters", 10000);
 export const usePools = () => useApiQuery<StoragePool[]>(["pools"], "/pools", 10000);
 export const useOsds = () => useApiQuery<Osd[]>(["osds"], "/osds", 10000);
@@ -134,6 +155,22 @@ export const useAudit = (params: string) => useApiQuery<AuditRow[]>(["audit", pa
 export const useEvents = (limit = 100) =>
   useApiQuery<ActivityEvent[]>(["events", limit], `/events?limit=${limit}`, 8000);
 export const useTenants = () => useApiQuery<TenantQuota[]>(["tenants"], "/tenants", 10000);
+export type Showback = {
+  usd_per_gib_month: number;
+  tenants: { tenant_id: string; used_bytes: number; used_gib: number; volume_count: number; quota_bytes: number; estimated_usd_month: number }[];
+};
+export const useShowback = () => useApiQuery<Showback>(["showback"], "/chargeback", 30000);
+export type VolumeGroup = { id: string; tenant_id: string; name: string; pool: string; members: number; snapshots: number; created_at: string };
+export type VolumeGroupDetail = {
+  id: string;
+  name: string;
+  pool: string;
+  members: { volume_id: string; rbd: string }[];
+  snapshots: { id: string; name: string; created_at: string }[];
+};
+export const useVolumeGroups = () => useApiQuery<VolumeGroup[]>(["volume-groups"], "/volume-groups", 8000);
+export const useVolumeGroup = (id: string) =>
+  useApiQuery<VolumeGroupDetail>(["volume-group", id], `/volume-groups/${id}`, 8000, !!id);
 export const useTenantPolicies = (id: string) =>
   useApiQuery<TenantPolicy[]>(["tenantPolicies", id], `/tenants/${id}/policies`, 15000, !!id);
 export const useCephMetrics = (prefix?: string) =>

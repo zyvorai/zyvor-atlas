@@ -1,0 +1,30 @@
+/* Copyright (c) 2026 ZyvorAI Labs Private Limited.
+ * SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
+ */
+
+@layer components {
+  .fl-dim {
+    color: var(--a-ink-2);
+  }
+  .fl-nowrap {
+    white-space: nowrap;
+  }
+  .fl-name .mono {
+    overflow-wrap: anywhere;
+  }
+  .fl-name {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .fl-why {
+    font-size: 12px;
+    color: var(--a-warn);
+  }
+  .fl-backend {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+}

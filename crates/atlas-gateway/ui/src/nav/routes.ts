@@ -15,6 +15,7 @@ import {
   Camera,
   Clock,
   Cloud,
+  Combine,
   CloudCog,
   CloudUpload,
   Database,
@@ -23,6 +24,7 @@ import {
   FileClock,
   Gauge,
   GitBranch,
+  Globe,
   HardDrive,
   HeartPulse,
   KeyRound,
@@ -48,6 +50,7 @@ import Rbd from "../views/Rbd";
 import Snapshots from "../views/Snapshots";
 import Schedules from "../views/Schedules";
 import Backups from "../views/Backups";
+import VolumeGroups from "../views/VolumeGroups";
 import Buckets from "../views/Buckets";
 import ProtectionStatus from "../views/ProtectionStatus";
 import Alerts from "../views/Alerts";
@@ -64,6 +67,7 @@ import SettingsView from "../views/Settings";
 import ApiDocs from "../views/ApiDocs";
 import { Backends, Cluster, Kubernetes, Metrics, Policies } from "../views/Simple";
 import Disks from "../views/Disks";
+import Fleet from "../views/Fleet";
 import FastStorage from "../views/FastStorage";
 import Maintenance from "../views/Maintenance";
 import DR from "../views/DR";
@@ -134,6 +138,7 @@ export const MODULES: NavModule[] = [
   { id: "schedules", codename: "chronos", label: "Schedules", path: "/schedules", icon: Timer, section: "STORAGE", minRole: "operator", element: Schedules },
 
   { id: "backups", codename: "hades", label: "Backups", path: "/backups", icon: Archive, section: "DATA PROTECTION", minRole: "operator", element: Backups },
+  { id: "volume-groups", codename: "moirai", label: "Consistency Groups", path: "/volume-groups", icon: Combine, section: "DATA PROTECTION", minRole: "operator", element: VolumeGroups },
   { id: "buckets", codename: "poseidon", label: "Buckets", path: "/buckets", icon: Cloud, section: "DATA PROTECTION", minRole: "operator", element: Buckets },
   { id: "protection", codename: "asclepius", label: "Protection Status", path: "/protection", icon: HeartPulse, section: "DATA PROTECTION", minRole: "operator", element: ProtectionStatus },
 
@@ -160,6 +165,7 @@ export const MODULES: NavModule[] = [
 
   { id: "backends", codename: "gaia", label: "Backends", path: "/backends", icon: Server, section: "INFRASTRUCTURE", minRole: "admin", element: Backends },
   { id: "kubernetes", codename: "talos", label: "Kubernetes", path: "/kubernetes", icon: Boxes, section: "INFRASTRUCTURE", minRole: "operator", element: Kubernetes },
+  { id: "fleet", codename: "ananke", label: "Fleet", path: "/fleet", icon: Globe, section: "INFRASTRUCTURE", minRole: "operator", element: Fleet },
   { id: "cluster", codename: "oracle", label: "Cluster", path: "/cluster", icon: Network, section: "INFRASTRUCTURE", minRole: "operator", element: Cluster },
   { id: "ceph", codename: "kraken", label: "Ceph", path: "/ceph", icon: Aperture, section: "INFRASTRUCTURE", minRole: "operator", pinned: true, shortcut: "C", element: Ceph },
   { id: "fast-storage", codename: "boreas", label: "Fast storage", path: "/fast-storage", icon: Zap, section: "INFRASTRUCTURE", minRole: "operator", element: FastStorage },
