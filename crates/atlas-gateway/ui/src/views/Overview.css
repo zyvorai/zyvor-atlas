@@ -46,7 +46,7 @@
 
   .ov-headline {
     margin: 0;
-    font-size: clamp(30px, 3.6vw, 44px);
+    font-size: clamp(24px, 2.6vw, 32px);
     font-weight: 700;
     letter-spacing: -0.028em;
     line-height: 1.08;
@@ -108,7 +108,7 @@
     align-items: baseline;
     column-gap: 4px;
     margin-top: auto;
-    font-size: clamp(36px, 4vw, 52px);
+    font-size: clamp(28px, 3vw, 38px);
     font-weight: 700;
     letter-spacing: -0.035em;
     line-height: 1;

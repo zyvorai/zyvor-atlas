@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! Static MCP prompts and resources.
 //!
-//! Prompts are reusable operator workflows (triage, capacity review, DR readiness) that tell the
+//! Prompts are reusable operator workflows (triage, capacity review, DR readiness, fleet review) that tell the
 //! connected agent which of the read-only tools to call and how to report. Resources are the
 //! documentation an agent needs to use them well. Both are fixed text compiled into the binary:
 //! nothing is read from the filesystem at request time, no tenant data is involved, and prompt
@@ -104,6 +104,11 @@ pub(super) fn prompts() -> Vec<Prompt> {
             Some(vec![PromptArgument::new("mirror_id")
                 .with_description("Limit the review to one mirror id. Optional.")
                 .with_required(false)]),
+        ),
+        Prompt::new(
+            "fleet_review",
+            Some("Every cluster side by side: which ones need attention and why."),
+            None,
         ),
     ]
 }
@@ -217,6 +222,25 @@ human has to make. Do not recommend forcing a promote unless the tools show the 
                 ),
             )
         }
+        "fleet_review" => (
+            "Fleet review",
+            format!(
+                "Review every cluster this Atlas control plane manages. {RULES}\n\n\
+1. Call list_fleet. A cluster needs attention when its health is not ok, it is cordoned, some of its \
+OSDs are down, it has open alerts, or its backend status is not active. Say which of those apply to \
+each cluster, in the order of the rows.\n\
+2. For each cluster that needs attention call cluster_health with its cluster_id, and list_alerts to see \
+what the open alerts are. OSD alerts name `osd.<n>`, which is not unique across clusters; use a \
+cluster's own alert count from list_fleet to attribute them.\n\
+3. If a cluster has OSDs down and is a Ceph cluster, call ceph_osd_tree and osd_ok_to_stop before \
+anyone is told it is safe to take more offline.\n\
+4. Alerts about capacity forecasts or failing jobs belong to the whole gateway, not to one cluster; \
+report them separately.\n\n\
+Report each cluster as healthy or needing attention with the evidence, then what a human should look at \
+first. A tenant-bound token sees only its own clusters and no alert counts; say so if the alert column \
+is empty. Do not propose changes you cannot make."
+            ),
+        ),
         other => {
             return Err(McpError::invalid_params(
                 format!("unknown prompt {other}"),

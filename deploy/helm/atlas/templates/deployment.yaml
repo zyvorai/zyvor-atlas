@@ -403,8 +403,7 @@ spec:
         {{- if .Values.service.https.enabled }}
         - name: tls
           secret:
-            secretName: atlas-tls
-            optional: true
+            secretName: {{ include "atlas.tlsSecretName" . }}
         {{- end }}
         {{- if .Values.s3.caSecretName }}
         - name: s3-ca

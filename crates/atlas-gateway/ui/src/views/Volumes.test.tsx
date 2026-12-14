@@ -288,3 +288,30 @@ describe("Volumes paging", () => {
     expect(get.mock.calls.length).toBeGreaterThan(before);
   });
 });
+
+describe("Volumes deep link", () => {
+  beforeEach(() => {
+    stubFetch();
+    stubVolumes();
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+  it("opens the create dialog for /volumes?new=1", async () => {
+    renderView(<Volumes />, "/volumes?new=1");
+    await flushQueries();
+    expect(await screen.findByRole("dialog", { name: /create volume/i })).toBeInTheDocument();
+  });
+  it("does not open it on a plain visit", async () => {
+    renderView(<Volumes />, "/volumes");
+    await flushQueries();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+  it("starts filtered to the backend named in /volumes?backend=", async () => {
+    const get = vi.spyOn(http, "get");
+    renderView(<Volumes />, "/volumes?backend=bkd_zfs");
+    await flushQueries();
+    expect(get.mock.calls.some(([url]) => String(url).includes("backend=bkd_zfs"))).toBe(true);
+  });
+});

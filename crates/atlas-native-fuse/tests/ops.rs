@@ -2951,7 +2951,7 @@ fn an_append_request_repeated_to_a_new_leader_is_applied_once() {
     );
 }
 
-fn new_file(name: &str) -> NewNode {
+fn new_node(name: &str) -> NewNode {
     NewNode {
         name: name.into(),
         op_id: String::new(),
@@ -2977,10 +2977,10 @@ fn a_lost_create_race_opens_the_existing_file() {
     // `b` looked the name up before `a` created it, so its create arrives second.
     assert_eq!(b.lookup(ROOT_INO, "log").unwrap_err(), libc::ENOENT);
     let (ha, fa) = a
-        .create_open(ROOT_INO, new_file("log"), flags, true)
+        .create_open(ROOT_INO, new_node("log"), flags, true)
         .unwrap();
     let (hb, fb) = b
-        .create_open(ROOT_INO, new_file("log"), flags, true)
+        .create_open(ROOT_INO, new_node("log"), flags, true)
         .unwrap();
     assert_eq!(fa.ino, fb.ino);
     a.close(ha).unwrap();
@@ -2995,20 +2995,20 @@ fn a_lost_exclusive_create_still_fails() {
     let a = mount(&c, "excl", OpsConfig::default());
     let b = mount(&c, "excl", OpsConfig::default());
     let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL;
-    let (h, _) = a.create_open(ROOT_INO, new_file("f"), flags, true).unwrap();
+    let (h, _) = a.create_open(ROOT_INO, new_node("f"), flags, true).unwrap();
     a.close(h).unwrap();
     assert_eq!(
-        b.create_open(ROOT_INO, new_file("f"), flags, true)
+        b.create_open(ROOT_INO, new_node("f"), flags, true)
             .unwrap_err(),
         libc::EEXIST
     );
-    let mut dir = new_file("d");
+    let mut dir = new_node("d");
     dir.kind = NodeType::Dir;
     a.create(ROOT_INO, dir).unwrap();
     assert_eq!(
         b.create_open(
             ROOT_INO,
-            new_file("d"),
+            new_node("d"),
             libc::O_WRONLY | libc::O_CREAT,
             true
         )
@@ -3026,7 +3026,7 @@ fn a_lost_create_race_honours_o_trunc() {
     let (h, attr) = b
         .create_open(
             ROOT_INO,
-            new_file("f"),
+            new_node("f"),
             libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC,
             true,
         )
