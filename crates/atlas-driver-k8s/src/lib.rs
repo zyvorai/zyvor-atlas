@@ -107,6 +107,7 @@ impl K8sDriver {
     pub fn for_url(url: &str) -> Result<Self, K8sError> {
         // Building the client needs a TLS provider. Binaries pick one at startup; this is for
         // callers that have not, and does nothing if one is already installed.
+        #[allow(deprecated)] // rustls 0.23.48: ring provider has no post-quantum kx
         let _ = rustls::crypto::ring::default_provider().install_default();
         let url = url
             .parse()

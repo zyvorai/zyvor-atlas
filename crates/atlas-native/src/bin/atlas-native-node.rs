@@ -10,6 +10,7 @@ use atlas_native::node::{NativeNode, NodeConfig};
 fn main() -> ExitCode {
     // With the `s3` feature reqwest also links aws-lc-rs, and rustls refuses to pick a provider
     // on its own when two are compiled in.
+    #[allow(deprecated)] // rustls 0.23.48: ring provider has no post-quantum kx
     let _ = rustls::crypto::ring::default_provider().install_default();
     let args: Vec<String> = std::env::args().collect();
     let path = match args.as_slice() {

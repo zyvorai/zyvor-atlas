@@ -848,6 +848,7 @@ async fn get_print(client: &reqwest::Client, token: Option<&str>, url: &str) -> 
 #[tokio::main]
 async fn main() -> Result<()> {
     // reqwest is built with `rustls-no-provider` (see Cargo.toml); install ring before any client.
+    #[allow(deprecated)] // rustls 0.23.48: ring provider has no post-quantum kx
     let _ = rustls::crypto::ring::default_provider().install_default();
     let cli = Cli::parse();
     let client = reqwest::Client::new();

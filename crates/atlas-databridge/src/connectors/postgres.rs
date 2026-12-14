@@ -139,6 +139,7 @@ fn root_store() -> Result<RootCertStore> {
 }
 
 fn tls_connector(mode: TlsMode) -> Result<MakeRustlsConnect> {
+    #[allow(deprecated)] // rustls 0.23.48: ring provider has no post-quantum kx
     let provider = Arc::new(ring::default_provider());
     let builder = ClientConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()

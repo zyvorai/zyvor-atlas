@@ -143,6 +143,7 @@ fn run(args: Args) -> Result<(), String> {
 fn main() -> ExitCode {
     atlas_native_fuse::logging::init("atlas_native_csi=info", std::io::stdout);
     // reqwest's rustls backend can't pick between ring and aws-lc-rs when both are compiled in.
+    #[allow(deprecated)] // rustls 0.23.48: ring provider has no post-quantum kx
     let _ = rustls::crypto::ring::default_provider().install_default();
     match run(Args::parse()) {
         Ok(()) => ExitCode::SUCCESS,

@@ -50,6 +50,7 @@ impl Ca {
 }
 
 fn client_config(server_ca: &str, client: Option<&(String, String)>) -> Arc<ClientConfig> {
+    #[allow(deprecated)] // rustls 0.23.48: ring provider has no post-quantum kx
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let mut roots = RootCertStore::empty();
     for c in CertificateDer::pem_slice_iter(server_ca.as_bytes()) {

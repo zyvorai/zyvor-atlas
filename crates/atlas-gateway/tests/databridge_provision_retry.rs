@@ -23,6 +23,7 @@ users:
 
 #[tokio::test]
 async fn failed_cr_apply_leaves_the_plan_retryable() {
+    #[allow(deprecated)] // rustls 0.23.48: ring provider has no post-quantum kx
     let _ = rustls::crypto::ring::default_provider().install_default();
     let path = std::env::temp_dir().join(format!("atlas-kubeconfig-down-{}", std::process::id()));
     std::fs::write(&path, KUBECONFIG).unwrap();
