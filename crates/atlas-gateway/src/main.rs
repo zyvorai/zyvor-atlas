@@ -7,6 +7,7 @@ use std::net::SocketAddr;
 use atlas_common::Config;
 use atlas_gateway::startup::{build_state, resolve_vault_secrets, BuildOptions};
 use atlas_gateway::{grpc, routes};
+use tower_http::compression::CompressionLayer;
 use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
 use tracing::info;
@@ -58,7 +59,10 @@ async fn main() -> anyhow::Result<()> {
     atlas_gateway::routes::ransomware::spawn_autoprotect(state.clone());
     atlas_gateway::routes::workspaces::spawn_gc(state.clone());
 
-    let app = routes::router(state.clone())
+    let app = atlas_gateway::routes::security_headers(routes::router(state.clone()))
+        // gzip for text responses (the console's JS is ~700 kB raw); images and event streams are
+        // skipped by the layer's default predicate.
+        .layer(CompressionLayer::new())
         .layer(TraceLayer::new_for_http())
         .layer(CorsLayer::permissive());
 
