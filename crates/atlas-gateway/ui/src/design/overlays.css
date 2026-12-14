@@ -136,6 +136,7 @@ button.at-theme-item:hover {
   animation: a-slide-in 0.35s var(--a-ease);
 }
 /* The panel itself takes focus on open; keep its ring inside the viewport edge. */
+.at-modal:focus-visible,
 .at-slideover:focus-visible {
   outline-offset: -2px;
 }

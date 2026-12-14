@@ -399,12 +399,14 @@ export function Modal({
   footer?: React.ReactNode;
 }) {
   useEscape(open, onClose);
+  const focus = useModalFocus<HTMLDivElement>(open);
   const titleId = useId();
   if (!open) return null;
   return createPortal(
     <div className="at-modal-root" onMouseDown={onClose}>
       <div className="at-overlay-scrim" />
       <div
+        {...focus}
         className="at-modal at-glass"
         role="dialog"
         aria-modal="true"
