@@ -58,7 +58,9 @@ export function UsageCell({ used, size }: { used?: number | null; size?: number 
 export default function Volumes() {
   const [state, setState] = useState("");
   const [tenant, setTenant] = useState("");
-  const [backend, setBackend] = useState("");
+  // /volumes?backend=<id> (from the Fleet page) starts with that backend selected.
+  const [urlParams] = useSearchParams();
+  const [backend, setBackend] = useState(() => urlParams.get("backend") ?? "");
   const [kind, setKind] = useState("");
   const [filtersOpen, setFiltersOpen] = useState(false);
   const filtersRef = useDismiss<HTMLDivElement>(filtersOpen, () => setFiltersOpen(false));

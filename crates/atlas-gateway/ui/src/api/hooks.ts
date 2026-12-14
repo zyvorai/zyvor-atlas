@@ -7,6 +7,7 @@ import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-quer
 import { http, kubeUnavailable, onKubeUnavailable } from "./client";
 import { useUi } from "../store/ui";
 import type {
+  Health,
   ActivityEvent, AlertRecord, AuditRow, BackupRecord, CephNodeDevice, ClusterHealthState, JobRecord, MetricForecast, MetricHistoryPoint, MetricSample, MetricsSummary, Osd,
   SnapshotSchedule, StorageBucket, StorageCluster, StoragePool, StorageSnapshot, StorageVolume,
   TenantPolicy, TenantQuota, VolumeProtectionStatus, ZfsBlockDevice,
@@ -84,6 +85,26 @@ export const useHistory = () =>
   useApiQuery<MetricHistoryPoint[]>(["history"], "/metrics/history?minutes=60", 30000);
 export const useForecast = () =>
   useApiQuery<MetricForecast>(["forecast"], "/metrics/forecast?minutes=1440", 30000);
+export type FleetCluster = {
+  cluster_id: string;
+  backend_id: string;
+  name: string;
+  health: Health;
+  backend_type: string;
+  mode: string;
+  status: string;
+  cordoned: boolean;
+  raw_capacity_bytes: number | null;
+  used_capacity_bytes: number | null;
+  discovered_at: string | null;
+  pools: number;
+  osds: number;
+  osds_up: number;
+  volumes: number;
+  /** Null for a tenant-confined caller: alerts are not attributed per tenant. */
+  open_alerts: number | null;
+};
+export const useFleet = () => useApiQuery<{ clusters: FleetCluster[] }>(["fleet"], "/fleet", 10000);
 export const useClusters = () => useApiQuery<StorageCluster[]>(["clusters"], "/clusters", 10000);
 export const usePools = () => useApiQuery<StoragePool[]>(["pools"], "/pools", 10000);
 export const useOsds = () => useApiQuery<Osd[]>(["osds"], "/osds", 10000);
