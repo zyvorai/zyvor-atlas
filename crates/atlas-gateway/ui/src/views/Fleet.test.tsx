@@ -15,7 +15,7 @@ const base: FleetCluster = {
 };
 const clusters: FleetCluster[] = [
   base,
-  { ...base, cluster_id: "c2", backend_id: "bkd_zfs", name: "beta", backend_type: "zfs", health: "warn", osds: 2, osds_up: 1, open_alerts: 2, cordoned: true },
+  { ...base, cluster_id: "c2", backend_id: "bkd_zfs", name: "beta", backend_type: "cloud_block", health: "warn", osds: 2, osds_up: 1, open_alerts: 2, cordoned: true },
 ];
 
 describe("needsAttention", () => {
@@ -54,6 +54,11 @@ describe("Fleet", () => {
     expect(await screen.findByText("alpha")).toBeInTheDocument();
     expect(screen.getByText("beta")).toBeInTheDocument();
     expect(screen.getByText(/2 clusters across 2 backends\. 1 needs attention\./)).toBeInTheDocument();
+  });
+
+  it("writes the backend type in words", async () => {
+    renderView(<Fleet />);
+    expect(await screen.findByText("cloud block")).toBeInTheDocument();
   });
 
   it("shows why a cluster needs attention", async () => {

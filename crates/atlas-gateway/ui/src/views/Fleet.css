@@ -6,6 +6,9 @@
   .fl-dim {
     color: var(--a-ink-2);
   }
+  .fl-nowrap {
+    white-space: nowrap;
+  }
   .fl-name {
     display: flex;
     flex-direction: column;

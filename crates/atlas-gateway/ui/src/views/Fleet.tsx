@@ -99,7 +99,7 @@ export default function Fleet() {
               h: "Backend",
               f: (c) => (
                 <span className="fl-backend">
-                  <Badge kind="neutral">{c.backend_type}</Badge>
+                  <Badge kind="neutral">{c.backend_type.replace(/_/g, " ")}</Badge>
                   <span className="mono fl-dim">{c.backend_id}</span>
                   {c.cordoned && <Badge kind="warning">cordoned</Badge>}
                 </span>
@@ -116,7 +116,7 @@ export default function Fleet() {
                 ),
             },
             { h: "Pools", f: (c) => num(c.pools) },
-            { h: "OSDs", f: (c) => (c.osds ? `${c.osds_up}/${c.osds} up` : "—") },
+            { h: "OSDs", f: (c) => <span className="fl-nowrap">{c.osds ? `${c.osds_up}/${c.osds} up` : "—"}</span> },
             { h: "Volumes", f: (c) => num(c.volumes) },
             { h: "Alerts", f: (c) => (c.open_alerts == null ? "—" : c.open_alerts ? <Badge kind="danger">{c.open_alerts}</Badge> : "0") },
             { h: "Discovered", f: (c) => <span className="fl-dim">{c.discovered_at ? timeAgo(c.discovered_at) : "never"}</span> },
