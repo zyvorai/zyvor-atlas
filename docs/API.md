@@ -131,6 +131,21 @@ a no-op for a stuck snapshot.
    "available_capacity_bytes": 1000177254400 }]
 ```
 
+### `GET /api/atlas/v1/fleet`
+Operator. One row per cluster, for the fleet overview: health, capacity, what it holds and the
+open alerts that name it.
+```json
+{ "clusters": [{ "cluster_id": "cls_5ace73d1-...", "backend_id": "bkd_ceph_lab",
+   "name": "zyvor-ceph-lab", "health": "warn", "backend_type": "ceph", "mode": "managed_rook",
+   "status": "active", "cordoned": false, "raw_capacity_bytes": 200000000000000,
+   "used_capacity_bytes": 88000000000000, "discovered_at": "2026-12-14T10:00:00Z",
+   "pools": 3, "osds": 6, "osds_up": 5, "volumes": 2, "open_alerts": 2 }] }
+```
+Alerts count for a cluster when they name it: a cluster alert by its cluster, a pool alert by its
+pool, an OSD alert by its cluster and OSD number. Gateway-wide alerts (the capacity forecast,
+failing jobs) belong to no cluster. A tenant-confined caller gets only the clusters that hold its
+volumes, `volumes` counts that tenant's volumes, and `open_alerts` is `null`.
+
 ### `GET /api/atlas/v1/clusters/{id}/health`
 ```json
 { "status": "warn", "summary": "WARN", "raw_capacity_bytes": 1000204886016,
