@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 import { useEffect, useState } from "react";
 import { Plus, RefreshCw } from "lucide-react";
-import { apiError, http, submit, submitJob } from "../api/client";
+import { apiError, http, submit, submitJob, toast } from "../api/client";
 import { useInvalidate, usePools, useRbdImages, useVolumes } from "../api/hooks";
 import { Button, Copyable, FormModal, SlideOver } from "../ui/kit";
 import { ListPage } from "../ui/templates/ListPage";
@@ -15,6 +15,14 @@ import { useUi } from "../store/ui";
 import { ROLE_ADMIN } from "../lib/auth";
 import { UsageCell } from "./Volumes";
 import "./Rbd.css";
+
+/** Query string for the QoS endpoint. Empty fields are left out so the cap stays as it is; 0 clears it. */
+export function qosQuery(iops: string, mibps: string): string | null {
+  const parts: string[] = [];
+  if (iops.trim() !== "") parts.push(`iops=${Math.max(0, Math.round(+iops))}`);
+  if (mibps.trim() !== "") parts.push(`bps=${Math.max(0, Math.round(+mibps * 1048576))}`);
+  return parts.length ? parts.join("&") : null;
+}
 
 export default function Rbd() {
   const [pool, setPool] = useState("rbd-nvme-prod");
@@ -117,6 +125,7 @@ export default function Rbd() {
               <Button size="sm" onClick={() => setSnapImg(img)}>Snapshots</Button>
               <Button size="sm" onClick={() => setModal({ img, kind: "clone" })}>Clone</Button>
               <Button size="sm" onClick={() => setModal({ img, kind: "resize" })}>Resize</Button>
+              <Button size="sm" onClick={() => setModal({ img, kind: "qos" })}>QoS</Button>
               <Button size="sm" onClick={() => confirmThen({ title: `Flatten ${img}?`, message: "Detaches the clone from its parent (copies all data).", confirmLabel: "Flatten" }, () => submitJob("post", `/rbd-images/${pool}/${img}/flatten`, {}, `flatten ${img}`, refetch))}>Flatten</Button>
               {admin && (
                 <Button size="sm" variant="danger" onClick={() => del(`image ${img}`, () => submitJob("delete", `/rbd-images/${pool}/${img}`, null, `delete ${img}`, refetch))}>Delete</Button>
@@ -161,6 +170,22 @@ export default function Rbd() {
             onSubmit={(v) => submitJob("post", `/rbd-images/${pool}/${modal.img}/resize`, { size_bytes: gib(+v.size_gib) }, "resize", refetch)} />
         );
       })()}
+
+      {modal?.kind === "qos" && (
+        <FormModal open onClose={() => setModal(null)} title={`QoS for ${modal.img}`} submitLabel="Apply"
+          fields={[
+            { name: "iops", label: "IOPS limit", type: "number", min: 0, optional: true, hint: "Operations per second. 0 removes the cap, empty leaves it unchanged." },
+            { name: "bps", label: "Bandwidth limit (MiB/s)", type: "number", min: 0, optional: true, hint: "0 removes the cap, empty leaves it unchanged." },
+          ]}
+          onSubmit={(v) => {
+            const q = qosQuery(v.iops, v.bps);
+            if (!q) {
+              toast("Enter an IOPS or bandwidth limit.", "err");
+              return Promise.reject(new Error("no limit"));
+            }
+            return submitJob("post", `/rbd-images/${pool}/${modal.img}/qos?${q}`, null, `QoS ${modal.img}`, refetch);
+          }} />
+      )}
 
       <RbdSnaps pool={pool} img={snapImg} onClose={() => setSnapImg(null)} />
     </ListPage>

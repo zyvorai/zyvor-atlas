@@ -134,6 +134,22 @@ export const useAudit = (params: string) => useApiQuery<AuditRow[]>(["audit", pa
 export const useEvents = (limit = 100) =>
   useApiQuery<ActivityEvent[]>(["events", limit], `/events?limit=${limit}`, 8000);
 export const useTenants = () => useApiQuery<TenantQuota[]>(["tenants"], "/tenants", 10000);
+export type Showback = {
+  usd_per_gib_month: number;
+  tenants: { tenant_id: string; used_bytes: number; used_gib: number; volume_count: number; quota_bytes: number; estimated_usd_month: number }[];
+};
+export const useShowback = () => useApiQuery<Showback>(["showback"], "/chargeback", 30000);
+export type VolumeGroup = { id: string; tenant_id: string; name: string; pool: string; members: number; snapshots: number; created_at: string };
+export type VolumeGroupDetail = {
+  id: string;
+  name: string;
+  pool: string;
+  members: { volume_id: string; rbd: string }[];
+  snapshots: { id: string; name: string; created_at: string }[];
+};
+export const useVolumeGroups = () => useApiQuery<VolumeGroup[]>(["volume-groups"], "/volume-groups", 8000);
+export const useVolumeGroup = (id: string) =>
+  useApiQuery<VolumeGroupDetail>(["volume-group", id], `/volume-groups/${id}`, 8000, !!id);
 export const useTenantPolicies = (id: string) =>
   useApiQuery<TenantPolicy[]>(["tenantPolicies", id], `/tenants/${id}/policies`, 15000, !!id);
 export const useCephMetrics = (prefix?: string) =>

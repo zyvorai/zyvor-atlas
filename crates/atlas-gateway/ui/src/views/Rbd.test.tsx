@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { screen } from "@testing-library/react";
 import { flushQueries, renderView, stubFetch } from "../test/renderView";
 import { http } from "../api/client";
-import Rbd from "./Rbd";
+import Rbd, { qosQuery } from "./Rbd";
 
 const GiB = 1024 * 1024 * 1024;
 
@@ -45,5 +45,19 @@ describe("Rbd", () => {
     renderView(<Rbd />);
     expect(await screen.findByRole("heading", { name: "No RBD images in this pool." })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Create image" })).toBeInTheDocument();
+  });
+});
+
+describe("qosQuery", () => {
+  it("converts MiB/s to bytes and leaves empty fields out", () => {
+    expect(qosQuery("500", "")).toBe("iops=500");
+    expect(qosQuery("", "2")).toBe("bps=2097152");
+    expect(qosQuery("100", "1")).toBe("iops=100&bps=1048576");
+  });
+  it("keeps 0 so a cap can be cleared", () => {
+    expect(qosQuery("0", "0")).toBe("iops=0&bps=0");
+  });
+  it("returns null when nothing is entered", () => {
+    expect(qosQuery("", " ")).toBeNull();
   });
 });
