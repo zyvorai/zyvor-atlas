@@ -308,4 +308,10 @@ describe("Volumes deep link", () => {
     await flushQueries();
     expect(screen.queryByRole("dialog")).toBeNull();
   });
+  it("starts filtered to the backend named in /volumes?backend=", async () => {
+    const get = vi.spyOn(http, "get");
+    renderView(<Volumes />, "/volumes?backend=bkd_zfs");
+    await flushQueries();
+    expect(get.mock.calls.some(([url]) => String(url).includes("backend=bkd_zfs"))).toBe(true);
+  });
 });

@@ -1422,6 +1422,68 @@ pub async fn backend_breakdown(pool: &AnyPool) -> Result<Vec<serde_json::Value>>
         .collect())
 }
 
+/// One row per cluster for the fleet overview: health, capacity, how many pools, OSDs, volumes and
+/// open alerts it holds, and the backend it belongs to.
+///
+/// Alerts are attributed to a cluster where they name one: a cluster alert by its cluster id, a pool
+/// alert by its pool, an OSD alert by the cluster and OSD number in its id (`resource_id` is only
+/// `osd.<n>`, which two clusters share). Alerts that speak for the whole gateway (the capacity
+/// forecast, failing jobs) belong to no cluster and are not counted. With `tenant` set, `volumes`
+/// counts only that tenant's volumes, clusters holding none of them are left out, and `open_alerts`
+/// is `null` because alerts are not attributed to a tenant per cluster.
+pub async fn fleet(pool: &AnyPool, tenant: Option<&str>) -> Result<Vec<serde_json::Value>> {
+    let rows = sqlx::query(
+        "SELECT c.id AS id, c.backend_id AS backend_id, c.name AS name, c.health AS health,
+                c.raw_capacity_bytes AS raw, c.used_capacity_bytes AS used, c.discovered_at AS discovered_at,
+                b.backend_type AS backend_type, b.mode AS mode, b.status AS status, b.cordoned AS cordoned,
+                CAST((SELECT COUNT(*) FROM storage_pools p WHERE p.cluster_id = c.id) AS BIGINT) AS pools,
+                CAST((SELECT COUNT(*) FROM storage_osds o WHERE o.cluster_id = c.id) AS BIGINT) AS osds,
+                CAST((SELECT COUNT(*) FROM storage_osds o WHERE o.cluster_id = c.id AND o.up = 1) AS BIGINT) AS osds_up,
+                CAST((SELECT COUNT(*) FROM storage_volumes v
+                       WHERE (v.cluster_id = c.id OR (v.cluster_id IS NULL AND v.backend_id = c.backend_id))
+                         AND ($1 IS NULL OR v.tenant_id = $2)) AS BIGINT) AS volumes,
+                CAST((SELECT COUNT(*) FROM storage_alerts a
+                       WHERE a.state = 'open' AND (
+                             (a.resource_type = 'cluster' AND a.resource_id = c.id)
+                          OR (a.resource_type = 'pool' AND a.resource_id IN
+                                (SELECT p.id FROM storage_pools p WHERE p.cluster_id = c.id))
+                          OR (a.resource_type = 'osd' AND a.id IN
+                                (SELECT 'alert_osd_down_' || o.cluster_id || '_' || CAST(o.osd_num AS TEXT)
+                                   FROM storage_osds o WHERE o.cluster_id = c.id)))
+                     ) AS BIGINT) AS alerts
+         FROM storage_clusters c JOIN storage_backends b ON b.id = c.backend_id
+         ORDER BY c.name, c.id",
+    )
+    .bind(tenant)
+    .bind(tenant)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter(|r| tenant.is_none() || r.get::<i64, _>("volumes") > 0)
+        .map(|r| {
+            serde_json::json!({
+                "cluster_id": r.get::<String, _>("id"),
+                "backend_id": r.get::<String, _>("backend_id"),
+                "name": r.get::<String, _>("name"),
+                "health": r.get::<String, _>("health"),
+                "raw_capacity_bytes": r.get::<Option<i64>, _>("raw"),
+                "used_capacity_bytes": r.get::<Option<i64>, _>("used"),
+                "discovered_at": r.get::<Option<String>, _>("discovered_at"),
+                "backend_type": r.get::<String, _>("backend_type"),
+                "mode": r.get::<String, _>("mode"),
+                "status": r.get::<String, _>("status"),
+                "cordoned": r.get::<i64, _>("cordoned") != 0,
+                "pools": r.get::<i64, _>("pools"),
+                "osds": r.get::<i64, _>("osds"),
+                "osds_up": r.get::<i64, _>("osds_up"),
+                "volumes": r.get::<i64, _>("volumes"),
+                "open_alerts": if tenant.is_some() { None } else { Some(r.get::<i64, _>("alerts")) },
+            })
+        })
+        .collect())
+}
+
 /// Aggregate capacity summary across all clusters (PDF §13.2 overview cards).
 pub async fn metrics_summary(pool: &AnyPool) -> Result<serde_json::Value> {
     let row = sqlx::query(
