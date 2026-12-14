@@ -116,15 +116,42 @@ export default function Fleet() {
                 ),
             },
             { h: "Pools", f: (c) => num(c.pools) },
-            { h: "OSDs", f: (c) => <span className="fl-nowrap">{c.osds ? `${c.osds_up}/${c.osds} up` : "—"}</span> },
+            {
+              h: "OSDs",
+              f: (c) => (
+                <span className="fl-nowrap" title={c.osds ? undefined : "This backend reports no OSDs"}>
+                  {c.osds ? `${c.osds_up}/${c.osds} up` : "—"}
+                </span>
+              ),
+            },
             { h: "Volumes", f: (c) => num(c.volumes) },
-            { h: "Alerts", f: (c) => (c.open_alerts == null ? "—" : c.open_alerts ? <Badge kind="danger">{c.open_alerts}</Badge> : "0") },
+            {
+              h: "Alerts",
+              f: (c) =>
+                c.open_alerts == null ? (
+                  <span className="fl-dim" title="Alerts are not attributed per tenant">
+                    —
+                  </span>
+                ) : c.open_alerts ? (
+                  <Badge kind="danger">{c.open_alerts}</Badge>
+                ) : (
+                  "0"
+                ),
+            },
             { h: "Discovered", f: (c) => <span className="fl-dim">{c.discovered_at ? timeAgo(c.discovered_at) : "never"}</span> },
           ]}
           actions={(c) => (
             <>
-              <Button size="sm" onClick={() => nav("/cluster")}>Cluster</Button>
-              <Button size="sm" onClick={() => nav(`/volumes?backend=${encodeURIComponent(c.backend_id)}`)}>Volumes</Button>
+              <Button size="sm" aria-label={`Open the cluster page (${c.name})`} onClick={() => nav("/cluster")}>
+                Cluster
+              </Button>
+              <Button
+                size="sm"
+                aria-label={`Volumes on ${c.name}`}
+                onClick={() => nav(`/volumes?backend=${encodeURIComponent(c.backend_id)}`)}
+              >
+                Volumes
+              </Button>
             </>
           )}
         />

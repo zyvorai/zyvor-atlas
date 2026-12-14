@@ -9,6 +9,9 @@
   .fl-nowrap {
     white-space: nowrap;
   }
+  .fl-name .mono {
+    overflow-wrap: anywhere;
+  }
   .fl-name {
     display: flex;
     flex-direction: column;

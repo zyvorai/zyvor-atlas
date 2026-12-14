@@ -1425,6 +1425,10 @@ pub async fn backend_breakdown(pool: &AnyPool) -> Result<Vec<serde_json::Value>>
 /// One row per cluster for the fleet overview: health, capacity, how many pools, OSDs, volumes and
 /// open alerts it holds, and the backend it belongs to.
 ///
+/// A volume belongs to the cluster its `cluster_id` names. One that names none is attributed to its
+/// backend's cluster only when the backend has exactly one; with several it belongs to no row, rather
+/// than being counted in each of them.
+///
 /// Alerts are attributed to a cluster where they name one: a cluster alert by its cluster id, a pool
 /// alert by its pool, an OSD alert by the cluster and OSD number in its id (`resource_id` is only
 /// `osd.<n>`, which two clusters share). Alerts that speak for the whole gateway (the capacity
@@ -1440,7 +1444,10 @@ pub async fn fleet(pool: &AnyPool, tenant: Option<&str>) -> Result<Vec<serde_jso
                 CAST((SELECT COUNT(*) FROM storage_osds o WHERE o.cluster_id = c.id) AS BIGINT) AS osds,
                 CAST((SELECT COUNT(*) FROM storage_osds o WHERE o.cluster_id = c.id AND o.up = 1) AS BIGINT) AS osds_up,
                 CAST((SELECT COUNT(*) FROM storage_volumes v
-                       WHERE (v.cluster_id = c.id OR (v.cluster_id IS NULL AND v.backend_id = c.backend_id))
+                       WHERE (v.cluster_id = c.id
+                              OR (v.cluster_id IS NULL AND v.backend_id = c.backend_id
+                                  AND (SELECT COUNT(*) FROM storage_clusters c2
+                                        WHERE c2.backend_id = c.backend_id) = 1))
                          AND ($1 IS NULL OR v.tenant_id = $2)) AS BIGINT) AS volumes,
                 CAST((SELECT COUNT(*) FROM storage_alerts a
                        WHERE a.state = 'open' AND (

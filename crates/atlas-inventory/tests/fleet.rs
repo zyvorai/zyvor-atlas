@@ -245,3 +245,56 @@ async fn a_tenant_sees_only_clusters_that_hold_its_volumes() {
         "alerts are not attributed per tenant"
     );
 }
+
+/// A backend with two clusters: a volume that names its cluster is counted there only, and one that
+/// names none is not counted in both (it belongs to no row), while on a single-cluster backend it
+/// still counts for that cluster.
+#[tokio::test]
+async fn a_volume_is_never_counted_in_two_clusters_of_one_backend() {
+    let pool = inventory("fleet-two-clusters").await;
+    atlas_inventory::upsert_backend(&pool, &backend("bkd_multi", BackendType::Ceph))
+        .await
+        .unwrap();
+    atlas_inventory::upsert_backend(&pool, &backend("bkd_solo", BackendType::Zfs))
+        .await
+        .unwrap();
+    for cluster in ["x", "y"] {
+        let d = listing("bkd_multi", cluster, Health::Ok, vec![]);
+        atlas_inventory::upsert_discovery(&pool, "bkd_multi", &d, false)
+            .await
+            .unwrap();
+    }
+    let d = listing("bkd_solo", "solo", Health::Ok, vec![]);
+    atlas_inventory::upsert_discovery(&pool, "bkd_solo", &d, false)
+        .await
+        .unwrap();
+
+    let mut named = volume("v_named");
+    named.cluster_id = Some("x".into());
+    let loose = volume("v_loose"); // cluster_id None
+    atlas_inventory::upsert_volume(&pool, "bkd_multi", "acme", &named, None)
+        .await
+        .unwrap();
+    atlas_inventory::upsert_volume(&pool, "bkd_multi", "acme", &loose, None)
+        .await
+        .unwrap();
+    atlas_inventory::upsert_volume(&pool, "bkd_solo", "acme", &volume("v_solo"), None)
+        .await
+        .unwrap();
+
+    let rows = atlas_inventory::fleet(&pool, None).await.unwrap();
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    let count = |name: &str| rows.iter().find(|r| r["name"] == name).unwrap()["volumes"].as_i64();
+    assert_eq!(count("x"), Some(1), "only the volume that names x");
+    assert_eq!(count("y"), Some(0), "the loose volume is not counted in y");
+    assert_eq!(
+        count("solo"),
+        Some(1),
+        "a single-cluster backend keeps its loose volume"
+    );
+
+    // A tenant whose only volume is the loose one sees no multi-cluster row for it.
+    let rows = atlas_inventory::fleet(&pool, Some("acme")).await.unwrap();
+    let names: Vec<_> = rows.iter().map(|r| r["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["solo", "x"]);
+}
