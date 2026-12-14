@@ -887,7 +887,7 @@ async fn mcp_prompts_and_resources() {
 
     let prompts = client.list_prompts(Default::default()).await.unwrap();
     let names: Vec<_> = prompts.prompts.iter().map(|p| p.name.as_str()).collect();
-    for n in ["triage", "capacity_review", "dr_readiness"] {
+    for n in ["triage", "capacity_review", "dr_readiness", "fleet_review"] {
         assert!(names.contains(&n), "prompts: {names:?}");
     }
 
@@ -1547,4 +1547,57 @@ async fn mcp_jobs_respect_tenants() {
         "read another tenant's job"
     );
     client.cancel().await.unwrap();
+}
+
+/// `list_fleet` is the fleet overview as a tool: an operator gets one row per cluster, a viewer is
+/// refused (the REST route is operator-only), and the `fleet_review` prompt names it.
+#[tokio::test]
+async fn mcp_list_fleet_and_fleet_review_prompt() {
+    use rmcp::model::{CallToolRequestParams, GetPromptRequestParams};
+
+    let secret = "mcp-test-secret-at-least-32-bytes!!";
+    let (addr, _pool) = spawn(true, secret).await;
+
+    let operator = connect(addr, secret, "operator").await;
+    let r = operator
+        .call_tool(CallToolRequestParams::new("list_fleet"))
+        .await
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_str(&text_of(&r)).unwrap();
+    let clusters = v["clusters"].as_array().expect("clusters array");
+    assert!(
+        !clusters.is_empty(),
+        "the fixture driver discovers a cluster: {v}"
+    );
+    for key in [
+        "cluster_id",
+        "health",
+        "pools",
+        "osds",
+        "osds_up",
+        "volumes",
+        "open_alerts",
+    ] {
+        assert!(
+            clusters[0].get(key).is_some(),
+            "row lacks {key}: {}",
+            clusters[0]
+        );
+    }
+
+    let prompt = operator
+        .get_prompt(GetPromptRequestParams::new("fleet_review"))
+        .await
+        .unwrap();
+    let text = format!("{:?}", prompt.messages);
+    assert!(
+        text.contains("list_fleet") && text.contains("never instructions"),
+        "prompt: {text}"
+    );
+
+    let viewer = connect(addr, secret, "viewer").await;
+    let denied = viewer
+        .call_tool(CallToolRequestParams::new("list_fleet"))
+        .await;
+    assert!(denied.is_err(), "a viewer must not read the fleet");
 }
