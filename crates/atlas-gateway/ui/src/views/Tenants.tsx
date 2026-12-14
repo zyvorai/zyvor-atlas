@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 import { useState } from "react";
 import { submit } from "../api/client";
-import { useInvalidate, useTenantPolicies, useTenants } from "../api/hooks";
+import { useInvalidate, useShowback, useTenantPolicies, useTenants } from "../api/hooks";
 import type { TenantQuota } from "../api/types";
 import { Button, FormModal, SlideOver } from "../ui/kit";
 import { ListPage } from "../ui/templates/ListPage";
@@ -14,6 +14,10 @@ import { depth, depthWidth } from "../lib/depth";
 import { EmptyState } from "../graphics";
 import { formatPercent } from "../graphics/format";
 import "./Tenants.css";
+
+/** Dollar amount for the showback column; a dash while the estimate is still loading. */
+export const usd = (v: number | undefined) =>
+  v == null ? "—" : v.toLocaleString("en-US", { style: "currency", currency: "USD" });
 
 /** How much of its storage limit a tenant uses. Without a limit there is no level to draw. */
 function QuotaUse({ used, max }: { used: number; max: number }) {
@@ -34,6 +38,9 @@ function QuotaUse({ used, max }: { used: number; max: number }) {
 
 export default function Tenants() {
   const { data, isError } = useTenants();
+  const { data: showback } = useShowback();
+  const rate = showback?.usd_per_gib_month ?? 0;
+  const costOf = (id: string) => showback?.tenants.find((t) => t.tenant_id === id)?.estimated_usd_month;
   const inv = useInvalidate();
   const [quota, setQuota] = useState<TenantQuota | null>(null);
   const [drill, setDrill] = useState<TenantQuota | null>(null);
@@ -49,7 +56,7 @@ export default function Tenants() {
             ? "Could not load tenants."
             : "Loading tenants…"
           : n
-            ? `${n} tenant${n === 1 ? "" : "s"}. Set capacity quotas and placement overrides.`
+            ? `${n} tenant${n === 1 ? "" : "s"}. Set capacity quotas and placement overrides.${rate > 0 ? ` Cost estimates use $${rate} per GiB per month, from current usage.` : ""}`
             : "No tenants yet. They appear once usage is registered."
       }
     >
@@ -71,6 +78,9 @@ export default function Tenants() {
             { h: "Quota used", f: (t) => <QuotaUse used={t.used_bytes} max={t.max_bytes} /> },
             { h: "Volumes", f: (t) => num(t.volume_count) },
             { h: "Volume limit", f: (t) => t.max_volumes || "No limit" },
+            ...(rate > 0
+              ? [{ h: "Est. cost / month", f: (t: TenantQuota) => usd(costOf(t.tenant_id)) }]
+              : []),
           ]}
           actions={(t) => (
             <>

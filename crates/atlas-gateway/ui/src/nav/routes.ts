@@ -15,6 +15,7 @@ import {
   Camera,
   Clock,
   Cloud,
+  Combine,
   CloudCog,
   CloudUpload,
   Database,
@@ -48,6 +49,7 @@ import Rbd from "../views/Rbd";
 import Snapshots from "../views/Snapshots";
 import Schedules from "../views/Schedules";
 import Backups from "../views/Backups";
+import VolumeGroups from "../views/VolumeGroups";
 import Buckets from "../views/Buckets";
 import ProtectionStatus from "../views/ProtectionStatus";
 import Alerts from "../views/Alerts";
@@ -134,6 +136,7 @@ export const MODULES: NavModule[] = [
   { id: "schedules", codename: "chronos", label: "Schedules", path: "/schedules", icon: Timer, section: "STORAGE", minRole: "operator", element: Schedules },
 
   { id: "backups", codename: "hades", label: "Backups", path: "/backups", icon: Archive, section: "DATA PROTECTION", minRole: "operator", element: Backups },
+  { id: "volume-groups", codename: "moirai", label: "Consistency Groups", path: "/volume-groups", icon: Combine, section: "DATA PROTECTION", minRole: "operator", element: VolumeGroups },
   { id: "buckets", codename: "poseidon", label: "Buckets", path: "/buckets", icon: Cloud, section: "DATA PROTECTION", minRole: "operator", element: Buckets },
   { id: "protection", codename: "asclepius", label: "Protection Status", path: "/protection", icon: HeartPulse, section: "DATA PROTECTION", minRole: "operator", element: ProtectionStatus },
 

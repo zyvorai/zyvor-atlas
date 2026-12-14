@@ -139,6 +139,14 @@ export default function Volumes() {
 
   const [params, setParams] = useSearchParams();
   useEffect(() => {
+    // Deep link from Overview's "New volume": open the create dialog, then strip the flag.
+    if (params.get("new") === "1") {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setCreateOpen(true);
+      setParams({}, { replace: true });
+    }
+  }, [params, setParams]);
+  useEffect(() => {
     const f = params.get("focus");
     if (f && vols) {
       const v = vols.find((x) => x.id === f);
