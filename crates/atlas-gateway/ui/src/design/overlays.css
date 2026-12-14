@@ -136,6 +136,7 @@ button.at-theme-item:hover {
   animation: a-slide-in 0.35s var(--a-ease);
 }
 /* The panel itself takes focus on open; keep its ring inside the viewport edge. */
+.at-modal:focus-visible,
 .at-slideover:focus-visible {
   outline-offset: -2px;
 }
@@ -346,7 +347,7 @@ button.at-theme-item:hover {
 }
 .at-launchpad-title {
   margin: 0;
-  font-size: clamp(36px, 6vw, 56px);
+  font-size: clamp(30px, 4vw, 40px);
   font-weight: 700;
   letter-spacing: -0.028em;
   line-height: 1.05;

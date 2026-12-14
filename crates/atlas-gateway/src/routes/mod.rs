@@ -149,6 +149,7 @@ pub fn router(state: AppState) -> Router {
             post(enable_mirror).delete(disable_mirror),
         )
         .route("/clusters", get(list_clusters))
+        .route("/fleet", get(fleet))
         .route("/clusters/{id}/health", get(cluster_health))
         .route("/clusters/{id}/capabilities", get(cluster_capabilities))
         .route("/nodes", get(list_nodes))
@@ -501,4 +502,59 @@ pub fn router(state: AppState) -> Router {
         // Any other path serves the embedded Storage Center SPA (client-side routing).
         .fallback(get(spa_handler))
         .with_state(state)
+}
+
+/// Baseline browser security headers on every response (set only when a handler has not set its own).
+///
+/// No `Strict-Transport-Security` on purpose: the chart's default certificate is self-signed, and
+/// HSTS would stop a browser from letting the operator accept it. Front the gateway with a trusted
+/// certificate and set HSTS there (ingress / Gateway).
+pub fn security_headers<S: Clone + Send + Sync + 'static>(
+    router: axum::Router<S>,
+) -> axum::Router<S> {
+    use axum::http::{header, HeaderName, HeaderValue};
+    use tower_http::set_header::SetResponseHeaderLayer;
+    let set = |name: HeaderName, value: &'static str| {
+        SetResponseHeaderLayer::if_not_present(name, HeaderValue::from_static(value))
+    };
+    router
+        .layer(set(header::X_CONTENT_TYPE_OPTIONS, "nosniff"))
+        .layer(set(header::X_FRAME_OPTIONS, "SAMEORIGIN"))
+        .layer(set(
+            header::REFERRER_POLICY,
+            "strict-origin-when-cross-origin",
+        ))
+        .layer(set(
+            HeaderName::from_static("permissions-policy"),
+            "camera=(), microphone=(), geolocation=()",
+        ))
+        .layer(set(
+            HeaderName::from_static("content-security-policy"),
+            "frame-ancestors 'self'; base-uri 'self'; object-src 'none'",
+        ))
+}
+
+#[cfg(test)]
+mod security_header_tests {
+    use super::security_headers;
+    use axum::{body::Body, http::Request, routing::get, Router};
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn every_response_carries_the_baseline_headers() {
+        let app = security_headers(Router::new().route("/", get(|| async { "ok" })));
+        let res = app
+            .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let h = res.headers();
+        assert_eq!(h["x-content-type-options"], "nosniff");
+        assert_eq!(h["x-frame-options"], "SAMEORIGIN");
+        assert_eq!(h["referrer-policy"], "strict-origin-when-cross-origin");
+        assert!(h["content-security-policy"]
+            .to_str()
+            .unwrap()
+            .contains("frame-ancestors 'self'"));
+        assert!(h.get("strict-transport-security").is_none());
+    }
 }

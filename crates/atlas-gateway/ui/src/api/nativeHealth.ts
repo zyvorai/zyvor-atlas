@@ -98,7 +98,8 @@ export const useNativeHealth = () =>
   useQuery<NativeHealthReport>({
     queryKey: ["native-health"],
     queryFn: async () => (await http.get<NativeHealthReport>("/native/health")).data,
-    refetchInterval: () => (useUi.getState().paused ? false : 15000),
-    // The 15 s poll is the retry; a gateway without the backend answers 404 every time.
+    // A gateway without the backend answers 404 every time, so stop polling once that is known;
+    // opening the page again asks once more.
+    refetchInterval: (query) => (useUi.getState().paused || isNativeDisabled(query.state.error) ? false : 15000),
     retry: false,
   });

@@ -230,7 +230,7 @@ export default function Overview() {
       state={summaryLine}
       actions={
         <>
-          <button type="button" className="at-btn primary large" onClick={() => nav("/volumes")}>
+          <button type="button" className="at-btn primary large" onClick={() => nav("/volumes?new=1")}>
             New volume
           </button>
           <button type="button" className="a-link ov-more" onClick={() => nav("/observatory")}>

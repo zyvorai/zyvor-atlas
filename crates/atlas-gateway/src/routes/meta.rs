@@ -138,10 +138,26 @@ pub(crate) async fn spa_handler(uri: axum::http::Uri) -> axum::response::Respons
     };
     let mime = mime_guess::from_path(&file).first_or_octet_stream();
     (
-        [(axum::http::header::CONTENT_TYPE, mime.as_ref())],
+        [
+            (axum::http::header::CONTENT_TYPE, mime.as_ref()),
+            (axum::http::header::CACHE_CONTROL, ui_cache_control(&file)),
+        ],
         body.into_owned(),
     )
         .into_response()
+}
+
+/// Cache policy for an embedded UI file. Vite names everything under `assets/` with a content hash,
+/// so it can be cached for a year; `index.html` (and the client-side-route fallback to it) must be
+/// revalidated so a new release is picked up; other static files (icons, manifest) get a day.
+fn ui_cache_control(file: &str) -> &'static str {
+    if file.starts_with("assets/") {
+        "public, max-age=31536000, immutable"
+    } else if file == "index.html" {
+        "no-cache"
+    } else {
+        "public, max-age=86400"
+    }
 }
 
 // ---- meta ----
@@ -292,4 +308,19 @@ pub(crate) async fn doctor(State(s): State<AppState>) -> Json<Value> {
         "jobs_by_state": jobs,
         "backends": backends,
     }))
+}
+
+#[cfg(test)]
+mod ui_cache_tests {
+    use super::ui_cache_control;
+
+    #[test]
+    fn hashed_assets_are_immutable_and_the_shell_revalidates() {
+        assert_eq!(
+            ui_cache_control("assets/index-Ddnw7CcE.js"),
+            "public, max-age=31536000, immutable"
+        );
+        assert_eq!(ui_cache_control("index.html"), "no-cache");
+        assert_eq!(ui_cache_control("atlas-icon.svg"), "public, max-age=86400");
+    }
 }

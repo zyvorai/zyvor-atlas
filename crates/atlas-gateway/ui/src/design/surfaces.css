@@ -12,7 +12,7 @@
   align-items: flex-end;
   justify-content: space-between;
   gap: var(--a-s5);
-  padding: clamp(24px, 5vw, 52px) 0 clamp(20px, 3vw, 32px);
+  padding: clamp(16px, 3vw, 32px) 0 clamp(14px, 2vw, 22px);
 }
 .at-head > div:first-child {
   min-width: 0;
@@ -47,9 +47,9 @@
 }
 .at-title {
   margin: 0;
-  font-size: clamp(36px, 5.4vw, 60px);
+  font-size: clamp(26px, 3vw, 36px);
   font-weight: 700;
-  letter-spacing: -0.028em;
+  letter-spacing: -0.024em;
   line-height: 1.04;
   overflow-wrap: anywhere;
 }
@@ -57,7 +57,7 @@
   max-width: 62ch;
   margin: 12px 0 0;
   color: var(--a-ink-2);
-  font-size: clamp(16px, 1.7vw, 20px);
+  font-size: clamp(14px, 1.2vw, 16px);
   line-height: 1.4;
   letter-spacing: -0.008em;
 }
@@ -95,18 +95,18 @@
   justify-content: center;
 }
 .at-head.hero .at-eyebrow {
-  font-size: clamp(15px, 1.6vw, 19px);
+  font-size: clamp(13px, 1.2vw, 15px);
 }
 .at-head.hero .at-title {
   max-width: 16ch;
   margin-inline: auto;
-  font-size: clamp(44px, 8vw, 88px);
-  letter-spacing: -0.034em;
+  font-size: clamp(34px, 5vw, 56px);
+  letter-spacing: -0.03em;
   line-height: 1.02;
 }
 .at-head.hero .at-state {
   margin-inline: auto;
-  font-size: clamp(17px, 2vw, 23px);
+  font-size: clamp(15px, 1.5vw, 18px);
 }
 
 /* ── Modules and panels ── */
@@ -121,7 +121,7 @@
   margin-bottom: var(--a-s4);
 }
 .at-modtitle {
-  font-size: clamp(21px, 2.4vw, 28px);
+  font-size: clamp(18px, 1.6vw, 21px);
   font-weight: 600;
   letter-spacing: -0.02em;
   line-height: 1.15;
@@ -243,13 +243,13 @@
   font-variant-numeric: tabular-nums;
 }
 .at-val.xl {
-  font-size: clamp(44px, 5vw, 64px);
+  font-size: clamp(32px, 3.6vw, 44px);
 }
 .at-val.lg {
-  font-size: 36px;
+  font-size: 28px;
 }
 .at-val.md {
-  font-size: 28px;
+  font-size: 22px;
 }
 .at-fill-hint {
   margin-top: 8px;
@@ -662,7 +662,7 @@
 .at-empty-title {
   margin: 0;
   color: var(--a-ink);
-  font-size: clamp(20px, 2.4vw, 26px);
+  font-size: clamp(17px, 1.5vw, 20px);
   font-weight: 600;
   letter-spacing: -0.02em;
   line-height: 1.2;

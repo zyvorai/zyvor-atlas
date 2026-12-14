@@ -58,7 +58,7 @@ Products call stable Atlas APIs, and the `StorageDriver` trait maps the intent t
 
 ## Agent-ready operations
 
-Atlas speaks the [Model Context Protocol](https://modelcontextprotocol.io) so an AI agent can look at your storage the way an operator would, with the same roles and tenant limits as the REST API. The gateway's MCP endpoint (`/api/atlas/v1/mcp`) exposes 56 **read-only** tools: inventory, the Ops Advisor (risk, incidents, anomalies, what-if), eBPF-backed I/O risk, Ceph status, DR status and preflight, DataBridge, the audit trail, jobs and snapshots. The `atlas-io` node agent serves its own authenticated `/mcp` with 13 I/O and GPU tools. The gateway's own writes are opt-in (`ATLAS_MCP_WRITE_ENABLE=1`): `create_snapshot`, `ack_alert` and `silence_alert` (at most 24 h), plus three agent-workspace tools that reset or discard only a disposable clone the agent made itself, each two-phase with a single-use, five-minute confirmation token bound to the caller and arguments, and audited. Setting `ATLAS_DATA_URL` adds AI-data tools, four of them writes behind the same opt-in. A client on protocol 2026-07-28 that declares elicitation gets the plan as an `input_required` confirmation round instead; every other client keeps the token flow. Failover, delete, restore, disk wipe and token minting are never exposed. An admin can mint a **scoped agent token** limited to named tools: it works only on the MCP edge, never on REST, gRPC or `/metrics`, and denied calls are audited. With `ATLAS_MCP_IDP_ISSUER` set, the MCP endpoint (only) also accepts JWT access tokens from your identity provider, checked against its JWKS, issuer and audience; Atlas is a resource server, not an authorization server, and this has only been tested against an in-process fake IdP, never a real one. MCP can never trigger a call to an external LLM. [MCP guide →](docs/MCP.md) · [Ops Advisor →](docs/AI_ADVISOR.md) · [I/O risk →](docs/IO_RISK.md) · [Agent pack →](examples/agent)
+Atlas speaks the [Model Context Protocol](https://modelcontextprotocol.io) so an AI agent can look at your storage the way an operator would, with the same roles and tenant limits as the REST API. The gateway's MCP endpoint (`/api/atlas/v1/mcp`) exposes 57 **read-only** tools: inventory, the Ops Advisor (risk, incidents, anomalies, what-if), eBPF-backed I/O risk, Ceph status, DR status and preflight, DataBridge, the audit trail, jobs and snapshots. The `atlas-io` node agent serves its own authenticated `/mcp` with 13 I/O and GPU tools. The gateway's own writes are opt-in (`ATLAS_MCP_WRITE_ENABLE=1`): `create_snapshot`, `ack_alert` and `silence_alert` (at most 24 h), plus three agent-workspace tools that reset or discard only a disposable clone the agent made itself, each two-phase with a single-use, five-minute confirmation token bound to the caller and arguments, and audited. Setting `ATLAS_DATA_URL` adds AI-data tools, four of them writes behind the same opt-in. A client on protocol 2026-07-28 that declares elicitation gets the plan as an `input_required` confirmation round instead; every other client keeps the token flow. Failover, delete, restore, disk wipe and token minting are never exposed. An admin can mint a **scoped agent token** limited to named tools: it works only on the MCP edge, never on REST, gRPC or `/metrics`, and denied calls are audited. With `ATLAS_MCP_IDP_ISSUER` set, the MCP endpoint (only) also accepts JWT access tokens from your identity provider, checked against its JWKS, issuer and audience; Atlas is a resource server, not an authorization server, and this has only been tested against an in-process fake IdP, never a real one. MCP can never trigger a call to an external LLM. [MCP guide →](docs/MCP.md) · [Ops Advisor →](docs/AI_ADVISOR.md) · [I/O risk →](docs/IO_RISK.md) · [Agent pack →](examples/agent)
 
 ## Run the filesystem yourself
 
@@ -119,17 +119,14 @@ What exists today: heuristic I/O shape labels per device from the eBPF sensor (`
 ## The console
 
 <div align="center">
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/ux/night-00-overview.png">
-  <img src="docs/ux/day-00-overview.png" alt="Atlas Storage Center overview" width="820">
-</picture>
+<img src="docs/ux/night-00-overview.png" alt="Atlas Storage Center overview" width="820">
 </div>
 
 <table>
 <tr>
-<td width="33%"><img src="docs/ux/day-01-volumes.png" alt="Volumes"><br><sub>Volumes</sub></td>
-<td width="33%"><img src="docs/ux/day-02-observatory.png" alt="Observatory"><br><sub>Observatory</sub></td>
-<td width="33%"><img src="docs/ux/day-04-databridge.png" alt="DataBridge"><br><sub>DataBridge</sub></td>
+<td width="33%"><img src="docs/ux/night-01-volumes.png" alt="Volumes"><br><sub>Volumes</sub></td>
+<td width="33%"><img src="docs/ux/night-03-ceph.png" alt="Ceph"><br><sub>Ceph</sub></td>
+<td width="33%"><img src="docs/ux/night-05-alerts.png" alt="Alerts"><br><sub>Alerts</sub></td>
 </tr>
 </table>
 

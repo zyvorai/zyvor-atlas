@@ -20,6 +20,20 @@ pub(crate) async fn list_clusters(State(s): State<AppState>) -> AppResult<Json<V
     Ok(Json(json!(atlas_inventory::list_clusters(&s.pool).await?)))
 }
 
+/// `GET /fleet` — one row per cluster for the fleet overview: health, capacity, pools, OSDs, volumes
+/// and the open alerts that name it (operator). A tenant-confined caller sees only the clusters that
+/// hold its volumes, counted for that tenant alone.
+pub(crate) async fn fleet(
+    State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
+) -> AppResult<Json<Value>> {
+    crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
+    let tenant = super::util::confined_tenant(&s, &actor);
+    Ok(Json(
+        json!({ "clusters": atlas_inventory::fleet(&s.pool, tenant).await? }),
+    ))
+}
+
 pub(crate) async fn cluster_health(
     State(s): State<AppState>,
     Path(id): Path<String>,

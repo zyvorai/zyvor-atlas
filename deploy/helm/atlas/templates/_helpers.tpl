@@ -54,3 +54,8 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- define "atlas.clusterRoleName" -}}
 {{- printf "%s-%s-readonly" (include "atlas.fullname" .) (include "atlas.namespace" .) -}}
 {{- end -}}
+
+{{/* Name of the Secret holding the console's TLS certificate and key. */}}
+{{- define "atlas.tlsSecretName" -}}
+{{- default (printf "%s-tls" (include "atlas.fullname" .)) .Values.service.https.secretName -}}
+{{- end }}

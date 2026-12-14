@@ -76,7 +76,7 @@ futures-util = "0.3"
 # Web
 axum = { version = "0.8", features = ["ws"] }
 tower = "0.5"
-tower-http = { version = "0.7", features = ["cors", "trace"] }
+tower-http = { version = "0.7", features = ["cors", "trace", "compression-gzip", "set-header"] }
 http = "1"
 
 # Serialization

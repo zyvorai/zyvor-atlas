@@ -139,6 +139,21 @@ a no-op for a stuck snapshot.
    "available_capacity_bytes": 1000177254400 }]
 ```
 
+### `GET /api/atlas/v1/fleet`
+Operator. One row per cluster, for the fleet overview: health, capacity, what it holds and the
+open alerts that name it.
+```json
+{ "clusters": [{ "cluster_id": "cls_5ace73d1-...", "backend_id": "bkd_ceph_lab",
+   "name": "zyvor-ceph-lab", "health": "warn", "backend_type": "ceph", "mode": "managed_rook",
+   "status": "active", "cordoned": false, "raw_capacity_bytes": 200000000000000,
+   "used_capacity_bytes": 88000000000000, "discovered_at": "2026-12-14T10:00:00Z",
+   "pools": 3, "osds": 6, "osds_up": 5, "volumes": 2, "open_alerts": 2 }] }
+```
+Alerts count for a cluster when they name it: a cluster alert by its cluster, a pool alert by its
+pool, an OSD alert by its cluster and OSD number. Gateway-wide alerts (the capacity forecast,
+failing jobs) belong to no cluster. A tenant-confined caller gets only the clusters that hold its
+volumes, `volumes` counts that tenant's volumes, and `open_alerts` is `null`.
+
 ### `GET /api/atlas/v1/clusters/{id}/health`
 ```json
 { "status": "warn", "summary": "WARN", "raw_capacity_bytes": 1000204886016,
@@ -792,7 +807,7 @@ namespace?, storage_class?, replicated_size?, gateway_port?, gateway_instances?}
 
 ## MCP (Model Context Protocol)
 
-Beyond tools, the server also advertises three read-only prompts (`triage`, `capacity_review`, `dr_readiness`) and documentation resources (`atlas://docs/*`, `atlas://skill/ops`), and `GET /.well-known/mcp` is a public discovery card (endpoint and auth scheme only). The MCP endpoint's 401 carries an RFC 9728 `WWW-Authenticate: Bearer resource_metadata=...` challenge and `/.well-known/oauth-protected-resource[/api/atlas/v1/mcp]` serves the metadata (`authorization_servers` only when `ATLAS_MCP_IDP_ISSUER` is set, in which case the endpoint also accepts that identity provider's JWT access tokens; see [MCP.md](../control-plane/mcp.md#oauth-protected-resource-metadata-rfc-9728) for what it does not do). See [MCP.md](../control-plane/mcp.md#prompts-and-resources).
+Beyond tools, the server also advertises four read-only prompts (`triage`, `capacity_review`, `dr_readiness`, `fleet_review`) and documentation resources (`atlas://docs/*`, `atlas://skill/ops`), and `GET /.well-known/mcp` is a public discovery card (endpoint and auth scheme only). The MCP endpoint's 401 carries an RFC 9728 `WWW-Authenticate: Bearer resource_metadata=...` challenge and `/.well-known/oauth-protected-resource[/api/atlas/v1/mcp]` serves the metadata (`authorization_servers` only when `ATLAS_MCP_IDP_ISSUER` is set, in which case the endpoint also accepts that identity provider's JWT access tokens; see [MCP.md](../control-plane/mcp.md#oauth-protected-resource-metadata-rfc-9728) for what it does not do). See [MCP.md](../control-plane/mcp.md#prompts-and-resources).
 
 Built with the `mcp` Cargo feature (default-off for `cargo build`, but included in the shipped `Dockerfile` / `Dockerfile.ceph` images — `cargo build -p atlas-gateway --features mcp`),
 Atlas exposes an MCP server, read-only by default (two opt-in guarded writes, below), at `POST /api/atlas/v1/mcp` (streamable-HTTP

@@ -36,7 +36,7 @@ import { LocalNav, PrimaryNav } from "./SectionNav";
 import { LaunchPad } from "./LaunchPad";
 import { filterNavRecents } from "../lib/navRecents";
 import { roleLabel, ROLE_ADMIN, ROLE_OPERATOR } from "../lib/auth";
-import { http, isUnauthorized } from "../api/client";
+import { http, isUnauthorized, toast } from "../api/client";
 import { useAlerts, useCephHealthRollup, useClusters, useJobs } from "../api/hooks";
 import { useUi } from "../store/ui";
 import { cx } from "../lib/format";
@@ -166,7 +166,7 @@ function MenuBar({
 
           <NavLink to="/" end className="at-mark" title="Atlas — Storage Center" aria-label="Atlas — Storage Center">
             <span className="at-brand-logo" aria-hidden>
-              <img src="/zyvor-mark.svg" alt="" width={16} height={16} />
+              <img src="/atlas-icon.svg" alt="" width={24} height={24} />
             </span>
             <span className="at-brand-name">Atlas</span>
           </NavLink>
@@ -641,7 +641,7 @@ export function Shell() {
       welcomed = true;
       // Kept for the browser session, so reloading the page does not greet again.
       sessionStorage.setItem(WELCOMED_KEY, "1");
-      import("../api/client").then((c) => c.toast("Welcome to Atlas Storage Center", "ok"));
+      toast("Welcome to Atlas Storage Center", "ok");
     }
   }, []);
 

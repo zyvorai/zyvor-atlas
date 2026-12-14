@@ -363,3 +363,37 @@ textarea.field {
   text-decoration: underline dotted;
   text-underline-offset: 3px;
 }
+
+/* Touch targets: on phones and touch screens buttons get at least a 36px hit area, links 28px, and
+ * checkboxes 24px (WCAG 2.5.8). Dense desktop tables keep their
+ * compact rows. */
+@media (max-width: 640px), (pointer: coarse) {
+  .at-act,
+  .at-btn.compact,
+  .at-health,
+  .at-th-sort,
+  .at-crumb-link,
+  .a-link.vl-name {
+    min-height: 36px;
+  }
+  .a-link,
+  .at-copyable {
+    min-height: 28px;
+  }
+  .at-health {
+    min-width: 36px;
+    justify-content: center;
+  }
+  .at-th-sort,
+  .at-crumb-link,
+  .at-copyable,
+  .a-link.vl-name {
+    display: inline-flex;
+    align-items: center;
+  }
+  input[type="checkbox"],
+  input[type="radio"] {
+    width: 24px;
+    height: 24px;
+  }
+}
