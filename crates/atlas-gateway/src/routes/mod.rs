@@ -519,7 +519,10 @@ pub fn security_headers<S: Clone + Send + Sync + 'static>(
     router
         .layer(set(header::X_CONTENT_TYPE_OPTIONS, "nosniff"))
         .layer(set(header::X_FRAME_OPTIONS, "SAMEORIGIN"))
-        .layer(set(header::REFERRER_POLICY, "strict-origin-when-cross-origin"))
+        .layer(set(
+            header::REFERRER_POLICY,
+            "strict-origin-when-cross-origin",
+        ))
         .layer(set(
             HeaderName::from_static("permissions-policy"),
             "camera=(), microphone=(), geolocation=()",
