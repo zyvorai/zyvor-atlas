@@ -35,6 +35,7 @@ fn engine(
     tempfile::TempDir,
     NativeEngine,
 ) {
+    #[allow(deprecated)] // rustls 0.23.48: ring provider has no post-quantum kx
     let _ = rustls::crypto::ring::default_provider().install_default();
     let store: Arc<dyn ObjectStore> = Arc::new(store);
     let prefix = format!("atlas-native-test/{}/", uuid::Uuid::new_v4());

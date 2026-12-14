@@ -653,6 +653,7 @@ mod tests {
 
     #[test]
     fn giving_up_reports_what_the_leader_said_not_a_followers_redirect() {
+        #[allow(deprecated)] // rustls 0.23.48: ring provider has no post-quantum kx
         let _ = rustls::crypto::ring::default_provider().install_default();
         let leader = node("503 Service Unavailable", r#"{"code":"no_space"}"#);
         let follower = node("421 Misdirected Request", r#"{"code":"not_leader"}"#);
@@ -669,6 +670,7 @@ mod tests {
 
     #[test]
     fn a_replica_stopped_by_a_storage_error_fails_over_to_the_next_node() {
+        #[allow(deprecated)] // rustls 0.23.48: ring provider has no post-quantum kx
         let _ = rustls::crypto::ring::default_provider().install_default();
         let stopped = node("503 Service Unavailable", r#"{"code":"unavailable"}"#);
         let healthy = node("200 OK", "{}");
@@ -686,6 +688,7 @@ mod tests {
 
     #[test]
     fn a_cluster_without_room_is_not_waited_on_for_the_whole_retry_window() {
+        #[allow(deprecated)] // rustls 0.23.48: ring provider has no post-quantum kx
         let _ = rustls::crypto::ring::default_provider().install_default();
         let full = node(
             "503 Service Unavailable",
@@ -712,6 +715,7 @@ mod tests {
 
     #[test]
     fn a_replica_out_of_room_alone_is_still_retried_for_the_whole_window() {
+        #[allow(deprecated)] // rustls 0.23.48: ring provider has no post-quantum kx
         let _ = rustls::crypto::ring::default_provider().install_default();
         // No `cluster_full`: the replica's own disk, so an election may still find a node with room.
         let replica = node("503 Service Unavailable", r#"{"code":"no_space"}"#);
@@ -735,6 +739,7 @@ mod tests {
 
     #[test]
     fn one_node_saying_the_cluster_is_full_decides_a_mixed_round() {
+        #[allow(deprecated)] // rustls 0.23.48: ring provider has no post-quantum kx
         let _ = rustls::crypto::ring::default_provider().install_default();
         let full = node(
             "503 Service Unavailable",
@@ -762,6 +767,7 @@ mod tests {
 
     #[test]
     fn full_after_an_unknown_outcome_is_eio_not_enospc() {
+        #[allow(deprecated)] // rustls 0.23.48: ring provider has no post-quantum kx
         let _ = rustls::crypto::ring::default_provider().install_default();
         let full = node(
             "503 Service Unavailable",
@@ -783,6 +789,7 @@ mod tests {
 
     #[test]
     fn definite_refusals_do_not_make_full_ambiguous() {
+        #[allow(deprecated)] // rustls 0.23.48: ring provider has no post-quantum kx
         let _ = rustls::crypto::ring::default_provider().install_default();
         let full = node(
             "503 Service Unavailable",
@@ -805,6 +812,7 @@ mod tests {
 
     /// The errno of a write to `endpoints` that gives up after the full-cluster grace.
     fn write_errno(endpoints: Vec<String>) -> i32 {
+        #[allow(deprecated)] // rustls 0.23.48: ring provider has no post-quantum kx
         let _ = rustls::crypto::ring::default_provider().install_default();
         let client = Client::new(ClientConfig {
             retry_for: Duration::from_secs(20),
@@ -861,6 +869,7 @@ mod tests {
 
     #[test]
     fn too_few_replicas_alone_is_eio() {
+        #[allow(deprecated)] // rustls 0.23.48: ring provider has no post-quantum kx
         let _ = rustls::crypto::ring::default_provider().install_default();
         let short = node("503 Service Unavailable", r#"{"code":"no_replicas"}"#);
         let client = Client::new(ClientConfig {
@@ -935,6 +944,7 @@ mod tests {
     const FOLLOWS: &str = r#"{"metadata_groups":[{"group":0,"role":"follower"}]}"#;
 
     fn watched(endpoints: Vec<String>, request_timeout: Duration) -> Client {
+        #[allow(deprecated)] // rustls 0.23.48: ring provider has no post-quantum kx
         let _ = rustls::crypto::ring::default_provider().install_default();
         Client::new(ClientConfig {
             retry_for: Duration::from_secs(1),

@@ -145,6 +145,7 @@ fn status(c: &Client) -> Result<serde_json::Value, Error> {
 
 #[test]
 fn client_presents_its_identity_to_a_node_that_requires_one() {
+    #[allow(deprecated)] // rustls 0.23.48: ring provider has no post-quantum kx
     let _ = rustls::crypto::ring::default_provider().install_default();
     let td = tempfile::tempdir().unwrap();
     let server_ca = Ca::new();

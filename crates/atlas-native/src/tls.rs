@@ -48,6 +48,9 @@ fn invalid(msg: impl std::fmt::Display) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, msg.to_string())
 }
 
+// rustls 0.23.48 deprecates `ring::default_provider` (it has no post-quantum key exchange). The
+// classical-only provider is what the native cluster speaks today; changing it is a TLS decision.
+#[allow(deprecated)]
 fn provider() -> Arc<CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }

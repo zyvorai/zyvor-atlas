@@ -165,6 +165,7 @@ fn main() -> ExitCode {
         std::io::stderr,
     );
     // reqwest's rustls backend can't pick between ring and aws-lc-rs when both are compiled in.
+    #[allow(deprecated)] // rustls 0.23.48: ring provider has no post-quantum kx
     let _ = rustls::crypto::ring::default_provider().install_default();
     let args = Args::parse();
     let r = match replicator(&args) {

@@ -21,6 +21,7 @@ async fn main() -> anyhow::Result<()> {
     // default rustls backend uses `aws-lc-rs` while kube/tonic here use `ring`, so both features
     // were on and the gateway crashed at startup building the k8s client. The install calls further
     // down (HTTPS/gRPC TLS branches) are now redundant but harmless (idempotent).
+    #[allow(deprecated)] // rustls 0.23.48: ring provider has no post-quantum kx
     let _ = rustls::crypto::ring::default_provider().install_default();
 
     atlas_common::init_tracing();
@@ -92,6 +93,7 @@ async fn main() -> anyhow::Result<()> {
 
     // Optional HTTPS listener (same app), enabled by ATLAS_HTTPS_ADDR + cert/key PEM paths.
     let https_task = if let (Some(haddr), Some(cert), Some(key)) = (https_addr, tls_cert, tls_key) {
+        #[allow(deprecated)] // rustls 0.23.48: ring provider has no post-quantum kx
         let _ = rustls::crypto::ring::default_provider().install_default();
         let tls = axum_server::tls_rustls::RustlsConfig::from_pem_file(&cert, &key)
             .await
@@ -133,6 +135,7 @@ async fn main() -> anyhow::Result<()> {
                 // Idempotent: a no-op if the REST HTTPS listener above already installed it, but gRPC
                 // TLS can in principle be configured without ATLAS_HTTPS_ADDR set, so don't rely on
                 // that side effect.
+                #[allow(deprecated)] // rustls 0.23.48: ring provider has no post-quantum kx
                 let _ = rustls::crypto::ring::default_provider().install_default();
                 let cert_pem = tokio::fs::read(&cert)
                     .await
