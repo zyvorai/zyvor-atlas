@@ -160,21 +160,6 @@ fn ui_cache_control(file: &str) -> &'static str {
     }
 }
 
-#[cfg(test)]
-mod ui_cache_tests {
-    use super::ui_cache_control;
-
-    #[test]
-    fn hashed_assets_are_immutable_and_the_shell_revalidates() {
-        assert_eq!(
-            ui_cache_control("assets/index-Ddnw7CcE.js"),
-            "public, max-age=31536000, immutable"
-        );
-        assert_eq!(ui_cache_control("index.html"), "no-cache");
-        assert_eq!(ui_cache_control("atlas-icon.svg"), "public, max-age=86400");
-    }
-}
-
 // ---- meta ----
 
 pub(crate) async fn health() -> Json<Value> {
@@ -323,4 +308,19 @@ pub(crate) async fn doctor(State(s): State<AppState>) -> Json<Value> {
         "jobs_by_state": jobs,
         "backends": backends,
     }))
+}
+
+#[cfg(test)]
+mod ui_cache_tests {
+    use super::ui_cache_control;
+
+    #[test]
+    fn hashed_assets_are_immutable_and_the_shell_revalidates() {
+        assert_eq!(
+            ui_cache_control("assets/index-Ddnw7CcE.js"),
+            "public, max-age=31536000, immutable"
+        );
+        assert_eq!(ui_cache_control("index.html"), "no-cache");
+        assert_eq!(ui_cache_control("atlas-icon.svg"), "public, max-age=86400");
+    }
 }
