@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 import { useEffect, useState } from "react";
 import { Plus, RefreshCw } from "lucide-react";
-import { apiError, http, submit, submitJob, toast } from "../api/client";
+import { apiError, http, submit, submitJob } from "../api/client";
 import { useInvalidate, usePools, useRbdImages, useVolumes } from "../api/hooks";
 import { Button, Copyable, FormModal, SlideOver } from "../ui/kit";
 import { ListPage } from "../ui/templates/ListPage";
@@ -179,10 +179,7 @@ export default function Rbd() {
           ]}
           onSubmit={(v) => {
             const q = qosQuery(v.iops, v.bps);
-            if (!q) {
-              toast("Enter an IOPS or bandwidth limit.", "err");
-              return Promise.reject(new Error("no limit"));
-            }
+            if (!q) return Promise.reject(new Error("Enter an IOPS or bandwidth limit."));
             return submitJob("post", `/rbd-images/${pool}/${modal.img}/qos?${q}`, null, `QoS ${modal.img}`, refetch);
           }} />
       )}
