@@ -21,7 +21,7 @@ custom_edit_url: "https://github.com/zyvorai/zyvor-atlas/edit/main/docs/API.md"
 > caller is confined to its own tenant: `ListVolumes`, `GetVolume`, `ListVolumesByOwner`, `ListSnapshots`,
 > `ListBuckets` and `ListTenants` return only that tenant's rows, `GetVolume`, `ExpandVolume` and
 > `CreateSnapshot` answer `not_found` for another tenant's volume, and `CreateVolume` for another tenant is
-> `permission_denied`. Clusters, pools, alerts, metrics and jobs are not tenant-filtered (nor on REST).
+> `permission_denied`. Pools, alerts, metrics and jobs are not tenant-filtered (nor on REST). `ListClusters` is not yet confined, unlike `GET /clusters`.
 > Server reflection is enabled, so:
 > `grpcurl -plaintext <host>:5111 list` and `grpcurl -plaintext <host>:5111 atlas.v1.AtlasStorage/ListPools`.
 > The proto is at `crates/atlas-gateway/proto/atlas.proto`. Product ownership conventions: [PRODUCTS.md](../core-concepts/products.md).
@@ -132,6 +132,7 @@ a no-op for a stuck snapshot.
 ## Clusters & inventory
 
 ### `GET /api/atlas/v1/clusters`
+Any role. A tenant-confined caller (a non-admin outside the `global` platform tenant) gets only the clusters that hold its volumes, as on `/fleet`; `/clusters/{id}/health` and `/capabilities` answer 404 for any other cluster. Admins and platform operators see every cluster.
 ```json
 [{ "id": "cls_5ace73d1-...", "backend_id": "bkd_ceph_lab", "name": "bkd_ceph_lab",
    "native_fsid": "5ace73d1-c30c-4e93-9970-d665de3b05a2", "health": "warn",

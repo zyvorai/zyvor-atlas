@@ -6,7 +6,7 @@
 // pub(crate): `ai::compute_advisor`/`ai::AdvisorMode` are reused by the `ops_advisor` MCP tool
 // (crates/atlas-gateway/src/mcp.rs), gated behind the `mcp` feature.
 pub(crate) mod ai;
-mod backends;
+pub(crate) mod backends;
 mod ceph_devices;
 pub(crate) mod ceph_nvme;
 pub(crate) mod ceph_nvmeof;

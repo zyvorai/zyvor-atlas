@@ -151,6 +151,36 @@ pub(crate) fn confined_tenant<'a>(s: &AppState, actor: &'a crate::auth::Actor) -
     crate::auth::tenant_scope(s.config.auth_required, actor).filter(|t| *t != "global")
 }
 
+/// The clusters a tenant-confined actor may see: those that hold at least one of its volumes (the
+/// rule `GET /fleet` uses). `None` means unconfined (admin, auth off, platform `global` tenant).
+pub(crate) async fn visible_cluster_ids(
+    s: &AppState,
+    actor: &crate::auth::Actor,
+) -> Result<Option<std::collections::HashSet<String>>, AppError> {
+    let Some(tenant) = confined_tenant(s, actor) else {
+        return Ok(None);
+    };
+    let rows = atlas_inventory::fleet(&s.pool, Some(tenant)).await?;
+    Ok(Some(
+        rows.iter()
+            .filter_map(|r| r["cluster_id"].as_str().map(str::to_string))
+            .collect(),
+    ))
+}
+
+/// 404 unless the actor may see the cluster, so a tenant cannot tell "no such cluster" from "a
+/// cluster that holds none of my volumes".
+pub(crate) async fn require_cluster_visible(
+    s: &AppState,
+    actor: &crate::auth::Actor,
+    id: &str,
+) -> Result<(), AppError> {
+    match visible_cluster_ids(s, actor).await? {
+        Some(ids) if !ids.contains(id) => Err(AppError::NotFound(format!("cluster {id}"))),
+        _ => Ok(()),
+    }
+}
+
 /// Refuse a tenant's own operators on actions that change shared infrastructure.
 pub(crate) fn require_platform(
     s: &AppState,

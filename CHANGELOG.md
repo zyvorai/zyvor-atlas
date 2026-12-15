@@ -9,6 +9,23 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Fixed (clusters were not tenant-confined) - behaviour change
+
+- `GET /clusters`, `GET /clusters/{id}/health`, `GET /clusters/{id}/capabilities` and the MCP tools `list_clusters` and `cluster_health` returned every cluster to any caller. A tenant-confined caller (a non-admin outside the `global` tenant) now sees only the clusters that hold its volumes, the rule `GET /fleet` uses, and gets 404 / "unknown cluster" for the rest. No new role is required, so viewers keep working; a tenant with no volumes sees an empty cluster list, so its UI cluster cards are empty. `list_clusters` and `cluster_health` are now refused to resource-scoped tokens like the other whole-inventory tools. gRPC `ListClusters` is unchanged.
+
+### Fixed (any signed-in token could list every backend, including its Ceph connection details) - behaviour change
+
+- `GET /backends` took no actor, so a tenant viewer received every backend row with `connection_ref` (monitor hosts, conf and keyring paths, Ceph user). It is now operator-only. A tenant-confined operator gets only the backends that hold its own volumes (enough for the volume filter), and `connection_ref` is returned to admins only.
+- `GET /backends/summary` (fleet-wide per-backend volume counts and capacity) and the MCP tool `list_backends` are refused to a tenant-confined actor; `list_backends` is also refused a resource-scoped token like the other whole-inventory lists. Console: a tenant user no longer sees fleet-wide backend capacity on the dashboards.
+
+### Security (Kubernetes PVC/PV lists leaked across tenants) — behaviour change
+
+- `GET /kubernetes/pvcs` and `/kubernetes/pvs` listed every namespace's claims and every PersistentVolume to any signed-in token. They now require the operator role and refuse a tenant-confined token (`403`), like other cluster-wide infrastructure routes. The console's Kubernetes page is already operator-only and does not call them.
+
+### Fixed (RBD image reads were not tenant-confined) - behaviour change
+
+- `GET /rbd-images?pool=` and `GET /rbd-images/{pool}/{image}/snapshots` took no tenant check, so any signed-in tenant could list the images in any pool and read any image's snapshots. A tenant-confined caller now lists only the images of its own volumes and gets `404` for the snapshots of any other image, including one with no volume row; platform (`global`) operators and admins still see everything. Roles are unchanged (viewers may read). The RBD Images page shows only the tenant's own images.
+
 ### Added (agents can read the fleet)
 
 - MCP tool `list_fleet` (the `GET /fleet` overview: every cluster with health, capacity, pool, OSD and volume counts and the open alerts that name it) and the `fleet_review` prompt. Operator role like the REST route; a tenant-confined token sees only its own clusters. A resource-scoped token is refused it, like the other whole-inventory lists. The gateway now lists 57 read-only tools.

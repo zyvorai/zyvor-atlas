@@ -302,8 +302,11 @@ async fn a_resource_scoped_token_names_only_what_it_lists() {
     // Inventory-wide listings cannot be narrowed to the scope, so they are refused outright.
     let e = call(&agent, "list_volumes", json!({})).await.unwrap_err();
     assert!(e.contains("cannot be limited"), "{e}");
-    // Tools that name no resource are unaffected by the resource scope.
-    assert!(call(&agent, "list_clusters", json!({})).await.is_ok());
+    // So are the cluster listings: infrastructure is not a resource a scope can name.
+    for tool in ["list_clusters", "cluster_health"] {
+        let e = call(&agent, tool, json!({})).await.unwrap_err();
+        assert!(e.contains("cannot be limited"), "{tool}: {e}");
+    }
     // The workspace the agent makes is named by an id matching `ws_*`.
     let made = confirmed(
         &agent,

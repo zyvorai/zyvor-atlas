@@ -1656,3 +1656,100 @@ async fn mcp_list_fleet_is_tenant_confined() {
         "a tenant with no volumes sees no clusters: {globex}"
     );
 }
+
+/// `list_clusters` and `cluster_health` follow `list_fleet`: a tenant-bound token sees only the
+/// clusters holding its volumes, and `cluster_health` of another cluster is "unknown cluster". An
+/// admin token still sees everything.
+#[tokio::test]
+async fn mcp_clusters_are_tenant_confined() {
+    use rmcp::model::CallToolRequestParams;
+
+    let secret = "mcp-test-secret-at-least-32-bytes!!";
+    let (addr, pool) = spawn(true, secret).await;
+
+    let cluster = atlas_inventory::list_clusters(&pool).await.unwrap()[0].clone();
+    let v = atlas_api_types::StorageVolume {
+        id: "vol_cl_acme".into(),
+        cluster_id: Some(cluster.id.clone()),
+        pool_id: None,
+        name: "vol_cl_acme".into(),
+        kind: atlas_api_types::VolumeKind::Block,
+        backend_native_id: Some("rbd:pool/vol_cl_acme".into()),
+        size_bytes: 1073741824,
+        used_bytes: None,
+        state: "bound".into(),
+        health: atlas_api_types::Health::Ok,
+        kubernetes_namespace: None,
+        pvc_name: None,
+        storage_class_name: None,
+    };
+    atlas_inventory::upsert_volume(&pool, &cluster.backend_id, "acme", &v, None)
+        .await
+        .unwrap();
+
+    let list = |role: &'static str, tenant: &'static str| async move {
+        let c = connect_as(addr, secret, role, tenant).await;
+        let r = c
+            .call_tool(CallToolRequestParams::new("list_clusters"))
+            .await
+            .unwrap();
+        serde_json::from_str::<serde_json::Value>(&text_of(&r)).unwrap()
+    };
+    let health = |role: &'static str, tenant: &'static str, id: String| async move {
+        let c = connect_as(addr, secret, role, tenant).await;
+        let args = serde_json::json!({ "id": id });
+        c.call_tool(
+            CallToolRequestParams::new("cluster_health")
+                .with_arguments(args.as_object().unwrap().clone()),
+        )
+        .await
+    };
+
+    for role in ["viewer", "operator"] {
+        let acme = list(role, "acme").await;
+        assert_eq!(acme.as_array().unwrap().len(), 1, "{role}: {acme}");
+        assert!(health(role, "acme", cluster.id.clone()).await.is_ok());
+
+        let globex = list(role, "globex").await;
+        assert!(
+            globex.as_array().unwrap().is_empty(),
+            "{role}: a tenant with no volumes sees no clusters: {globex}"
+        );
+        assert!(
+            health(role, "globex", cluster.id.clone()).await.is_err(),
+            "{role}: another tenant's cluster is unknown"
+        );
+    }
+
+    let admin = list("admin", "globex").await;
+    assert_eq!(admin.as_array().unwrap().len(), 1, "{admin}");
+    assert!(health("admin", "globex", cluster.id.clone()).await.is_ok());
+    let global = list("operator", "global").await;
+    assert_eq!(global.as_array().unwrap().len(), 1, "{global}");
+}
+
+/// `list_backends` is fleet-wide infrastructure data: a platform operator token gets it, a
+/// tenant-bound token is refused.
+#[tokio::test]
+async fn mcp_list_backends_refuses_a_tenant_confined_token() {
+    use rmcp::model::CallToolRequestParams;
+
+    let secret = "mcp-test-secret-at-least-32-bytes!!";
+    let (addr, _pool) = spawn(true, secret).await;
+
+    let platform = connect_as(addr, secret, "operator", "global").await;
+    let r = platform
+        .call_tool(CallToolRequestParams::new("list_backends"))
+        .await
+        .unwrap();
+    assert_eq!(r.is_error, Some(false), "{}", text_of(&r));
+
+    let tenant = connect_as(addr, secret, "operator", "acme").await;
+    let denied = tenant
+        .call_tool(CallToolRequestParams::new("list_backends"))
+        .await;
+    assert!(
+        denied.is_err() || denied.unwrap().is_error == Some(true),
+        "a tenant-bound token must not list the fleet's backends"
+    );
+}

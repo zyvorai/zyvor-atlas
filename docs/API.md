@@ -13,7 +13,7 @@
 > caller is confined to its own tenant: `ListVolumes`, `GetVolume`, `ListVolumesByOwner`, `ListSnapshots`,
 > `ListBuckets` and `ListTenants` return only that tenant's rows, `GetVolume`, `ExpandVolume` and
 > `CreateSnapshot` answer `not_found` for another tenant's volume, and `CreateVolume` for another tenant is
-> `permission_denied`. Clusters, pools, alerts, metrics and jobs are not tenant-filtered (nor on REST).
+> `permission_denied`. Pools, alerts, metrics and jobs are not tenant-filtered (nor on REST). `ListClusters` is not yet confined, unlike `GET /clusters`.
 > Server reflection is enabled, so:
 > `grpcurl -plaintext <host>:5111 list` and `grpcurl -plaintext <host>:5111 atlas.v1.AtlasStorage/ListPools`.
 > The proto is at `crates/atlas-gateway/proto/atlas.proto`. Product ownership conventions: [PRODUCTS.md](PRODUCTS.md).
@@ -87,7 +87,7 @@ Unified activity feed (audit + jobs + alerts). Optional `?limit=`.
 ## Backends
 
 ### `GET /api/atlas/v1/backends`
-List registered backends.
+List registered backends. Operator role. A tenant-confined operator sees only the backends holding its own volumes; a tenant viewer is refused. `connection_ref` is returned to admins only (other roles see `null`). `GET /backends/summary` (per-backend counts and capacity) is refused to any tenant-confined actor.
 ```json
 [{ "id": "bkd_ceph_lab", "name": "zyvor-ceph-lab", "backend_type": "ceph",
    "mode": "managed_rook", "status": "active",
@@ -124,6 +124,7 @@ a no-op for a stuck snapshot.
 ## Clusters & inventory
 
 ### `GET /api/atlas/v1/clusters`
+Any role. A tenant-confined caller (a non-admin outside the `global` platform tenant) gets only the clusters that hold its volumes, as on `/fleet`; `/clusters/{id}/health` and `/capabilities` answer 404 for any other cluster. Admins and platform operators see every cluster.
 ```json
 [{ "id": "cls_5ace73d1-...", "backend_id": "bkd_ceph_lab", "name": "bkd_ceph_lab",
    "native_fsid": "5ace73d1-c30c-4e93-9970-d665de3b05a2", "health": "warn",
@@ -422,12 +423,14 @@ right image.
 
 - `POST /api/atlas/v1/rbd-images {name, size_bytes, pool?}` — `rbd create`; records a volume row
   (no PVC). `202 + job id`. `atlasctl create-rbd-image`.
-- `GET /api/atlas/v1/rbd-images[?pool=]` — list RBD images (from inventory).
+- `GET /api/atlas/v1/rbd-images[?pool=]` — list RBD images (from inventory). A tenant-confined caller sees
+  only the images of its own volumes; platform operators and admins see the whole pool.
 - `DELETE /api/atlas/v1/rbd-images/{pool}/{image}` — `rbd rm`; `202 + job id`.
 - `POST /api/atlas/v1/rbd-images/{pool}/{image}/clone {name, snap?}` — snapshot + protect the base,
   `rbd clone` a COW copy (golden-image → per-VM workflow). `202 + job id`.
 - `GET /api/atlas/v1/rbd-images/{pool}/{image}/snapshots` · `POST .../snapshots {name}` — list / take
-  a raw RBD snapshot.
+  a raw RBD snapshot. Listing is `404` for an image that is not one of the caller's own volumes (platform
+  operators and admins may list any image).
 - `POST /api/atlas/v1/rbd-images/{pool}/{image}/rollback {snap}` — `rbd snap rollback`.
 - `DELETE /api/atlas/v1/rbd-images/{pool}/{image}/snapshots/{snap}` — unprotect + `rbd snap rm`
   (idempotent: an already-unprotected snap is treated as success).
@@ -754,7 +757,8 @@ Ceph-backed classes are tagged `is_ceph: true` (PDF §7.1). `502 DRIVER_ERROR` i
 ```
 
 ### `GET /api/atlas/v1/kubernetes/pvcs` · `GET /api/atlas/v1/kubernetes/pvs`
-Live PVC/PV listings (namespace/phase/storage class/capacity/csi driver).
+Live PVC/PV listings (namespace/phase/storage class/capacity/csi driver). Cluster-wide, so
+platform-operator only: `403` for a viewer and for a tenant-confined token.
 
 ## Rook integration
 
