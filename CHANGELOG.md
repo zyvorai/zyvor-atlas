@@ -22,6 +22,10 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 - `GET /kubernetes/pvcs` and `/kubernetes/pvs` listed every namespace's claims and every PersistentVolume to any signed-in token. They now require the operator role and refuse a tenant-confined token (`403`), like other cluster-wide infrastructure routes. The console's Kubernetes page is already operator-only and does not call them.
 
+### Fixed (RBD image reads were not tenant-confined) - behaviour change
+
+- `GET /rbd-images?pool=` and `GET /rbd-images/{pool}/{image}/snapshots` took no tenant check, so any signed-in tenant could list the images in any pool and read any image's snapshots. A tenant-confined caller now lists only the images of its own volumes and gets `404` for the snapshots of any other image, including one with no volume row; platform (`global`) operators and admins still see everything. Roles are unchanged (viewers may read). The RBD Images page shows only the tenant's own images.
+
 ### Added (agents can read the fleet)
 
 - MCP tool `list_fleet` (the `GET /fleet` overview: every cluster with health, capacity, pool, OSD and volume counts and the open alerts that name it) and the `fleet_review` prompt. Operator role like the REST route; a tenant-confined token sees only its own clusters. A resource-scoped token is refused it, like the other whole-inventory lists. The gateway now lists 57 read-only tools.

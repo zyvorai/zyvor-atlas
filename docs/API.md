@@ -423,12 +423,14 @@ right image.
 
 - `POST /api/atlas/v1/rbd-images {name, size_bytes, pool?}` — `rbd create`; records a volume row
   (no PVC). `202 + job id`. `atlasctl create-rbd-image`.
-- `GET /api/atlas/v1/rbd-images[?pool=]` — list RBD images (from inventory).
+- `GET /api/atlas/v1/rbd-images[?pool=]` — list RBD images (from inventory). A tenant-confined caller sees
+  only the images of its own volumes; platform operators and admins see the whole pool.
 - `DELETE /api/atlas/v1/rbd-images/{pool}/{image}` — `rbd rm`; `202 + job id`.
 - `POST /api/atlas/v1/rbd-images/{pool}/{image}/clone {name, snap?}` — snapshot + protect the base,
   `rbd clone` a COW copy (golden-image → per-VM workflow). `202 + job id`.
 - `GET /api/atlas/v1/rbd-images/{pool}/{image}/snapshots` · `POST .../snapshots {name}` — list / take
-  a raw RBD snapshot.
+  a raw RBD snapshot. Listing is `404` for an image that is not one of the caller's own volumes (platform
+  operators and admins may list any image).
 - `POST /api/atlas/v1/rbd-images/{pool}/{image}/rollback {snap}` — `rbd snap rollback`.
 - `DELETE /api/atlas/v1/rbd-images/{pool}/{image}/snapshots/{snap}` — unprotect + `rbd snap rm`
   (idempotent: an already-unprotected snap is treated as success).
