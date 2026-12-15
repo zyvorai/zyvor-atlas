@@ -776,3 +776,32 @@ async fn backends_are_operator_only_and_tenant_confined() {
     let sum = get("/backends/summary", token("op", "operator", "global")).await;
     assert_eq!(sum.status(), 200);
 }
+
+/// `GET /kubernetes/pvcs` and `/pvs` list the whole cluster, so they are platform-operator only:
+/// a viewer and a tenant-confined operator are refused; a platform operator is let through to the
+/// driver (502 here, since no cluster is attached in tests).
+#[tokio::test]
+async fn kubernetes_lists_are_platform_operator_only() {
+    let secret = "tenant-iso-test-secret-key-32-bytes!!";
+    let (addr, _pool) = spawn_auth(secret).await;
+    let base = format!("http://{addr}/api/atlas/v1");
+    let c = client();
+    for path in ["kubernetes/pvcs", "kubernetes/pvs"] {
+        for (user, role, tenant, want) in [
+            ("v", "viewer", "global", 403),
+            ("op-a", "operator", "tenant-a", 403),
+            ("op", "operator", "global", 502),
+        ] {
+            let t = atlas_gateway::auth::mint_token(secret, user, role, tenant, 3600)
+                .unwrap()
+                .0;
+            let r = c
+                .get(format!("{base}/{path}"))
+                .bearer_auth(t)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r.status(), want, "{path} as {role}/{tenant}");
+        }
+    }
+}

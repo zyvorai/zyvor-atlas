@@ -755,7 +755,8 @@ Ceph-backed classes are tagged `is_ceph: true` (PDF §7.1). `502 DRIVER_ERROR` i
 ```
 
 ### `GET /api/atlas/v1/kubernetes/pvcs` · `GET /api/atlas/v1/kubernetes/pvs`
-Live PVC/PV listings (namespace/phase/storage class/capacity/csi driver).
+Live PVC/PV listings (namespace/phase/storage class/capacity/csi driver). Cluster-wide, so
+platform-operator only: `403` for a viewer and for a tenant-confined token.
 
 ## Rook integration
 
