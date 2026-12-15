@@ -142,7 +142,7 @@ export default function Fleet() {
           ]}
           actions={(c) => (
             <>
-              <Button size="sm" aria-label={`Open the cluster page (${c.name})`} onClick={() => nav("/cluster")}>
+              <Button size="sm" aria-label={`Open the cluster page (${c.name})`} onClick={() => nav(`/cluster?cluster=${encodeURIComponent(c.cluster_id)}`)}>
                 Cluster
               </Button>
               <Button

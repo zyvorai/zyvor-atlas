@@ -1,7 +1,7 @@
 // Copyright (c) 2026 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 // Compact read/light-write pages: Policies, Backends, Kubernetes, Cluster, Metrics.
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { apiError, submit } from "../api/client";
 import {
   useBackends,
@@ -196,12 +196,20 @@ export function Kubernetes() {
 
 export function Cluster() {
   const nav = useNavigate();
-  const { data: clusters } = useClusters();
+  const [params, setParams] = useSearchParams();
+  const { data: allClusters } = useClusters();
   const { data: nodes } = useNodes();
-  const { data: pools } = usePools();
-  const { data: osds, isLoading: osdsLoading } = useOsds();
+  const { data: allPools } = usePools();
+  const { data: allOsds, isLoading: osdsLoading } = useOsds();
   const { data: backends } = useBackendsSummary();
   const { data: cephDf } = useCephDf();
+  // `?cluster=<id>` (from Fleet and Overview) focuses one cluster. An id we don't know is ignored,
+  // so the page falls back to speaking for every cluster.
+  const wanted = params.get("cluster");
+  const focus = wanted ? allClusters?.find((c) => c.id === wanted) : undefined;
+  const clusters = focus ? [focus] : allClusters;
+  const pools = focus ? allPools?.filter((p) => p.cluster_id === focus.id) : allPools;
+  const osds = focus ? allOsds?.filter((o) => o.cluster_id === focus.id) : allOsds;
   const total = clusters?.length ?? 0;
   const only = total === 1 ? clusters![0] : undefined;
   // With several clusters, the page speaks for all of them: the worst health, and who has it.
@@ -233,9 +241,16 @@ export function Cluster() {
           : "Waiting on cluster inventory…"
       }
       actions={
-        <button type="button" className="at-btn" onClick={() => nav("/ceph")}>
-          Ceph detail
-        </button>
+        <>
+          {focus ? (
+            <button type="button" className="at-btn" onClick={() => setParams({}, { replace: true })}>
+              Show all clusters
+            </button>
+          ) : null}
+          <button type="button" className="at-btn" onClick={() => nav("/ceph")}>
+            Ceph detail
+          </button>
+        </>
       }
     >
       <DashboardModule title="Disks">
@@ -284,8 +299,9 @@ export function Cluster() {
         <Table
           soundings
           panelTitle="Clusters"
-          rows={clusters}
+          rows={allClusters}
           rowKey={(c) => c.id}
+          selected={focus ? new Set([focus.id]) : undefined}
           empty="No clusters."
           cols={[
             { h: "Name", f: (c) => c.name, mono: true },
