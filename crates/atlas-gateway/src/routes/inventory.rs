@@ -384,7 +384,12 @@ pub(crate) async fn list_storage_classes(
     Ok(Json(classes))
 }
 
-pub(crate) async fn list_pvcs(State(s): State<AppState>) -> AppResult<Json<Value>> {
+pub(crate) async fn list_pvcs(
+    State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
+) -> AppResult<Json<Value>> {
+    crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
+    super::util::require_platform(&s, &actor, "list PVCs across the cluster")?;
     let k8s = s
         .k8s
         .as_ref()
@@ -396,7 +401,12 @@ pub(crate) async fn list_pvcs(State(s): State<AppState>) -> AppResult<Json<Value
     Ok(Json(json!(pvcs)))
 }
 
-pub(crate) async fn list_pvs(State(s): State<AppState>) -> AppResult<Json<Value>> {
+pub(crate) async fn list_pvs(
+    State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
+) -> AppResult<Json<Value>> {
+    crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
+    super::util::require_platform(&s, &actor, "list PVs across the cluster")?;
     let k8s = s
         .k8s
         .as_ref()
