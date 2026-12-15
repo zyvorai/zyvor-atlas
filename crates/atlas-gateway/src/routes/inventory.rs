@@ -16,8 +16,18 @@ use crate::state::AppState;
 
 // ---- clusters / inventory ----
 
-pub(crate) async fn list_clusters(State(s): State<AppState>) -> AppResult<Json<Value>> {
-    Ok(Json(json!(atlas_inventory::list_clusters(&s.pool).await?)))
+/// `GET /clusters` — every cluster; a tenant-confined caller sees only the clusters that hold its
+/// volumes (the rule `GET /fleet` applies), so shared infrastructure is not enumerated to a tenant.
+pub(crate) async fn list_clusters(
+    State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
+) -> AppResult<Json<Value>> {
+    let visible = super::util::visible_cluster_ids(&s, &actor).await?;
+    let mut clusters = atlas_inventory::list_clusters(&s.pool).await?;
+    if let Some(ids) = visible {
+        clusters.retain(|c| ids.contains(&c.id));
+    }
+    Ok(Json(json!(clusters)))
 }
 
 /// `GET /fleet` — one row per cluster for the fleet overview: health, capacity, pools, OSDs, volumes
@@ -36,8 +46,10 @@ pub(crate) async fn fleet(
 
 pub(crate) async fn cluster_health(
     State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
     Path(id): Path<String>,
 ) -> AppResult<Json<Value>> {
+    super::util::require_cluster_visible(&s, &actor, &id).await?;
     let h = atlas_inventory::cluster_health(&s.pool, &id)
         .await?
         .ok_or_else(|| AppError::NotFound(format!("cluster {id}")))?;
@@ -46,8 +58,10 @@ pub(crate) async fn cluster_health(
 
 pub(crate) async fn cluster_capabilities(
     State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
     Path(id): Path<String>,
 ) -> AppResult<Json<Capabilities>> {
+    super::util::require_cluster_visible(&s, &actor, &id).await?;
     let cluster = atlas_inventory::get_cluster(&s.pool, &id)
         .await?
         .ok_or_else(|| AppError::NotFound(format!("cluster {id}")))?;

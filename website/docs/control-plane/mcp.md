@@ -25,7 +25,7 @@ Transport is streamable HTTP. Per-tool detail and REST equivalents are in [API.m
 
 | Group | Tools |
 |---|---|
-| Inventory | `list_clusters`, `list_fleet` (every cluster side by side: health, capacity, pool, OSD and volume counts, open alerts; a tenant-confined token sees only its own clusters and no alert counts), `cluster_health`, `list_backends`, `list_pools`, `list_volumes` (tenant-scoped), `list_alerts`, `metrics_summary` |
+| Inventory | `list_clusters` (a tenant-confined token sees only the clusters holding its volumes), `list_fleet` (every cluster side by side: health, capacity, pool, OSD and volume counts, open alerts; a tenant-confined token sees only its own clusters and no alert counts), `cluster_health`, `list_backends`, `list_pools`, `list_volumes` (tenant-scoped), `list_alerts`, `metrics_summary` |
 | Advisory | `ops_advisor`, `list_incidents`, `detect_anomalies`, `what_if_capacity` (always local mode: never calls an external LLM) |
 | I/O | `io_risk`, `io_ai`, `io_gpu` (from the node agent; `unavailable` when not configured/reachable, never healthy) |
 | DR | `dr_status`, `dr_preflight`, `list_dr_mirrors`, `dr_mirror_status`, `list_volume_groups` |
@@ -322,9 +322,9 @@ with `mcp.tool.denied` (reason, kind and the name, never the arguments). The arg
 `source_volume_id`, `snapshot_id`, `source_snapshot_id`, `workspace_id`, `path` and `paths`, plus `id` on `get_volume`,
 `volume_protection` and `volume_ransomware`; a value of the wrong type is refused. Paths containing a `..` segment never match, so
 `/runs/1/*` cannot be escaped. Tools that list the whole inventory (`list_volumes`, `list_snapshots`, `list_workspaces`,
-`list_volume_groups`, `list_fleet`, `list_backups`, `list_schedules`, `protection_status`, `orphan_backups`, `list_events`, `list_audit`) cannot be
+`list_volume_groups`, `list_fleet`, `list_clusters`, `cluster_health`, `list_backups`, `list_schedules`, `protection_status`, `orphan_backups`, `list_events`, `list_audit`) cannot be
 narrowed to a scope, so a scoped token is refused them unless the call names an in-scope resource (`list_backups` with an allowed
-`volume_id`). A scope does not restrict tools that name no resource (`ceph_status`, `list_clusters`), so combine it with `--tool` to
+`volume_id`). A scope does not restrict tools that name no resource (`ceph_status`), so combine it with `--tool` to
 limit those, and a tool whose resource argument has another name is not covered: when adding a tool, give resource arguments the names
 above. A workspace's id is only known once it is created, so scope workspaces with a pattern such as `ws_*`. A token with a scope is
 MCP-only, like a `--tool` token: it is refused on REST, gRPC and `/metrics`. Tested in

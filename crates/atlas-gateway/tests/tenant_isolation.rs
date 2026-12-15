@@ -534,3 +534,110 @@ async fn fleet_is_operator_only_and_tenant_confined() {
     assert_eq!(rows[0]["volumes"], 1);
     assert!(rows[0]["open_alerts"].is_null());
 }
+
+/// `GET /clusters`, `/clusters/{id}/health` and `/clusters/{id}/capabilities`: a tenant-confined
+/// caller (any role) sees only the clusters that hold its volumes and gets 404 for any other, while
+/// a platform (`global`) operator and an admin still see every cluster.
+#[tokio::test]
+async fn clusters_are_tenant_confined() {
+    let secret = "tenant-iso-test-secret-key-32-bytes!!";
+    let (addr, pool) = spawn_auth(secret).await;
+    let base = format!("http://{addr}/api/atlas/v1");
+    let c = client();
+
+    seed_cluster(&pool, "bkd_cl_a", "cl-a").await;
+    seed_cluster(&pool, "bkd_cl_b", "cl-b").await;
+    let mut v = atlas_api_types::StorageVolume {
+        id: "vol_cl_a".into(),
+        cluster_id: Some("cl-a".into()),
+        pool_id: None,
+        name: "ca".into(),
+        kind: atlas_api_types::VolumeKind::Block,
+        backend_native_id: Some("rbd:pool/vol_cl_a".into()),
+        size_bytes: 1,
+        used_bytes: None,
+        state: "bound".into(),
+        health: atlas_api_types::Health::Ok,
+        kubernetes_namespace: None,
+        pvc_name: None,
+        storage_class_name: None,
+    };
+    atlas_inventory::upsert_volume(&pool, "bkd_cl_a", "tenant-a", &v, None)
+        .await
+        .unwrap();
+    v.id = "vol_cl_b".into();
+    v.cluster_id = Some("cl-b".into());
+    v.backend_native_id = Some("rbd:pool/vol_cl_b".into());
+    atlas_inventory::upsert_volume(&pool, "bkd_cl_b", "tenant-b", &v, None)
+        .await
+        .unwrap();
+
+    let token = |user: &str, role: &str, tenant: &str| {
+        atlas_gateway::auth::mint_token(secret, user, role, tenant, 3600)
+            .unwrap()
+            .0
+    };
+    let get = |path: &'static str, t: String| {
+        let c = c.clone();
+        let url = format!("{base}{path}");
+        async move { c.get(url).bearer_auth(t).send().await.unwrap() }
+    };
+    let ids = |v: &serde_json::Value| -> Vec<String> {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+
+    // Tenant-confined callers, viewer and operator alike, see only their own cluster.
+    for (user, role) in [("va", "viewer"), ("oa", "operator")] {
+        let mine: serde_json::Value = get("/clusters", token(user, role, "tenant-a"))
+            .await
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(ids(&mine), ["cl-a"], "{role}: {mine}");
+        assert_eq!(
+            get("/clusters/cl-a/health", token(user, role, "tenant-a"))
+                .await
+                .status(),
+            200
+        );
+        for path in ["/clusters/cl-b/health", "/clusters/cl-b/capabilities"] {
+            assert_eq!(
+                get(path, token(user, role, "tenant-a")).await.status(),
+                404,
+                "{role} {path}: another tenant's cluster must look absent"
+            );
+        }
+    }
+
+    // A tenant with no volumes sees no clusters.
+    let none: serde_json::Value = get("/clusters", token("vc", "viewer", "tenant-c"))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert!(none.as_array().unwrap().is_empty(), "{none}");
+
+    // Platform operators and admins are unconfined.
+    for (user, role, tenant) in [("op", "operator", "global"), ("ad", "admin", "tenant-a")] {
+        let all: serde_json::Value = get("/clusters", token(user, role, tenant))
+            .await
+            .json()
+            .await
+            .unwrap();
+        let got = ids(&all);
+        assert!(
+            got.contains(&"cl-a".to_string()) && got.contains(&"cl-b".to_string()),
+            "{role}: {got:?}"
+        );
+        assert_eq!(
+            get("/clusters/cl-b/health", token(user, role, tenant))
+                .await
+                .status(),
+            200
+        );
+    }
+}

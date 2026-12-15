@@ -38,7 +38,7 @@ pub(super) const RUN_ID_HEADER: &str = "x-atlas-run-id";
 /// Longest tool name written to the audit trail; a caller can send any string as a tool name.
 const MAX_AUDITED_TOOL_NAME: usize = 64;
 
-/// Tools whose result names volumes, snapshots, workspaces, jobs, buckets, alerts, mirrors or
+/// Tools whose result names clusters, volumes, snapshots, workspaces, jobs, buckets, alerts, mirrors or
 /// migrations, or their audit trail, from across the whole inventory. They take no resource to check
 /// and cannot be filtered to a scope, so a token with
 /// a resource scope may not call them (unless the call names an in-scope resource, as `list_backups`
@@ -49,6 +49,8 @@ const ENUMERATING_TOOLS: &[&str] = &[
     "list_workspaces",
     "list_volume_groups",
     "list_fleet",
+    "list_clusters",
+    "cluster_health",
     "list_backups",
     "list_schedules",
     "protection_status",
@@ -447,6 +449,8 @@ mod tests {
         let s = scope(&["vol_a"], &[]);
         assert!(check_scope(&s, "list_volumes", None).is_err());
         assert!(check_scope(&s, "list_jobs", None).is_err());
+        assert!(check_scope(&s, "list_clusters", None).is_err());
+        assert!(check_scope(&s, "cluster_health", args(json!({ "id": "c1" })).as_ref()).is_err());
         assert!(check_scope(&s, "list_alerts", None).is_err());
         assert!(check_scope(&s, "list_buckets", None).is_err());
         assert!(check_scope(&s, "list_backups", args(json!({})).as_ref()).is_err());

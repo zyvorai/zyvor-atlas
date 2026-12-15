@@ -260,12 +260,16 @@ impl AtlasMcp {
         scopes
     }
 
-    #[tool(description = "List storage clusters known to Atlas, with capacity and health.")]
-    async fn list_clusters(&self) -> Result<ToolJson<Value>, McpError> {
-        let clusters = atlas_inventory::list_clusters(&self.state.pool)
-            .await
-            .map_err(internal_error)?;
-        Ok(ToolJson(json!(clusters)))
+    #[tool(
+        description = "List storage clusters known to Atlas, with capacity and health. A \
+                        tenant-bound token sees only the clusters holding its volumes."
+    )]
+    async fn list_clusters(
+        &self,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ToolJson<Value>, McpError> {
+        let actor = actor_from(&context)?;
+        rest(inventory::list_clusters(State(self.state.clone()), Extension(actor)).await)
     }
 
     #[tool(
@@ -283,18 +287,20 @@ impl AtlasMcp {
         rest(inventory::fleet(State(self.state.clone()), Extension(actor)).await)
     }
 
-    #[tool(description = "Get the detailed health/capacity status of one cluster by id.")]
+    #[tool(
+        description = "Get the detailed health/capacity status of one cluster by id. A tenant-bound \
+                        token gets 'unknown cluster' for a cluster that holds none of its volumes."
+    )]
     async fn cluster_health(
         &self,
         Parameters(args): Parameters<ClusterHealthArgs>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ToolJson<Value>, McpError> {
-        let health = atlas_inventory::cluster_health(&self.state.pool, &args.id)
-            .await
-            .map_err(internal_error)?
-            .ok_or_else(|| {
-                McpError::invalid_params(format!("unknown cluster {}", args.id), None)
-            })?;
-        Ok(ToolJson(json!(health)))
+        let actor = actor_from(&context)?;
+        rest(
+            inventory::cluster_health(State(self.state.clone()), Extension(actor), Path(args.id))
+                .await,
+        )
     }
 
     #[tool(description = "List registered storage backends with a capacity/health summary.")]
