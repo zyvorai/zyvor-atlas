@@ -1036,6 +1036,19 @@ pub async fn list_backends(pool: &AnyPool) -> Result<Vec<StorageBackend>> {
     Ok(rows.into_iter().map(row_to_backend).collect())
 }
 
+/// The backends that hold at least one volume of `tenant`, for a tenant-confined caller that needs
+/// backend names (a volume filter) without seeing the rest of the fleet.
+pub async fn list_backends_for_tenant(pool: &AnyPool, tenant: &str) -> Result<Vec<StorageBackend>> {
+    let rows = sqlx::query(
+        "SELECT id, name, backend_type, mode, status, capabilities, connection_ref, cordoned FROM storage_backends
+         WHERE id IN (SELECT DISTINCT backend_id FROM storage_volumes WHERE tenant_id = $1) ORDER BY name",
+    )
+    .bind(tenant)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().map(row_to_backend).collect())
+}
+
 /// A single backend row by id (`None` if not registered) — used to resolve a backend's
 /// `connection_ref` (credentials secret name) at request/dispatch time, e.g. for a bring-your-own S3
 /// object-storage write path.

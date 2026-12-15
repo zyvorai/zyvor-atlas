@@ -16,10 +16,24 @@ use crate::state::AppState;
 
 // ---- backends ----
 
+/// `GET /backends` — operator-only. A platform operator sees every backend; `connection_ref` (monitor
+/// hosts, conf and keyring paths, Ceph user) is shown to admins only. A tenant-confined operator gets
+/// only the backends holding its own volumes (enough for a volume filter), without `connection_ref`.
 pub(crate) async fn list_backends(
     State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
 ) -> AppResult<Json<Vec<StorageBackend>>> {
-    Ok(Json(atlas_inventory::list_backends(&s.pool).await?))
+    crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
+    let mut rows = match super::util::confined_tenant(&s, &actor) {
+        Some(t) => atlas_inventory::list_backends_for_tenant(&s.pool, t).await?,
+        None => atlas_inventory::list_backends(&s.pool).await?,
+    };
+    if s.config.auth_required && actor.level() < crate::auth::ROLE_ADMIN {
+        for b in &mut rows {
+            b.connection_ref = None;
+        }
+    }
+    Ok(Json(rows))
 }
 
 #[derive(serde::Deserialize)]
@@ -58,7 +72,12 @@ pub(crate) async fn delete_backend(
 }
 
 /// `GET /backends/summary` — per-backend inventory breakdown (type, clusters/volumes, capacity).
-pub(crate) async fn backends_summary(State(s): State<AppState>) -> AppResult<Json<Value>> {
+/// Fleet-wide infrastructure data: refused to a tenant-confined actor (platform viewers keep it for the Overview capacity tiles).
+pub(crate) async fn backends_summary(
+    State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
+) -> AppResult<Json<Value>> {
+    super::util::require_platform(&s, &actor, "list fleet-wide backend capacity")?;
     Ok(Json(json!(
         atlas_inventory::backend_breakdown(&s.pool).await?
     )))
