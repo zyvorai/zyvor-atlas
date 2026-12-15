@@ -79,6 +79,24 @@ describe("Simple views", () => {
     expect(container).toHaveTextContent("used 5.0 TiB · 2 of 3 clusters report");
   });
 
+  it("Cluster focuses the cluster named in ?cluster= and ignores an unknown one", async () => {
+    vi.spyOn(http, "get").mockImplementation(route as never);
+    const first = renderView(<Cluster />, "/cluster?cluster=c2");
+    await screen.findByText(/zfs · health ok · 1 pool/);
+    expect(screen.getByText("tank")).toBeInTheDocument();
+    expect(screen.queryByText("rbd-a")).toBeNull();
+    const row = screen.getAllByText("zfs").map((e) => e.closest("tr")).find((r) => r?.classList.contains("selected"));
+    expect(row).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Show all clusters" })).toBeInTheDocument();
+    first.unmount();
+
+    renderView(<Cluster />, "/cluster?cluster=nope%20%00%25");
+    await screen.findByText(/2 clusters · health ok/);
+    expect(screen.getByText("rbd-a")).toBeInTheDocument();
+    expect(screen.getByText("tank")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Show all clusters" })).toBeNull();
+  });
+
   it("Cluster never presents Ceph's available space as a pool's maximum", async () => {
     vi.spyOn(http, "get").mockImplementation(route as never);
     renderView(<Cluster />);

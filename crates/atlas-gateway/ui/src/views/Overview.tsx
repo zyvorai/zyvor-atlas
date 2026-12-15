@@ -392,7 +392,7 @@ export default function Overview() {
                   </thead>
                   <tbody>
                     {clusters.map((c) => (
-                      <tr key={c.id} className="cursor-pointer" onClick={() => nav("/cluster")}>
+                      <tr key={c.id} className="cursor-pointer" onClick={() => nav(`/cluster?cluster=${encodeURIComponent(c.id)}`)}>
                         <td>
                           <button type="button" className="a-link">
                             {c.name}

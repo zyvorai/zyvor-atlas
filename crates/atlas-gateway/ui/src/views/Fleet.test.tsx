@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, screen } from "@testing-library/react";
+import { useLocation } from "react-router-dom";
 import { flushQueries, renderView, stubFetch } from "../test/renderView";
 import { http } from "../api/client";
 import type { FleetCluster } from "../api/hooks";
@@ -38,6 +39,11 @@ describe("needsAttention", () => {
   });
 });
 
+function Where() {
+  const l = useLocation();
+  return <output data-testid="where">{l.pathname + l.search}</output>;
+}
+
 describe("Fleet", () => {
   beforeEach(() => {
     stubFetch();
@@ -72,6 +78,18 @@ describe("Fleet", () => {
     fireEvent.click(screen.getByRole("button", { name: /Needs attention/ }));
     expect(screen.queryByText("alpha")).toBeNull();
     expect(screen.getByText("beta")).toBeInTheDocument();
+  });
+
+  it("opens the cluster page focused on the row's cluster", async () => {
+    renderView(
+      <>
+        <Fleet />
+        <Where />
+      </>,
+    );
+    await screen.findByText("beta");
+    fireEvent.click(screen.getByRole("button", { name: "Open the cluster page (beta)" }));
+    expect(screen.getByTestId("where")).toHaveTextContent("/cluster?cluster=c2");
   });
 
   it("explains an empty fleet", async () => {
