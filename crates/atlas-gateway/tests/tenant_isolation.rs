@@ -534,3 +534,138 @@ async fn fleet_is_operator_only_and_tenant_confined() {
     assert_eq!(rows[0]["volumes"], 1);
     assert!(rows[0]["open_alerts"].is_null());
 }
+
+/// `GET /backends` and `/backends/summary` are infrastructure data. A viewer is refused the list; a
+/// tenant-confined operator gets only the backends holding its volumes, without `connection_ref`,
+/// and is refused the fleet-wide summary; a platform operator sees every backend but not
+/// `connection_ref`, which only an admin sees.
+#[tokio::test]
+async fn backends_are_operator_only_and_tenant_confined() {
+    let secret = "tenant-iso-test-secret-key-32-bytes!!";
+    let (addr, pool) = spawn_auth(secret).await;
+    let base = format!("http://{addr}/api/atlas/v1");
+    let c = client();
+
+    seed_cluster(&pool, "bkd_bk_a", "bk-a").await;
+    seed_cluster(&pool, "bkd_bk_b", "bk-b").await;
+    for id in ["bkd_bk_a", "bkd_bk_b"] {
+        let mut b = atlas_inventory::get_backend(&pool, id)
+            .await
+            .unwrap()
+            .unwrap();
+        b.connection_ref = Some("mon=10.9.9.9:6789;keyring=/etc/ceph/secret.keyring".into());
+        atlas_inventory::upsert_backend(&pool, &b).await.unwrap();
+    }
+    let v = atlas_api_types::StorageVolume {
+        id: "vol_bk_a".into(),
+        cluster_id: Some("bk-a".into()),
+        pool_id: None,
+        name: "ba".into(),
+        kind: atlas_api_types::VolumeKind::Block,
+        backend_native_id: Some("rbd:pool/vol_bk_a".into()),
+        size_bytes: 1,
+        used_bytes: None,
+        state: "bound".into(),
+        health: atlas_api_types::Health::Ok,
+        kubernetes_namespace: None,
+        pvc_name: None,
+        storage_class_name: None,
+    };
+    atlas_inventory::upsert_volume(&pool, "bkd_bk_a", "tenant-a", &v, None)
+        .await
+        .unwrap();
+
+    let token = |user: &str, role: &str, tenant: &str| {
+        atlas_gateway::auth::mint_token(secret, user, role, tenant, 3600)
+            .unwrap()
+            .0
+    };
+    let get = |path: &'static str, t: String| {
+        let c = c.clone();
+        let url = format!("{base}{path}");
+        async move { c.get(url).bearer_auth(t).send().await.unwrap() }
+    };
+    let ids = |v: &serde_json::Value| -> Vec<String> {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|b| b["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+
+    // A tenant viewer is refused the list and the summary.
+    assert_eq!(
+        get("/backends", token("v", "viewer", "tenant-a"))
+            .await
+            .status(),
+        403
+    );
+    assert_eq!(
+        get("/backends/summary", token("v", "viewer", "tenant-a"))
+            .await
+            .status(),
+        403
+    );
+    // A platform viewer is refused the list (operator-only) but keeps the summary.
+    assert_eq!(
+        get("/backends", token("v", "viewer", "global"))
+            .await
+            .status(),
+        403
+    );
+    assert_eq!(
+        get("/backends/summary", token("v", "viewer", "global"))
+            .await
+            .status(),
+        200
+    );
+    // A tenant operator is refused the fleet-wide summary.
+    assert_eq!(
+        get("/backends/summary", token("op-a", "operator", "tenant-a"))
+            .await
+            .status(),
+        403
+    );
+
+    // A tenant operator sees only its own backend, with no connection_ref.
+    let mine: serde_json::Value = get("/backends", token("op-a", "operator", "tenant-a"))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(ids(&mine), vec!["bkd_bk_a".to_string()], "{mine}");
+    assert!(mine[0]["connection_ref"].is_null(), "{mine}");
+    let none: serde_json::Value = get("/backends", token("op-z", "operator", "tenant-z"))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert!(none.as_array().unwrap().is_empty(), "{none}");
+
+    // A platform operator sees both backends, without connection_ref; an admin sees it.
+    let op: serde_json::Value = get("/backends", token("op", "operator", "global"))
+        .await
+        .json()
+        .await
+        .unwrap();
+    let op_ids = ids(&op);
+    assert!(op_ids.contains(&"bkd_bk_a".to_string()) && op_ids.contains(&"bkd_bk_b".to_string()));
+    assert!(op
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|b| b["connection_ref"].is_null()));
+    let admin: serde_json::Value = get("/backends", token("ad", "admin", "global"))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        admin.as_array().unwrap().iter().any(|b| b["connection_ref"]
+            .as_str()
+            .is_some_and(|s| s.contains("10.9.9.9"))),
+        "{admin}"
+    );
+    let sum = get("/backends/summary", token("op", "operator", "global")).await;
+    assert_eq!(sum.status(), 200);
+}

@@ -1656,3 +1656,29 @@ async fn mcp_list_fleet_is_tenant_confined() {
         "a tenant with no volumes sees no clusters: {globex}"
     );
 }
+
+/// `list_backends` is fleet-wide infrastructure data: a platform operator token gets it, a
+/// tenant-bound token is refused.
+#[tokio::test]
+async fn mcp_list_backends_refuses_a_tenant_confined_token() {
+    use rmcp::model::CallToolRequestParams;
+
+    let secret = "mcp-test-secret-at-least-32-bytes!!";
+    let (addr, _pool) = spawn(true, secret).await;
+
+    let platform = connect_as(addr, secret, "operator", "global").await;
+    let r = platform
+        .call_tool(CallToolRequestParams::new("list_backends"))
+        .await
+        .unwrap();
+    assert_eq!(r.is_error, Some(false), "{}", text_of(&r));
+
+    let tenant = connect_as(addr, secret, "operator", "acme").await;
+    let denied = tenant
+        .call_tool(CallToolRequestParams::new("list_backends"))
+        .await;
+    assert!(
+        denied.is_err() || denied.unwrap().is_error == Some(true),
+        "a tenant-bound token must not list the fleet's backends"
+    );
+}

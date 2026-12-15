@@ -49,6 +49,7 @@ const ENUMERATING_TOOLS: &[&str] = &[
     "list_workspaces",
     "list_volume_groups",
     "list_fleet",
+    "list_backends",
     "list_backups",
     "list_schedules",
     "protection_status",
