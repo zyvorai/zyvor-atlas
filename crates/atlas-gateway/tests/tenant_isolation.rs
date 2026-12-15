@@ -534,3 +534,119 @@ async fn fleet_is_operator_only_and_tenant_confined() {
     assert_eq!(rows[0]["volumes"], 1);
     assert!(rows[0]["open_alerts"].is_null());
 }
+
+/// `GET /rbd-images` and `GET /rbd-images/{pool}/{image}/snapshots`: a tenant-confined caller lists
+/// only the images of its own volumes and reads snapshots of those alone (an unowned or another
+/// tenant's image is a 404); the owner and a platform (`global`) operator still can.
+#[tokio::test]
+async fn rbd_image_reads_are_tenant_confined() {
+    let secret = "tenant-iso-test-secret-key-32-bytes!!";
+    let (addr, pool) = spawn_auth(secret).await;
+    let base = format!("http://{addr}/api/atlas/v1");
+    let c = client();
+
+    seed_cluster(&pool, "bkd_rbd_a", "rbd-a").await;
+    let mut v = atlas_api_types::StorageVolume {
+        id: "vol_rbdp_img-a".into(),
+        cluster_id: Some("rbd-a".into()),
+        pool_id: None,
+        name: "img-a".into(),
+        kind: atlas_api_types::VolumeKind::Block,
+        backend_native_id: Some("rbd:rbdp/img-a".into()),
+        size_bytes: 1,
+        used_bytes: None,
+        state: "bound".into(),
+        health: atlas_api_types::Health::Ok,
+        kubernetes_namespace: None,
+        pvc_name: None,
+        storage_class_name: None,
+    };
+    atlas_inventory::upsert_volume(&pool, "bkd_rbd_a", "tenant-a", &v, None)
+        .await
+        .unwrap();
+    v.id = "vol_rbdp_img-b".into();
+    v.name = "img-b".into();
+    v.backend_native_id = Some("rbd:rbdp/img-b".into());
+    atlas_inventory::upsert_volume(&pool, "bkd_rbd_a", "tenant-b", &v, None)
+        .await
+        .unwrap();
+    for img in ["img-a", "img-b", "orphan"] {
+        atlas_inventory::rbd_snapshots::create(&pool, "rbdp", img, "s1")
+            .await
+            .unwrap();
+    }
+
+    let token = |user: &str, role: &str, tenant: &str| {
+        atlas_gateway::auth::mint_token(secret, user, role, tenant, 3600)
+            .unwrap()
+            .0
+    };
+    let get = |t: String, path: &'static str| {
+        let c = c.clone();
+        let url = format!("{base}{path}");
+        async move { c.get(url).bearer_auth(t).send().await.unwrap() }
+    };
+    let images = |t: String| {
+        let r = get(t, "/rbd-images?pool=rbdp");
+        async move {
+            let r = r.await;
+            assert_eq!(r.status(), 200);
+            let b: serde_json::Value = r.json().await.unwrap();
+            let mut n: Vec<String> = b["images"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|x| x.as_str().unwrap().to_string())
+                .collect();
+            n.sort();
+            n
+        }
+    };
+
+    // Listing: a tenant (any role) sees its own images only; a platform operator sees the pool.
+    assert_eq!(images(token("va", "viewer", "tenant-a")).await, ["img-a"]);
+    assert_eq!(images(token("oa", "operator", "tenant-b")).await, ["img-b"]);
+    assert_eq!(
+        images(token("op", "operator", "global")).await,
+        ["img-a", "img-b"]
+    );
+    assert_eq!(
+        images(token("ad", "admin", "tenant-a")).await,
+        ["img-a", "img-b"]
+    );
+
+    // Snapshots: owner and platform operator read; another tenant and an unowned image are 404.
+    let snaps = |t: &str, p: &'static str| get(token("u", "viewer", t), p);
+    assert_eq!(
+        snaps("tenant-a", "/rbd-images/rbdp/img-a/snapshots")
+            .await
+            .status(),
+        200
+    );
+    assert_eq!(
+        snaps("tenant-a", "/rbd-images/rbdp/img-b/snapshots")
+            .await
+            .status(),
+        404
+    );
+    assert_eq!(
+        snaps("tenant-a", "/rbd-images/rbdp/orphan/snapshots")
+            .await
+            .status(),
+        404
+    );
+    assert_eq!(
+        snaps("global", "/rbd-images/rbdp/orphan/snapshots")
+            .await
+            .status(),
+        200
+    );
+    let r = get(
+        token("ad", "admin", "tenant-a"),
+        "/rbd-images/rbdp/img-b/snapshots",
+    )
+    .await;
+    assert_eq!(r.status(), 200);
+    let b: serde_json::Value = r.json().await.unwrap();
+    assert_eq!(b["snapshots"], serde_json::json!(["s1"]));
+}

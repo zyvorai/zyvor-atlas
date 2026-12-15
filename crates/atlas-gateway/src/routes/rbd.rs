@@ -511,11 +511,27 @@ pub(crate) async fn flatten_rbd_image(
 /// `GET /rbd-images/{pool}/{image}/snapshots` — list a raw image's snapshots.
 /// Real mode: live `rbd snap ls`. Fake/dev mode: no `rbd` binary in the image — read back the
 /// catalog that create/clone/delete jobs maintain instead.
+///
+/// A tenant-confined caller may list only the snapshots of an image that belongs to one of its own
+/// volumes; any other image, including one with no volume row, is a `404` (not a `403`, so image
+/// names cannot be probed). Platform operators and admins may list any image.
 pub(crate) async fn list_rbd_snaps(
     State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
     Path((pool_name, image)): Path<(String, String)>,
 ) -> AppResult<Json<Value>> {
     use atlas_common::config::CephDriverMode;
+
+    if let Some(t) = super::util::confined_tenant(&s, &actor) {
+        let native = format!("rbd:{pool_name}/{image}");
+        let owned = atlas_inventory::list_volumes_filtered(&s.pool, None, Some(t), None, None)
+            .await?
+            .iter()
+            .any(|v| v.backend_native_id.as_deref() == Some(native.as_str()));
+        if !owned {
+            return Err(AppError::NotFound(format!("rbd image {pool_name}/{image}")));
+        }
+    }
 
     let snaps = match s.config.ceph_driver_mode {
         CephDriverMode::Fake => {
@@ -676,17 +692,23 @@ pub(crate) struct RbdListQuery {
 /// Real mode: live `rbd ls`. Fake/dev mode: no `rbd` binary in the image — derive names from the
 /// inventory catalog (the same source of truth the create/delete/clone jobs write to) so newly
 /// created or removed images show up immediately instead of a static fixture snapshot.
+///
+/// A tenant-confined caller sees only the images that back its own volumes (in either mode); a
+/// pool's other contents are listed for platform operators and admins alone.
 pub(crate) async fn list_rbd_images(
     State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
     Query(q): Query<RbdListQuery>,
 ) -> AppResult<Json<Value>> {
     use atlas_common::config::CephDriverMode;
 
     let pool_name = q.pool.unwrap_or_else(|| DEFAULT_RBD_POOL.into());
 
+    let tenant = super::util::confined_tenant(&s, &actor);
     let images = match s.config.ceph_driver_mode {
         CephDriverMode::Fake => {
-            let vols = atlas_inventory::list_volumes(&s.pool).await?;
+            let vols =
+                atlas_inventory::list_volumes_filtered(&s.pool, None, tenant, None, None).await?;
             vols.into_iter()
                 .filter_map(|v| {
                     let native = v.backend_native_id.as_deref()?;
@@ -696,9 +718,21 @@ pub(crate) async fn list_rbd_images(
                 })
                 .collect::<Vec<_>>()
         }
-        CephDriverMode::Real => atlas_driver_ceph::rbd_list(&pool_name)
-            .await
-            .map_err(|e| AppError::Driver(e.to_string()))?,
+        CephDriverMode::Real => {
+            let mut names = atlas_driver_ceph::rbd_list(&pool_name)
+                .await
+                .map_err(|e| AppError::Driver(e.to_string()))?;
+            if let Some(t) = tenant {
+                let own: std::collections::HashSet<String> =
+                    atlas_inventory::list_volumes_filtered(&s.pool, None, Some(t), None, None)
+                        .await?
+                        .into_iter()
+                        .filter_map(|v| v.backend_native_id)
+                        .collect();
+                names.retain(|n| own.contains(&format!("rbd:{pool_name}/{n}")));
+            }
+            names
+        }
     };
     Ok(Json(json!({ "pool": pool_name, "images": images })))
 }
