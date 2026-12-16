@@ -1575,6 +1575,48 @@ pub async fn metrics_summary(pool: &AnyPool) -> Result<serde_json::Value> {
     }))
 }
 
+/// The tenant-confined counterpart of [`metrics_summary`]: only what the tenant itself owns. Counts
+/// cover its own volumes, snapshots, buckets and backups; `clusters` is the number holding at least
+/// one of its volumes. Capacity, pool, client I/O and recovery figures describe shared
+/// infrastructure and are reported as zero ("not surveyed"), so the same page renders without them.
+pub async fn metrics_summary_for_tenant(pool: &AnyPool, tenant: &str) -> Result<serde_json::Value> {
+    async fn count(pool: &AnyPool, table: &str, tenant: &str) -> i64 {
+        sqlx::query_scalar(&format!(
+            "SELECT COUNT(*) FROM {table} WHERE tenant_id = $1"
+        ))
+        .bind(tenant)
+        .fetch_one(pool)
+        .await
+        .unwrap_or(0)
+    }
+    let clusters = fleet(pool, Some(tenant)).await?.len() as i64;
+    Ok(serde_json::json!({
+        "raw_capacity_bytes": 0,
+        "used_capacity_bytes": 0,
+        "available_capacity_bytes": 0,
+        "used_capacity_percent": 0.0,
+        "clusters": clusters,
+        "pools": 0,
+        "volumes": count(pool, "storage_volumes", tenant).await,
+        "snapshots": count(pool, "storage_snapshots", tenant).await,
+        "buckets": count(pool, "storage_buckets", tenant).await,
+        "backups": count(pool, "storage_backups", tenant).await,
+        "client_io": {
+            "read_ops_total": 0.0,
+            "write_ops_total": 0.0,
+            "read_bytes_total": 0.0,
+            "write_bytes_total": 0.0,
+        },
+        "recovery": {
+            "pg_recovering": 0.0,
+            "pg_backfilling": 0.0,
+            "objects_degraded": 0.0,
+            "objects_misplaced": 0.0,
+            "objects_unfound": 0.0,
+        },
+    }))
+}
+
 #[cfg(test)]
 mod connect_tests {
     // `connect()` used to hard-reject `postgres://` URLs (pre-`sqlx::Any` migration, see

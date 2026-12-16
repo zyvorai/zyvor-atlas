@@ -386,12 +386,13 @@ impl AtlasMcp {
         Parameters(args): Parameters<ForecastArgs>,
         context: RequestContext<RoleServer>,
     ) -> Result<ToolJson<Value>, McpError> {
-        self.operator(&context)?;
+        let actor = self.operator(&context)?;
         let query = serde_json::from_value(json!({ "minutes": args.minutes }))
             .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
         let ToolJson(v) = rest(
             crate::routes::observability::metrics_forecast(
                 State(self.state.clone()),
+                axum::Extension(actor),
                 axum::extract::Query(query),
             )
             .await,

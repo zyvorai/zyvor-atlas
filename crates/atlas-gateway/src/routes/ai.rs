@@ -820,6 +820,7 @@ pub(crate) async fn get_io_ai(
     Extension(actor): Extension<Actor>,
 ) -> AppResult<Json<IoAiView>> {
     crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
+    super::util::require_platform(&s, &actor, "read the host I/O analysis")?;
     Ok(Json(match io_agent_from_env() {
         Some((url, timeout)) => fetch_io_ai(&url, timeout).await,
         None => io_ai_unavailable("ATLAS_IO_AGENT_URL is not configured"),
@@ -839,6 +840,7 @@ pub(crate) async fn get_io_heatmap(
     Query(q): Query<HeatmapQuery>,
 ) -> AppResult<Json<IoHeatmapView>> {
     crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_VIEWER)?;
+    super::util::require_platform(&s, &actor, "read the host I/O heatmap")?;
     let minutes = q.minutes.unwrap_or(15).clamp(1, 60);
     Ok(Json(match io_agent_from_env() {
         Some((url, timeout)) => fetch_io_heatmap(&url, timeout, minutes).await,
@@ -854,6 +856,7 @@ pub(crate) async fn get_io_gpu(
     Extension(actor): Extension<Actor>,
 ) -> AppResult<Json<IoGpuView>> {
     crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
+    super::util::require_platform(&s, &actor, "read the host I/O analysis")?;
     Ok(Json(match io_agent_from_env() {
         Some((url, timeout)) => fetch_io_gpu(&url, timeout).await,
         None => io_gpu_unavailable("ATLAS_IO_AGENT_URL is not configured"),
@@ -883,6 +886,7 @@ pub(crate) async fn compute_anomalies(
     mode: AdvisorMode,
 ) -> AppResult<AnomaliesResponse> {
     crate::auth::require_role(s.config.auth_required, actor, crate::auth::ROLE_OPERATOR)?;
+    super::util::require_platform(s, actor, "run fleet anomaly detection")?;
     if !(15..=20_160).contains(&minutes) {
         return Err(AppError::Validation(
             "minutes must be between 15 and 20160".into(),

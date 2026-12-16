@@ -1,6 +1,6 @@
 // Copyright (c) 2026 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
-use axum::{extract::State, http::StatusCode, Json};
+use axum::{extract::State, http::StatusCode, Extension, Json};
 use serde_json::{json, Value};
 
 use super::util::CEPH_BACKEND_ID;
@@ -10,8 +10,13 @@ use crate::state::AppState;
 /// Prometheus/Grafana stack can scrape the control plane itself (unauthenticated, like `/health`).
 pub(crate) async fn prometheus_metrics(
     State(s): State<AppState>,
-) -> impl axum::response::IntoResponse {
+    Extension(actor): Extension<crate::auth::Actor>,
+) -> Result<impl axum::response::IntoResponse, atlas_common::AppError> {
     use std::fmt::Write;
+    // Fleet gauges with per-backend labels: platform operators only. The shipped Prometheus job
+    // scrapes with the bootstrap admin token (deploy/observability/prometheus.yaml).
+    crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
+    super::util::require_platform(&s, &actor, "scrape the fleet metrics")?;
     let mut out = String::with_capacity(1024);
     let summary = atlas_inventory::metrics_summary(&s.pool)
         .await
@@ -104,13 +109,13 @@ pub(crate) async fn prometheus_metrics(
             );
         }
     }
-    (
+    Ok((
         [(
             axum::http::header::CONTENT_TYPE,
             "text/plain; version=0.0.4",
         )],
         out,
-    )
+    ))
 }
 
 /// The compiled Storage Center SPA (`crates/atlas-gateway/ui/dist`), embedded into the binary.

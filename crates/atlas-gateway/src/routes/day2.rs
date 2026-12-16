@@ -307,6 +307,7 @@ pub(crate) async fn upgrade_preflight(
     Extension(actor): Extension<Actor>,
 ) -> AppResult<Json<Value>> {
     crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
+    super::util::require_platform(&s, &actor, "run the upgrade pre-flight")?;
     let mut checks: Vec<Value> = Vec::new();
     let mut blockers: Vec<String> = Vec::new();
     let mut add = |name: &str, ok: bool, detail: String, blocker: Option<String>| {
