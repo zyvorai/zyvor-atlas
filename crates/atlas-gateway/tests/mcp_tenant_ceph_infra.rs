@@ -128,7 +128,11 @@ async fn ceph_infra_tools_are_platform_only() {
     let (addr, _pool) = spawn_auth(secret).await;
 
     // Tenant-bound operator and any viewer: refused.
-    for (role, tenant) in [("operator", "acme"), ("viewer", "acme"), ("viewer", "global")] {
+    for (role, tenant) in [
+        ("operator", "acme"),
+        ("viewer", "acme"),
+        ("viewer", "global"),
+    ] {
         let c = connect_as(addr, secret, role, tenant).await;
         for n in TOOLS {
             let r = c.call_tool(CallToolRequestParams::new(n)).await;

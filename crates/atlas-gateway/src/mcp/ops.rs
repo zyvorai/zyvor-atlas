@@ -189,7 +189,8 @@ impl AtlasMcp {
     ) -> Result<ToolJson<Value>, McpError> {
         let actor = self.operator(&context)?;
         let ToolJson(v) = rest(
-            crate::routes::ceph_nvme::get_ceph_nvme(State(self.state.clone()), Extension(actor)).await,
+            crate::routes::ceph_nvme::get_ceph_nvme(State(self.state.clone()), Extension(actor))
+                .await,
         )?;
         Ok(ToolJson(bounded(v)?))
     }
@@ -459,7 +460,7 @@ impl AtlasMcp {
                 State(self.state.clone()),
                 Extension(actor),
             )
-                .await,
+            .await,
         )?;
         Ok(ToolJson(bounded(v)?))
     }
@@ -476,7 +477,11 @@ impl AtlasMcp {
     ) -> Result<ToolJson<Value>, McpError> {
         let actor = self.operator(&context)?;
         let ToolJson(v) = rest(
-            crate::routes::ceph_sizing::get_ceph_sizing(State(self.state.clone()), Extension(actor)).await,
+            crate::routes::ceph_sizing::get_ceph_sizing(
+                State(self.state.clone()),
+                Extension(actor),
+            )
+            .await,
         )?;
         Ok(ToolJson(bounded(v)?))
     }

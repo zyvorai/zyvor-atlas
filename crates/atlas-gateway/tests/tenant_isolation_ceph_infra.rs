@@ -148,7 +148,12 @@ async fn ceph_infra_reads_refuse_tenant_and_viewer_tokens() {
             );
         }
         // No token at all.
-        let s = c.get(format!("{base}{path}")).send().await.unwrap().status();
+        let s = c
+            .get(format!("{base}{path}"))
+            .send()
+            .await
+            .unwrap()
+            .status();
         assert_eq!(s.as_u16(), 401, "{path} needs a token");
     }
 }
