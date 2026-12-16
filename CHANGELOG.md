@@ -9,6 +9,10 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Documentation (who may scrape `/metrics`)
+
+- `docs/API.md` and `deploy/observability/README.md` now state that `GET /metrics` takes only an operator-or-higher platform token (role `operator`/`admin`, `tenant_id` `global`) or the bootstrap admin token; viewer, tenant-confined and MCP-scoped tokens get 403. They show how to mint a scrape token with `POST /auth/tokens` (`subject`, `role`, `tenant_id`, `ttl_secs`). The shipped scrape job is unchanged.
+
 ### Fixed (gRPC pools and metrics, Ops Advisor and incidents leaked fleet data) - behaviour change
 
 - gRPC `ListPools` returns a tenant-confined caller only the pools of the clusters that hold its volumes (the `GET /pools` rule), and `GetMetricsSummary` returns its own counts with capacity, pool, I/O and recovery figures at 0 (the `GET /metrics/summary` rule). Admins and the platform `global` tenant are unchanged. The gRPC alert, job, schedule, bucket and tenant lists were already confined; the note in `docs/API.md` saying otherwise was stale.

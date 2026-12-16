@@ -79,9 +79,17 @@ jobs by state and backend breakdown:
 
 ### `GET /metrics`
 
-**Access:** Requires an operator-or-higher platform token; tenant-confined tokens and viewers get 403.
+**Access:** Requires an operator-or-higher platform token: role `operator` or `admin` and an unconfined
+tenant (`global`, the default), or the bootstrap admin token. Viewers, tenant-confined tokens and
+MCP-scoped agent tokens (`tools` or `scope`) get 403.
 Prometheus text exposition of Atlas's own gauges. Unlike `/health`, it needs a bearer token when
 authentication is on.
+
+To scrape with a dedicated token instead of the bootstrap secret, mint one as an admin:
+`POST /auth/tokens` with `{"subject": "prometheus", "role": "operator", "tenant_id": "global",
+"ttl_secs": 7776000}` (90 days is the maximum, so re-mint and rotate the file before it expires),
+and point Prometheus at it with `authorization.credentials_file`. A token minted as `viewer`, or
+with any other `tenant_id`, is refused with 403 on every scrape.
 
 ### `GET /api/atlas/v1/events`
 Unified activity feed (audit + jobs + alerts). Optional `?limit=`.
