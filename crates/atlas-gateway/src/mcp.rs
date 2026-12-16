@@ -316,19 +316,27 @@ impl AtlasMcp {
         rest(backends::backends_summary(State(self.state.clone()), Extension(actor)).await)
     }
 
-    #[tool(description = "List storage pools, optionally filtered by backend or kind.")]
+    #[tool(
+        description = "List storage pools, optionally filtered by backend or kind. A tenant-bound \
+                        token sees only the pools of the clusters holding its volumes."
+    )]
     async fn list_pools(
         &self,
         Parameters(args): Parameters<ListPoolsArgs>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ToolJson<Value>, McpError> {
-        let pools = atlas_inventory::list_pools_filtered(
-            &self.state.pool,
-            args.backend_id.as_deref(),
-            args.kind.as_deref(),
+        let actor = actor_from(&context)?;
+        let query =
+            serde_json::from_value(json!({ "backend": args.backend_id, "kind": args.kind }))
+                .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+        rest(
+            inventory::list_pools(
+                State(self.state.clone()),
+                Extension(actor),
+                axum::extract::Query(query),
+            )
+            .await,
         )
-        .await
-        .map_err(internal_error)?;
-        Ok(ToolJson(json!(pools)))
     }
 
     #[tool(
