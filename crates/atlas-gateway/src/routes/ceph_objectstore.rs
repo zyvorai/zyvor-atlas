@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use axum::{extract::State, Json};
+use axum::{extract::State, Extension, Json};
 use serde_json::{json, Value};
 
 use atlas_common::{AppError, AppResult};
@@ -58,7 +58,12 @@ pub(crate) fn summarize(meta: &Value) -> Value {
 }
 
 /// `GET /ceph/osd-objectstore`.
-pub(crate) async fn get_ceph_osd_objectstore(State(s): State<AppState>) -> AppResult<Json<Value>> {
+pub(crate) async fn get_ceph_osd_objectstore(
+    State(s): State<AppState>,
+    Extension(actor): Extension<crate::auth::Actor>,
+) -> AppResult<Json<Value>> {
+    crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
+    super::util::require_platform(&s, &actor, "read OSD object-store metadata")?;
     let d = s
         .driver_for(CEPH_BACKEND_ID)
         .ok_or_else(|| AppError::Driver("no ceph driver".into()))?;

@@ -11,7 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use axum::{extract::State, Json};
+use axum::{extract::State, Extension, Json};
 use serde_json::{json, Value};
 
 use atlas_common::{AppError, AppResult};
@@ -191,7 +191,12 @@ pub(crate) async fn attention(s: &AppState) -> Vec<String> {
 }
 
 /// `GET /ceph/sizing`.
-pub(crate) async fn get_ceph_sizing(State(s): State<AppState>) -> AppResult<Json<Value>> {
+pub(crate) async fn get_ceph_sizing(
+    State(s): State<AppState>,
+    Extension(actor): Extension<crate::auth::Actor>,
+) -> AppResult<Json<Value>> {
+    crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
+    super::util::require_platform(&s, &actor, "read Ceph host sizing")?;
     Ok(Json(collect(&s).await?))
 }
 

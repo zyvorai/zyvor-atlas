@@ -3,7 +3,7 @@
 //! `GET /ceph/devices`: the drives Ceph tracks, with the failure predictions its device-health
 //! module has made, and a short list of the ones expected to fail soon.
 
-use axum::{extract::State, Json};
+use axum::{extract::State, Extension, Json};
 use chrono::{DateTime, Duration, Utc};
 use serde_json::{json, Value};
 
@@ -66,7 +66,12 @@ pub(crate) fn summarize(devices: &Value, now: DateTime<Utc>) -> Value {
 /// `GET /ceph/devices` — `ceph device ls` plus a summary of the drives predicted to fail soon.
 /// Predictions exist only when Ceph's device-health module is on and has scraped the drive; a drive
 /// without one is not known to be healthy, only not known to be failing.
-pub(crate) async fn get_ceph_devices(State(s): State<AppState>) -> AppResult<Json<Value>> {
+pub(crate) async fn get_ceph_devices(
+    State(s): State<AppState>,
+    Extension(actor): Extension<crate::auth::Actor>,
+) -> AppResult<Json<Value>> {
+    crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
+    super::util::require_platform(&s, &actor, "read Ceph device health")?;
     let d = s
         .driver_for(CEPH_BACKEND_ID)
         .ok_or_else(|| AppError::Driver("no ceph driver".into()))?;

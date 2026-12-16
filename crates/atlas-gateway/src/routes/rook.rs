@@ -42,7 +42,12 @@ pub(crate) struct CreatePoolBody {
 }
 
 /// `GET /ceph/pools` — every live `CephBlockPool` CR (name + phase).
-pub(crate) async fn list_ceph_pools(State(s): State<AppState>) -> AppResult<Json<Value>> {
+pub(crate) async fn list_ceph_pools(
+    State(s): State<AppState>,
+    Extension(actor): Extension<crate::auth::Actor>,
+) -> AppResult<Json<Value>> {
+    crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
+    super::util::require_platform(&s, &actor, "list Rook Ceph pools")?;
     require_k8s(&s)?;
     let pools = s
         .k8s
@@ -145,7 +150,12 @@ pub(crate) struct CreateFilesystemBody {
 }
 
 /// `GET /ceph/filesystems` — every live `CephFilesystem` CR (name + phase).
-pub(crate) async fn list_ceph_filesystems(State(s): State<AppState>) -> AppResult<Json<Value>> {
+pub(crate) async fn list_ceph_filesystems(
+    State(s): State<AppState>,
+    Extension(actor): Extension<crate::auth::Actor>,
+) -> AppResult<Json<Value>> {
+    crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
+    super::util::require_platform(&s, &actor, "list Rook Ceph filesystems")?;
     require_k8s(&s)?;
     let fs = s
         .k8s
@@ -235,7 +245,12 @@ pub(crate) struct CreateObjectStoreBody {
 }
 
 /// `GET /ceph/object-stores` — every live `CephObjectStore` CR (name + phase).
-pub(crate) async fn list_ceph_object_stores(State(s): State<AppState>) -> AppResult<Json<Value>> {
+pub(crate) async fn list_ceph_object_stores(
+    State(s): State<AppState>,
+    Extension(actor): Extension<crate::auth::Actor>,
+) -> AppResult<Json<Value>> {
+    crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
+    super::util::require_platform(&s, &actor, "list Rook Ceph object stores")?;
     require_k8s(&s)?;
     let stores = s
         .k8s
@@ -297,9 +312,12 @@ pub(crate) struct ListNodeDevicesParams {
 /// fails closed on its own if that data is genuinely required for a claim.
 pub(crate) async fn list_ceph_node_devices(
     State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
     Path(node_name): Path<String>,
     Query(q): Query<ListNodeDevicesParams>,
 ) -> AppResult<Json<Value>> {
+    crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
+    super::util::require_platform(&s, &actor, "list node devices")?;
     require_k8s(&s)?;
     let namespace = q
         .namespace

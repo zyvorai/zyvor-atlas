@@ -525,9 +525,6 @@ async fn mcp_ceph_databridge_policy_and_audit_tools() {
     for n in [
         "ceph_status",
         "ceph_df",
-        "ceph_nvme",
-        "ceph_osd_objectstore",
-        "ceph_sizing",
         "databridge_plans",
         "databridge_cdc_streams",
         "list_policies",

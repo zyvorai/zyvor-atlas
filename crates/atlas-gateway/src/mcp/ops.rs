@@ -6,7 +6,7 @@
 //! handler takes no actor, tenant filtering wherever the rows carry a `tenant_id`, bounded output, and
 //! for the audit trail only the fields an agent needs (the stored request/result bodies are dropped).
 
-use axum::extract::State;
+use axum::{extract::State, Extension};
 use rmcp::{
     handler::server::wrapper::{Json as ToolJson, Parameters},
     model::ErrorData as McpError,
@@ -187,9 +187,10 @@ impl AtlasMcp {
         &self,
         context: RequestContext<RoleServer>,
     ) -> Result<ToolJson<Value>, McpError> {
-        self.operator(&context)?;
-        let ToolJson(v) =
-            rest(crate::routes::ceph_nvme::get_ceph_nvme(State(self.state.clone())).await)?;
+        let actor = self.operator(&context)?;
+        let ToolJson(v) = rest(
+            crate::routes::ceph_nvme::get_ceph_nvme(State(self.state.clone()), Extension(actor)).await,
+        )?;
         Ok(ToolJson(bounded(v)?))
     }
 
@@ -203,10 +204,11 @@ impl AtlasMcp {
         &self,
         context: RequestContext<RoleServer>,
     ) -> Result<ToolJson<Value>, McpError> {
-        self.operator(&context)?;
+        let actor = self.operator(&context)?;
         let ToolJson(v) = rest(
             crate::routes::ceph_nvmeof::get_ceph_nvmeof(
                 State(self.state.clone()),
+                Extension(actor),
                 axum::extract::Query(Default::default()),
             )
             .await,
@@ -451,9 +453,12 @@ impl AtlasMcp {
         &self,
         context: RequestContext<RoleServer>,
     ) -> Result<ToolJson<Value>, McpError> {
-        self.operator(&context)?;
+        let actor = self.operator(&context)?;
         let ToolJson(v) = rest(
-            crate::routes::ceph_objectstore::get_ceph_osd_objectstore(State(self.state.clone()))
+            crate::routes::ceph_objectstore::get_ceph_osd_objectstore(
+                State(self.state.clone()),
+                Extension(actor),
+            )
                 .await,
         )?;
         Ok(ToolJson(bounded(v)?))
@@ -469,9 +474,10 @@ impl AtlasMcp {
         &self,
         context: RequestContext<RoleServer>,
     ) -> Result<ToolJson<Value>, McpError> {
-        self.operator(&context)?;
-        let ToolJson(v) =
-            rest(crate::routes::ceph_sizing::get_ceph_sizing(State(self.state.clone())).await)?;
+        let actor = self.operator(&context)?;
+        let ToolJson(v) = rest(
+            crate::routes::ceph_sizing::get_ceph_sizing(State(self.state.clone()), Extension(actor)).await,
+        )?;
         Ok(ToolJson(bounded(v)?))
     }
 
