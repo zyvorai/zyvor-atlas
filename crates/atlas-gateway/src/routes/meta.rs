@@ -7,7 +7,9 @@ use super::util::CEPH_BACKEND_ID;
 use crate::state::AppState;
 
 /// `GET /metrics` — Atlas's own operational state in Prometheus text-exposition format, so a
-/// Prometheus/Grafana stack can scrape the control plane itself (unauthenticated, like `/health`).
+/// Prometheus/Grafana stack can scrape the control plane itself. Requires an operator-or-admin
+/// token with the `global` tenant (or the bootstrap admin token); viewers, tenant-confined and
+/// MCP-scoped tokens get 403.
 pub(crate) async fn prometheus_metrics(
     State(s): State<AppState>,
     Extension(actor): Extension<crate::auth::Actor>,
