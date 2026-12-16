@@ -269,6 +269,8 @@ actually completed it.
 | `GET` · `PUT` | `/dr/pools/{pool}/mirroring` | Pool mirroring mode `image` / `pool` / `disabled` (live `rbd mirror pool info` in real mode) |
 | `POST` · `GET` | `/volume-groups` | `{ name, volume_ids }` consistency group (`rbd group`, one pool) |
 | `GET` · `DELETE` | `/volume-groups/{id}` | Group detail / remove the group (member images are kept) |
+| `POST` | `/volume-groups/{id}/members` | `{ volume_id }` add a member (admin; 409 while the group has snapshots) |
+| `DELETE` | `/volume-groups/{id}/members/{volume_id}` | Remove a member, keeping the image (admin; 409 while the group has snapshots or for the last member) |
 | `POST` · `GET` | `/volume-groups/{id}/snapshots` | `{ name }` crash-consistent group snapshot |
 | `DELETE` | `/volume-groups/{id}/snapshots/{snap}` | Remove a group snapshot |
 | `POST` | `/volume-groups/{id}/snapshots/{snap}/rollback` | `{ confirm: true }` job; rolls every member back (admin) |

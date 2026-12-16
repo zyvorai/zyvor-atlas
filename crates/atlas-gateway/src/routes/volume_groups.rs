@@ -260,6 +260,135 @@ pub(crate) async fn delete_volume_group(
 }
 
 #[derive(Debug, Deserialize)]
+pub(crate) struct MemberBody {
+    volume_id: String,
+}
+
+/// Membership changes are refused while the group has snapshots: a group snapshot records the
+/// member set it was taken over, so adding an image would leave it outside every existing snapshot
+/// (a rollback would silently skip it) and removing one would leave its snapshots behind in a
+/// group it no longer belongs to. Delete the group's snapshots first.
+async fn require_no_snapshots(s: &AppState, id: &str) -> AppResult<()> {
+    let n = atlas_inventory::volume_groups::snapshots(&s.pool, id)
+        .await?
+        .len();
+    if n > 0 {
+        return Err(AppError::Conflict(format!(
+            "group {id} has {n} snapshot(s); delete them before changing its members"
+        )));
+    }
+    Ok(())
+}
+
+/// `POST /volume-groups/{id}/members` `{ volume_id }` — add a direct-RBD volume to a group
+/// (admin). Same rules as create: the volume must be a direct RBD image and in no other group;
+/// the pool may differ from the group's. Refused (409) while the group has snapshots, and at
+/// 256 members.
+pub(crate) async fn add_group_member(
+    State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
+    Path(id): Path<String>,
+    Json(body): Json<MemberBody>,
+) -> AppResult<(StatusCode, Json<Value>)> {
+    crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_ADMIN)?;
+    let (name, pool) = group_or_404(&s, &id).await?;
+    if body.volume_id.is_empty() {
+        return Err(AppError::Validation("volume_id must not be empty".into()));
+    }
+    let vid = body.volume_id;
+    if let Some(g) = atlas_inventory::volume_groups::group_of_volume(&s.pool, &vid).await? {
+        return Err(AppError::Conflict(format!(
+            "volume {vid} is already in group {g} (an RBD image can be in one group)"
+        )));
+    }
+    let (mpool, image) = rbd_of_volume(&s, &vid).await?;
+    require_no_snapshots(&s, &id).await?;
+    let count = atlas_inventory::volume_groups::members(&s.pool, &id)
+        .await?
+        .len();
+    if count >= MAX_GROUP_MEMBERS {
+        return Err(AppError::Validation(format!(
+            "a group takes at most {MAX_GROUP_MEMBERS} volumes"
+        )));
+    }
+    if real_ceph(&s) {
+        atlas_driver_ceph::rbd_group_image_add(&pool, &name, &mpool, &image)
+            .await
+            .map_err(|e| unavailable(&format!("rbd group image add {mpool}/{image}"), e))?;
+    }
+    let member = (vid.clone(), mpool.clone(), image.clone());
+    if let Err(e) = atlas_inventory::volume_groups::add_member(&s.pool, &id, &member).await {
+        if real_ceph(&s) {
+            let _ = atlas_driver_ceph::rbd_group_image_remove(&pool, &name, &mpool, &image).await;
+        }
+        return Err(e.into());
+    }
+    let _ = atlas_inventory::audit::record(
+        &s.pool,
+        None,
+        &actor.id,
+        "volume_group.member.add",
+        "volume_group",
+        &id,
+        "ok",
+        Some(json!({ "volume_id": vid })),
+        None,
+    )
+    .await;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "group_id": id, "volume_id": vid, "rbd": format!("{mpool}/{image}"),
+        })),
+    ))
+}
+
+/// `DELETE /volume-groups/{id}/members/{volume_id}` — take a volume out of a group; the volume
+/// itself is untouched (admin). Refused (409) while the group has snapshots, and for the last
+/// member (a group is never empty; delete the group instead).
+pub(crate) async fn remove_group_member(
+    State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
+    Path((id, volume_id)): Path<(String, String)>,
+) -> AppResult<Json<Value>> {
+    crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_ADMIN)?;
+    let (name, pool) = group_or_404(&s, &id).await?;
+    let members = atlas_inventory::volume_groups::members(&s.pool, &id).await?;
+    let Some((_, mpool, image)) = members.iter().find(|(v, _, _)| *v == volume_id).cloned() else {
+        return Err(AppError::NotFound(format!(
+            "volume {volume_id} in group {id}"
+        )));
+    };
+    require_no_snapshots(&s, &id).await?;
+    if members.len() == 1 {
+        return Err(AppError::Conflict(
+            "cannot remove the last member; delete the group instead".into(),
+        ));
+    }
+    if real_ceph(&s) {
+        atlas_driver_ceph::rbd_group_image_remove(&pool, &name, &mpool, &image)
+            .await
+            .map_err(|e| unavailable(&format!("rbd group image remove {mpool}/{image}"), e))?;
+    }
+    atlas_inventory::volume_groups::remove_member(&s.pool, &id, &volume_id).await?;
+    let _ = atlas_inventory::audit::record(
+        &s.pool,
+        None,
+        &actor.id,
+        "volume_group.member.remove",
+        "volume_group",
+        &id,
+        "ok",
+        Some(json!({ "volume_id": volume_id })),
+        None,
+    )
+    .await;
+    Ok(Json(
+        json!({ "group_id": id, "volume_id": volume_id, "removed": true }),
+    ))
+}
+
+#[derive(Debug, Deserialize)]
 pub(crate) struct GroupSnapBody {
     name: String,
 }

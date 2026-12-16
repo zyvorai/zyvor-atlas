@@ -9,6 +9,10 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Added (consistency groups: add and remove members)
+
+- `POST /volume-groups/{id}/members` `{ volume_id }` and `DELETE /volume-groups/{id}/members/{volume_id}` (admin only, audited as `volume_group.member.add` / `.remove`) change a group's members after creation; the console's group drawer gets an Add member select and a per-member Remove with confirmation. Create's rules apply (direct RBD image, one group per volume). Changes are refused with 409 while the group has snapshots, and the last member cannot be removed. Not in `atlasctl` or MCP yet.
+
 ### Documentation (who may scrape `/metrics`)
 
 - `docs/API.md` and `deploy/observability/README.md` now state that `GET /metrics` takes only an operator-or-higher platform token (role `operator`/`admin`, `tenant_id` `global`) or the bootstrap admin token; viewer, tenant-confined and MCP-scoped tokens get 403. They show how to mint a scrape token with `POST /auth/tokens` (`subject`, `role`, `tenant_id`, `ttl_secs`). The shipped scrape job is unchanged.
