@@ -21,7 +21,7 @@ custom_edit_url: "https://github.com/zyvorai/zyvor-atlas/edit/main/docs/API.md"
 > caller is confined to its own tenant: `ListVolumes`, `GetVolume`, `ListVolumesByOwner`, `ListSnapshots`,
 > `ListBuckets` and `ListTenants` return only that tenant's rows, `GetVolume`, `ExpandVolume` and
 > `CreateSnapshot` answer `not_found` for another tenant's volume, and `CreateVolume` for another tenant is
-> `permission_denied`. `ListClusters` returns a tenant-confined caller only the clusters that hold its volumes, like `GET /clusters`. gRPC `ListPools` and `GetMetricsSummary` are not yet tenant-filtered, unlike REST `GET /pools` and `GET /metrics/summary`; alerts and jobs are not tenant-filtered on gRPC either.
+> `permission_denied`. `ListClusters` returns a tenant-confined caller only the clusters that hold its volumes, like `GET /clusters`. `ListPools` returns only the pools of those clusters, like `GET /pools`, and `GetMetricsSummary` returns the tenant's own volume, snapshot, bucket and backup counts with the shared-infrastructure figures (capacity, pools, I/O, recovery) at 0, like `GET /metrics/summary`. `ListJobs`, `GetJob`, `WatchJob` and `ListSchedules` are confined to the caller's tenant, and `ListAlerts` shows a tenant its own alerts plus the shared-infrastructure ones, exactly as `GET /alerts` does. The platform `global` tenant and admins are unconfined.
 > Server reflection is enabled, so:
 > `grpcurl -plaintext <host>:5111 list` and `grpcurl -plaintext <host>:5111 atlas.v1.AtlasStorage/ListPools`.
 > The proto is at `crates/atlas-gateway/proto/atlas.proto`. Product ownership conventions: [PRODUCTS.md](../core-concepts/products.md).
