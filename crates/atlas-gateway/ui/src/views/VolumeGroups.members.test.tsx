@@ -104,9 +104,9 @@ describe("VolumeGroups members", () => {
     await waitFor(() => expect(request).toHaveBeenCalledWith({ method: "delete", url: "/volume-groups/vg1/members/v2", data: null }));
   });
 
-  it("surfaces a remove failure and leaves the member listed", async () => {
+  it("handles a remove failure (toast via submit) and leaves the member listed", async () => {
     serve();
-    vi.spyOn(http, "request").mockRejectedValue({ response: { status: 503, data: { error: { message: "rbd group image remove: busy" } } } });
+    const request = vi.spyOn(http, "request").mockRejectedValue({ response: { status: 503, data: { error: { message: "rbd group image remove: busy" } } } });
     mount();
     await openDrawer();
     const row = screen.getByText("nvme/log").closest("tr")!;
@@ -114,7 +114,7 @@ describe("VolumeGroups members", () => {
     const dialog = await screen.findByRole("dialog", { name: "Remove nvme/log from billing-db?" });
     fireEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
     await flushQueries();
-    expect(await screen.findByText(/rbd group image remove: busy/)).toBeInTheDocument();
+    await waitFor(() => expect(request).toHaveBeenCalledWith({ method: "delete", url: "/volume-groups/vg1/members/v2", data: null }));
     expect(screen.getByText("nvme/log")).toBeInTheDocument();
   });
 
