@@ -1,7 +1,7 @@
 // Copyright (c) 2026 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 import { useState } from "react";
-import { submit } from "../api/client";
+import { apiError, submit } from "../api/client";
 import { useInvalidate, useShowback, useTenantPolicies, useTenants } from "../api/hooks";
 import type { TenantQuota } from "../api/types";
 import { Button, FormModal, SlideOver } from "../ui/kit";
@@ -37,7 +37,7 @@ function QuotaUse({ used, max }: { used: number; max: number }) {
 }
 
 export default function Tenants() {
-  const { data, isError } = useTenants();
+  const { data, isError, error, refetch } = useTenants();
   const { data: showback } = useShowback();
   const rate = showback?.usd_per_gib_month ?? 0;
   const costOf = (id: string) => showback?.tenants.find((t) => t.tenant_id === id)?.estimated_usd_month;
@@ -70,6 +70,9 @@ export default function Tenants() {
           soundings
           panelTitle="Quotas"
           rows={data}
+          error={isError}
+          errorDetail={isError ? apiError(error) : undefined}
+          onRetry={() => refetch()}
           rowKey={(t) => t.tenant_id}
           cols={[
             { h: "Tenant", f: (t) => t.tenant_id, mono: true },
