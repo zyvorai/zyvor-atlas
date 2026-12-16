@@ -186,7 +186,11 @@ async fn metrics_and_infrastructure_reads_are_confined() {
     };
 
     // /metrics/summary: a tenant viewer gets a 200 with its own counts and no fleet figures.
-    let r = status(format!("{base}/metrics/summary"), token("viewer", "tenant-a")).await;
+    let r = status(
+        format!("{base}/metrics/summary"),
+        token("viewer", "tenant-a"),
+    )
+    .await;
     assert_eq!(r.status(), 200);
     let v: serde_json::Value = r.json().await.unwrap();
     assert_eq!(v["volumes"], 2);
@@ -194,11 +198,14 @@ async fn metrics_and_infrastructure_reads_are_confined() {
     assert_eq!(v["raw_capacity_bytes"], 0);
     assert_eq!(v["pools"], 0);
     // A tenant with nothing sees zero clusters.
-    let v: serde_json::Value = status(format!("{base}/metrics/summary"), token("viewer", "tenant-c"))
-        .await
-        .json()
-        .await
-        .unwrap();
+    let v: serde_json::Value = status(
+        format!("{base}/metrics/summary"),
+        token("viewer", "tenant-c"),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
     assert_eq!(v["volumes"], 0);
     assert_eq!(v["clusters"], 0);
     // A platform viewer still sees the fleet.
@@ -211,11 +218,14 @@ async fn metrics_and_infrastructure_reads_are_confined() {
     assert_eq!(v["raw_capacity_bytes"], 1000);
 
     // /metrics/history and /metrics/forecast: empty for a tenant, real for the platform.
-    let h: serde_json::Value = status(format!("{base}/metrics/history"), token("viewer", "tenant-a"))
-        .await
-        .json()
-        .await
-        .unwrap();
+    let h: serde_json::Value = status(
+        format!("{base}/metrics/history"),
+        token("viewer", "tenant-a"),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
     assert_eq!(h.as_array().unwrap().len(), 0);
     let h: serde_json::Value = status(format!("{base}/metrics/history"), token("viewer", "global"))
         .await
@@ -223,18 +233,24 @@ async fn metrics_and_infrastructure_reads_are_confined() {
         .await
         .unwrap();
     assert_eq!(h.as_array().unwrap().len(), 1);
-    let f: serde_json::Value = status(format!("{base}/metrics/forecast"), token("viewer", "tenant-a"))
-        .await
-        .json()
-        .await
-        .unwrap();
+    let f: serde_json::Value = status(
+        format!("{base}/metrics/forecast"),
+        token("viewer", "tenant-a"),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
     assert_eq!(f["samples"], 0);
     assert_eq!(f["raw_capacity_bytes"], 0);
-    let f: serde_json::Value = status(format!("{base}/metrics/forecast"), token("viewer", "global"))
-        .await
-        .json()
-        .await
-        .unwrap();
+    let f: serde_json::Value = status(
+        format!("{base}/metrics/forecast"),
+        token("viewer", "global"),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
     assert_eq!(f["samples"], 1);
 
     // Platform-only reads: a tenant token (even an operator) gets 403, the platform is let in.

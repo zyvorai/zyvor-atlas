@@ -1580,14 +1580,12 @@ pub async fn metrics_summary(pool: &AnyPool) -> Result<serde_json::Value> {
 /// one of its volumes. Capacity, pool, client I/O and recovery figures describe shared
 /// infrastructure and are reported as zero ("not surveyed"), so the same page renders without them.
 pub async fn metrics_summary_for_tenant(pool: &AnyPool, tenant: &str) -> Result<serde_json::Value> {
-    async fn count(pool: &AnyPool, table: &str, tenant: &str) -> i64 {
-        sqlx::query_scalar(&format!(
-            "SELECT COUNT(*) FROM {table} WHERE tenant_id = $1"
-        ))
-        .bind(tenant)
-        .fetch_one(pool)
-        .await
-        .unwrap_or(0)
+    async fn count(pool: &AnyPool, sql: &'static str, tenant: &str) -> i64 {
+        sqlx::query_scalar(sql)
+            .bind(tenant)
+            .fetch_one(pool)
+            .await
+            .unwrap_or(0)
     }
     let clusters = fleet(pool, Some(tenant)).await?.len() as i64;
     Ok(serde_json::json!({
@@ -1597,10 +1595,10 @@ pub async fn metrics_summary_for_tenant(pool: &AnyPool, tenant: &str) -> Result<
         "used_capacity_percent": 0.0,
         "clusters": clusters,
         "pools": 0,
-        "volumes": count(pool, "storage_volumes", tenant).await,
-        "snapshots": count(pool, "storage_snapshots", tenant).await,
-        "buckets": count(pool, "storage_buckets", tenant).await,
-        "backups": count(pool, "storage_backups", tenant).await,
+        "volumes": count(pool, "SELECT COUNT(*) FROM storage_volumes WHERE tenant_id = $1", tenant).await,
+        "snapshots": count(pool, "SELECT COUNT(*) FROM storage_snapshots WHERE tenant_id = $1", tenant).await,
+        "buckets": count(pool, "SELECT COUNT(*) FROM storage_buckets WHERE tenant_id = $1", tenant).await,
+        "backups": count(pool, "SELECT COUNT(*) FROM storage_backups WHERE tenant_id = $1", tenant).await,
         "client_io": {
             "read_ops_total": 0.0,
             "write_ops_total": 0.0,
