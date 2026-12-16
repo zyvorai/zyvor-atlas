@@ -21,7 +21,7 @@ custom_edit_url: "https://github.com/zyvorai/zyvor-atlas/edit/main/docs/API.md"
 > caller is confined to its own tenant: `ListVolumes`, `GetVolume`, `ListVolumesByOwner`, `ListSnapshots`,
 > `ListBuckets` and `ListTenants` return only that tenant's rows, `GetVolume`, `ExpandVolume` and
 > `CreateSnapshot` answer `not_found` for another tenant's volume, and `CreateVolume` for another tenant is
-> `permission_denied`. Pools, alerts, metrics and jobs are not tenant-filtered (nor on REST). `ListClusters` is not yet confined, unlike `GET /clusters`.
+> `permission_denied`. `ListClusters` returns a tenant-confined caller only the clusters that hold its volumes, like `GET /clusters`. gRPC `ListPools` and `GetMetricsSummary` are not yet tenant-filtered, unlike REST `GET /pools` and `GET /metrics/summary`; alerts and jobs are not tenant-filtered on gRPC either.
 > Server reflection is enabled, so:
 > `grpcurl -plaintext <host>:5111 list` and `grpcurl -plaintext <host>:5111 atlas.v1.AtlasStorage/ListPools`.
 > The proto is at `crates/atlas-gateway/proto/atlas.proto`. Product ownership conventions: [PRODUCTS.md](../core-concepts/products.md).
@@ -86,6 +86,8 @@ jobs by state and backend breakdown:
 ```
 
 ### `GET /metrics`
+
+**Access:** Requires an operator-or-higher platform token; tenant-confined tokens and viewers get 403.
 Prometheus text exposition of Atlas's own gauges. Unlike `/health`, it needs a bearer token when
 authentication is on.
 
@@ -95,7 +97,7 @@ Unified activity feed (audit + jobs + alerts). Optional `?limit=`.
 ## Backends
 
 ### `GET /api/atlas/v1/backends`
-List registered backends.
+List registered backends. Operator role. A tenant-confined operator sees only the backends holding its own volumes; a tenant viewer is refused. `connection_ref` is returned to admins only (other roles see `null`). `GET /backends/summary` (per-backend counts and capacity) is refused to any tenant-confined actor.
 ```json
 [{ "id": "bkd_ceph_lab", "name": "zyvor-ceph-lab", "backend_type": "ceph",
    "mode": "managed_rook", "status": "active",
@@ -166,6 +168,8 @@ volumes, `volumes` counts that tenant's volumes, and `open_alerts` is `null`.
 Returns the backend's capability flags for that cluster.
 
 ### `GET /api/atlas/v1/native/health`
+
+**Access:** Any platform role; a tenant-confined token gets 403.
 Health and limits of the atlas-native cluster (any role, read-only). The gateway probes every
 configured node on its own (`/readyz`, `/v1/status`, `/metrics`; no failover, so a dead node
 shows as dead) and returns one report. `404` with "the atlas-native backend is not enabled" when
@@ -196,15 +200,21 @@ filesystems the gateway can list (`null` with `filesystems_error` when listing f
 `atlasctl native-health`; MCP: `native_health` (operator).
 
 ### `GET /api/atlas/v1/nodes`
+
+**Access:** Platform tokens only (operator role where noted); a tenant-confined token gets 403.
 Storage nodes (derived from distinct OSD hosts in the MVP): `[{ "host": "node01" }]`.
 
 ### `GET /api/atlas/v1/osds`
+
+**Access:** Platform tokens only (operator role where noted); a tenant-confined token gets 403.
 ```json
 [{ "id": 0, "cluster_id": "cls_5ace73d1-...", "up": true, "in_cluster": true,
    "device_class": "hdd", "host": null, "used_bytes": null, "capacity_bytes": null }]
 ```
 
 ### `GET /api/atlas/v1/ceph/devices`
+
+**Access:** Operator role and a platform token; a tenant-confined token gets 403.
 The drives Ceph tracks (`ceph device ls`: device id, host and path, the OSD daemons on it, and its life
 expectancy window), plus a `summary` listing the drives Ceph predicts will fail within 90 days (`at_risk`,
 with `already_due` once the window has passed). A drive with no prediction is not known to be healthy, only
@@ -212,6 +222,8 @@ not known to be failing: predictions need Ceph's device-health module to be on a
 Read-only.
 
 ### `GET /api/atlas/v1/pools`
+
+**Access:** A tenant-confined caller sees only the pools of clusters that hold its volumes (the `GET /clusters` rule).
 Filters: `?backend=&kind=` (kind in rbd|cephfs_data|cephfs_metadata|rgw|nfs_export|other).
 ```json
 [{ "id": "pool_1", "cluster_id": "cls_5ace73d1-...", "name": "rbd-nvme-prod",
@@ -237,6 +249,8 @@ Filters: `?state=&tenant=&backend=&kind=` (kind in block|filesystem|object).
 From the CLI, `atlasctl volumes|snapshots|jobs` take `--limit` (1 to 1000) and `--offset` (`jobs` also `--state`); the list stays JSON on stdout and a `showing N of TOTAL` line from `X-Total-Count` goes to stderr, so pipes keep working. The Rust client (`atlas-client`) has `list_volumes_page`, `list_snapshots_page` and `list_jobs_page`, which take a `ListPage { limit, offset }` and return `Paged { items, total }`. The MCP tools `list_volumes`, `list_snapshots`, `list_jobs` and `list_buckets` accept the same `limit`/`offset` (`list_jobs` also `state`): without them the plain array comes back as before; with either, the result is `{total, limit, offset, items}`, where `total` is counted after tenant scoping. A bad value is an MCP `invalid_params` error, the counterpart of the REST 400. As on REST, `list_jobs`'s total is the true number of matching jobs. `limit` in the result is the effective page size: with only an `offset`, it is the default (100 for `list_jobs`, 1000 for the others).
 
 ### `GET /api/atlas/v1/metrics/summary`
+
+**Access:** A tenant-confined caller gets only its own volume, snapshot, bucket and backup counts; capacity, pools, client I/O and recovery read as 0.
 Aggregate capacity across clusters (PDF §13.2 overview cards).
 ```json
 { "raw_capacity_bytes": 1000204886016, "used_capacity_bytes": 27631616,
@@ -244,6 +258,8 @@ Aggregate capacity across clusters (PDF §13.2 overview cards).
 ```
 
 ### `GET /api/atlas/v1/metrics/ceph[?prefix=ceph_osd]`
+
+**Access:** Platform tokens only.
 Latest Ceph metrics scraped from the mgr Prometheus module (PDF §15.1). A curated whitelist
 (capacity, OSD up/in/latency, pool usage, pg, health), latest value per (name, labels).
 ```json
@@ -264,6 +280,8 @@ approaching (80/95%)**. Filter by `state` (`open`/`resolved`). Records also carr
 ```
 
 ### `POST /api/atlas/v1/alerts/evaluate`
+
+**Access:** Operator role required. A tenant-confined caller is told only its own open-alert count, not the fleet's.
 Run the alert rules on demand (also runs every `ATLAS_MONITOR_INTERVAL_SECS`).
 ```json
 { "evaluated": true, "open_alerts": 1 }
@@ -431,12 +449,14 @@ right image.
 
 - `POST /api/atlas/v1/rbd-images {name, size_bytes, pool?}` — `rbd create`; records a volume row
   (no PVC). `202 + job id`. `atlasctl create-rbd-image`.
-- `GET /api/atlas/v1/rbd-images[?pool=]` — list RBD images (from inventory).
+- `GET /api/atlas/v1/rbd-images[?pool=]` — list RBD images (from inventory). A tenant-confined caller sees
+  only the images of its own volumes; platform operators and admins see the whole pool.
 - `DELETE /api/atlas/v1/rbd-images/{pool}/{image}` — `rbd rm`; `202 + job id`.
 - `POST /api/atlas/v1/rbd-images/{pool}/{image}/clone {name, snap?}` — snapshot + protect the base,
   `rbd clone` a COW copy (golden-image → per-VM workflow). `202 + job id`.
 - `GET /api/atlas/v1/rbd-images/{pool}/{image}/snapshots` · `POST .../snapshots {name}` — list / take
-  a raw RBD snapshot.
+  a raw RBD snapshot. Listing is `404` for an image that is not one of the caller's own volumes (platform
+  operators and admins may list any image).
 - `POST /api/atlas/v1/rbd-images/{pool}/{image}/rollback {snap}` — `rbd snap rollback`.
 - `DELETE /api/atlas/v1/rbd-images/{pool}/{image}/snapshots/{snap}` — unprotect + `rbd snap rm`
   (idempotent: an already-unprotected snap is treated as success).
@@ -753,6 +773,8 @@ catalog — precedence: request-pinned `kubernetes.storage_class` › tenant ove
 ## Live Kubernetes (served straight from the cluster)
 
 ### `GET /api/atlas/v1/storage-classes`
+
+**Access:** Operator role and a platform token; a tenant-confined token gets 403.
 Ceph-backed classes are tagged `is_ceph: true` (PDF §7.1). `502 DRIVER_ERROR` if no cluster.
 ```json
 [{ "name": "zyvor-rbd-prod", "provisioner": "rook-ceph.rbd.csi.ceph.com",
@@ -763,7 +785,8 @@ Ceph-backed classes are tagged `is_ceph: true` (PDF §7.1). `502 DRIVER_ERROR` i
 ```
 
 ### `GET /api/atlas/v1/kubernetes/pvcs` · `GET /api/atlas/v1/kubernetes/pvs`
-Live PVC/PV listings (namespace/phase/storage class/capacity/csi driver).
+Live PVC/PV listings (namespace/phase/storage class/capacity/csi driver). Cluster-wide, so
+platform-operator only: `403` for a viewer and for a tenant-confined token.
 
 ## Rook integration
 
@@ -772,6 +795,8 @@ alongside the `ceph`/`rbd` CLI path (`ATLAS_ROOK_NAMESPACE`/`ATLAS_ROOK_CLUSTER_
 default `rook-ceph`). `404` if no k8s driver is attached.
 
 ### `GET /api/atlas/v1/ceph/rook-status`
+
+**Access:** Operator role and a platform token; a tenant-confined token gets 403.
 Raw CR view: `CephCluster` phase/health plus every `CephBlockPool`/`CephFilesystem`/
 `CephObjectStore`'s name and phase.
 ```json
