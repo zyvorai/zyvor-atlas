@@ -283,6 +283,7 @@ pub(crate) async fn get_capacity_forecast(
     axum::extract::Query(q): axum::extract::Query<ClusterQuery>,
 ) -> AppResult<Json<Value>> {
     crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
+    super::util::require_platform(&s, &actor, "read the cluster-wide capacity forecast")?;
     let minutes = q.minutes.unwrap_or(10_080).clamp(60, 43_200);
     let rows = atlas_inventory::metrics::history(&s.pool, minutes).await?;
     let mut samples = Vec::new();

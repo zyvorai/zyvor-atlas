@@ -67,6 +67,7 @@ pub(crate) async fn native_reduction(
     Extension(actor): Extension<Actor>,
 ) -> AppResult<Json<Value>> {
     crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
+    super::util::require_platform(&s, &actor, "read the atlas-native data reduction")?;
     let driver = s
         .drivers
         .get(NATIVE_BACKEND_ID)

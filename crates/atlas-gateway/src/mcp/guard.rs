@@ -52,6 +52,15 @@ const ENUMERATING_TOOLS: &[&str] = &[
     "list_clusters",
     "cluster_health",
     "list_backends",
+    "metrics_summary",
+    "metrics_forecast",
+    "io_risk",
+    "io_ai",
+    "io_gpu",
+    "detect_anomalies",
+    "native_health",
+    "native_reduction",
+    "upgrade_preflight",
     "list_backups",
     "list_schedules",
     "protection_status",
@@ -451,6 +460,19 @@ mod tests {
         assert!(check_scope(&s, "list_volumes", None).is_err());
         assert!(check_scope(&s, "list_jobs", None).is_err());
         assert!(check_scope(&s, "list_clusters", None).is_err());
+        for t in [
+            "metrics_summary",
+            "metrics_forecast",
+            "io_risk",
+            "io_ai",
+            "io_gpu",
+            "detect_anomalies",
+            "native_health",
+            "native_reduction",
+            "upgrade_preflight",
+        ] {
+            assert!(check_scope(&s, t, None).is_err(), "{t}");
+        }
         assert!(check_scope(&s, "cluster_health", args(json!({ "id": "c1" })).as_ref()).is_err());
         assert!(check_scope(&s, "list_alerts", None).is_err());
         assert!(check_scope(&s, "list_buckets", None).is_err());

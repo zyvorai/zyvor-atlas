@@ -393,12 +393,17 @@ impl AtlasMcp {
         Ok(ToolJson(json!(alerts)))
     }
 
-    #[tool(description = "Aggregate capacity/pool/volume metrics across every cluster.")]
-    async fn metrics_summary(&self) -> Result<ToolJson<Value>, McpError> {
-        let summary = atlas_inventory::metrics_summary(&self.state.pool)
-            .await
-            .map_err(internal_error)?;
-        Ok(ToolJson(summary))
+    #[tool(
+        description = "Aggregate capacity/pool/volume metrics across every cluster. A tenant-bound \
+                        token gets only counts of its own volumes, snapshots, buckets and backups; \
+                        shared-infrastructure figures read as zero."
+    )]
+    async fn metrics_summary(
+        &self,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ToolJson<Value>, McpError> {
+        let actor = actor_from(&context)?;
+        rest(observability::metrics_summary(State(self.state.clone()), Extension(actor)).await)
     }
 
     #[tool(
@@ -476,6 +481,8 @@ impl AtlasMcp {
         let actor = actor_from(&context)?;
         require_role(self.state.config.auth_required, &actor, ROLE_OPERATOR)
             .map_err(|e| McpError::invalid_request(e.to_string(), None))?;
+        crate::routes::util::require_platform(&self.state, &actor, "read the host I/O analysis")
+            .map_err(|e| McpError::invalid_request(e.to_string(), None))?;
         let view = match io_agent_from_env() {
             Some((url, timeout)) => fetch_io_risk(&url, timeout).await,
             None => io_unavailable("ATLAS_IO_AGENT_URL is not configured"),
@@ -498,6 +505,8 @@ impl AtlasMcp {
         let actor = actor_from(&context)?;
         require_role(self.state.config.auth_required, &actor, ROLE_OPERATOR)
             .map_err(|e| McpError::invalid_request(e.to_string(), None))?;
+        crate::routes::util::require_platform(&self.state, &actor, "read the host I/O analysis")
+            .map_err(|e| McpError::invalid_request(e.to_string(), None))?;
         let view = match io_agent_from_env() {
             Some((url, timeout)) => fetch_io_ai(&url, timeout).await,
             None => io_ai_unavailable("ATLAS_IO_AGENT_URL is not configured"),
@@ -519,6 +528,8 @@ impl AtlasMcp {
     ) -> Result<ToolJson<Value>, McpError> {
         let actor = actor_from(&context)?;
         require_role(self.state.config.auth_required, &actor, ROLE_OPERATOR)
+            .map_err(|e| McpError::invalid_request(e.to_string(), None))?;
+        crate::routes::util::require_platform(&self.state, &actor, "read the host I/O analysis")
             .map_err(|e| McpError::invalid_request(e.to_string(), None))?;
         let view = match io_agent_from_env() {
             Some((url, timeout)) => fetch_io_gpu(&url, timeout).await,
