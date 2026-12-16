@@ -72,8 +72,11 @@ pub(crate) fn summarize_gateway(cr: &Value, pods: &[PodBrief]) -> Value {
 /// false when the cluster has no `CephNVMeOFGateway` CRD (Rook older than v1.19).
 pub(crate) async fn get_ceph_nvmeof(
     State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
     Query(q): Query<NvmeofParams>,
 ) -> AppResult<Json<Value>> {
+    crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
+    super::util::require_platform(&s, &actor, "read NVMe-oF gateways")?;
     let k8s = s.k8s.as_ref().ok_or_else(|| {
         AppError::Unavailable("no kubernetes cluster attached; cannot read Rook resources".into())
     })?;

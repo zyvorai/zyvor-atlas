@@ -13,8 +13,17 @@ use super::util::csv_field;
 use crate::auth::Actor;
 use crate::state::AppState;
 
-pub(crate) async fn metrics_summary(State(s): State<AppState>) -> AppResult<Json<Value>> {
-    Ok(Json(atlas_inventory::metrics_summary(&s.pool).await?))
+/// `GET /metrics/summary` — fleet capacity/I-O rollup. A tenant-confined caller gets the same shape
+/// computed from its own volumes, snapshots, buckets and backups, with the shared-infrastructure
+/// figures (capacity, pools, client I/O, recovery) zeroed, so the Overview still renders.
+pub(crate) async fn metrics_summary(
+    State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
+) -> AppResult<Json<Value>> {
+    Ok(Json(match super::util::confined_tenant(&s, &actor) {
+        Some(tenant) => atlas_inventory::metrics_summary_for_tenant(&s.pool, tenant).await?,
+        None => atlas_inventory::metrics_summary(&s.pool).await?,
+    }))
 }
 
 #[derive(Debug, Deserialize)]
@@ -23,10 +32,13 @@ pub(crate) struct MetricQuery {
 }
 
 /// `GET /metrics/ceph[?prefix=ceph_osd]` — latest Ceph metrics scraped from the mgr Prometheus module.
+/// Shared infrastructure: refused to a tenant-confined caller.
 pub(crate) async fn metrics_ceph(
     State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
     Query(q): Query<MetricQuery>,
 ) -> AppResult<Json<Value>> {
+    super::util::require_platform(&s, &actor, "read the Ceph metrics")?;
     Ok(Json(json!(
         atlas_inventory::metrics::list(&s.pool, q.prefix.as_deref()).await?
     )))
@@ -38,10 +50,16 @@ pub(crate) struct HistoryQuery {
 }
 
 /// `GET /metrics/history[?minutes=60]` — persisted capacity/IO/job time-series for trend charts.
+/// The series is fleet-wide, so a tenant-confined caller gets an empty one (the trend charts then
+/// fall back to their live samples) rather than the fleet's capacity and I/O history.
 pub(crate) async fn metrics_history(
     State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
     Query(q): Query<HistoryQuery>,
 ) -> AppResult<Json<Value>> {
+    if super::util::confined_tenant(&s, &actor).is_some() {
+        return Ok(Json(json!([])));
+    }
     let minutes = q.minutes.unwrap_or(60).clamp(1, 2880);
     Ok(Json(json!(
         atlas_inventory::metrics::history(&s.pool, minutes).await?
@@ -49,10 +67,23 @@ pub(crate) async fn metrics_history(
 }
 
 /// `GET /metrics/forecast[?minutes=1440]` — least-squares projection of days-until-full.
+/// Fleet-wide capacity; a tenant-confined caller gets the "no data" shape (no samples, no days to
+/// full) rather than the fleet's fill level.
 pub(crate) async fn metrics_forecast(
     State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
     Query(q): Query<HistoryQuery>,
 ) -> AppResult<Json<Value>> {
+    if super::util::confined_tenant(&s, &actor).is_some() {
+        return Ok(Json(json!({
+            "samples": 0,
+            "window_minutes": q.minutes.unwrap_or(1440).clamp(1, 20160),
+            "used_capacity_bytes": 0,
+            "raw_capacity_bytes": 0,
+            "growth_bytes_per_day": 0.0,
+            "days_to_full": null,
+        })));
+    }
     let minutes = q.minutes.unwrap_or(1440).clamp(1, 20160);
     Ok(Json(
         atlas_inventory::metrics::forecast(&s.pool, minutes).await?,
@@ -81,9 +112,20 @@ pub(crate) async fn list_alerts(
 }
 
 /// `POST /alerts/evaluate` — run the alert rules on demand (also runs on the monitor interval).
-pub(crate) async fn evaluate_alerts(State(s): State<AppState>) -> AppResult<Json<Value>> {
+/// Operator and above (it does fleet-wide work). The rules are global and idempotent, so a tenant
+/// operator may run them, but the open-alert count it gets back is its own alerts, not the fleet's.
+pub(crate) async fn evaluate_alerts(
+    State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
+) -> AppResult<Json<Value>> {
+    crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
     atlas_monitor::evaluate(&s.pool).await?;
-    let open = atlas_inventory::alerts::count_open(&s.pool).await?;
+    let open = match super::util::confined_tenant(&s, &actor) {
+        Some(t) => atlas_inventory::alerts::list_for(&s.pool, Some("open"), Some(t))
+            .await?
+            .len() as i64,
+        None => atlas_inventory::alerts::count_open(&s.pool).await?,
+    };
     Ok(Json(json!({ "evaluated": true, "open_alerts": open })))
 }
 

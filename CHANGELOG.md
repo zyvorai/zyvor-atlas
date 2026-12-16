@@ -9,6 +9,19 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Fixed (infrastructure reads were open to every signed-in token) - behaviour change
+
+A read-only audit found routes that took no actor, or checked a role but not the tenant, so a tenant viewer or operator could read platform infrastructure. They now follow the same rule as `GET /fleet`, `GET /clusters`, `GET /backends`:
+
+- **Platform operators only (403 to a tenant-confined token):** `GET /ceph/status`, `/ceph/osd-tree`, `/ceph/rook-status`, `/osds/ok-to-stop`, `/ceph/devices`, `/ceph/nvme`, `/ceph/nvmeof` (including its `namespace` override), `/ceph/osd-objectstore`, `/ceph/sizing`, `/ceph/pools`, `/ceph/filesystems`, `/ceph/object-stores`, `/ceph/nodes/{node}/devices`, `/dr/pools/{pool}/mirroring`, `/zfs/devices`, `/macos/devices`, `/macos/snapshots`, `/storage-classes`, `/capacity/forecast`, `/upgrade/preflight`, `/io/ai`, `/io/gpu`, `/ai/anomalies`, `/native/reduction`, and the Prometheus `GET /metrics` (the shipped scrape job uses the bootstrap admin token, so it is unaffected; a viewer or tenant token can no longer scrape).
+- **Platform tokens of any role (403 to a tenant-confined token):** `GET /ceph/df`, `/ceph/osd-df`, `/ceph/health-rollup`, `/nodes`, `/osds`, `/metrics/ceph`, `/io/heatmap`, `/native/health` (the dashboards and header read them).
+- **Confined instead of denied, so the Overview still renders:** `GET /pools` returns only the pools of clusters that hold the caller's volumes. `GET /metrics/summary` returns the tenant's own volume, snapshot, bucket and backup counts (capacity, pool, I/O and recovery figures read as 0), `/metrics/history` is `[]` and `/metrics/forecast` is the no-data shape.
+- **DR:** `GET /dr/peers` and `/dr/readiness` no longer return `bootstrap_secret_ref` below admin, nor the peer `cluster_fsid` to a tenant-confined caller. `GET /dr/status` is unchanged (the peer count is already visible by name through `/dr/peers`).
+- `POST /alerts/evaluate` now requires the operator role and tells a tenant-confined caller only its own open-alert count.
+- gRPC `ListClusters` returns a tenant-confined caller only the clusters holding its volumes.
+- **MCP:** `ceph_status`, `ceph_df`, `ceph_osd_tree`, `ceph_health_rollup`, `osd_ok_to_stop`, `list_osds`, `ceph_nvme`, `ceph_nvmeof`, `ceph_osd_objectstore`, `ceph_sizing`, `io_risk`, `io_ai`, `io_gpu`, `detect_anomalies`, `native_health`, `native_reduction` and `upgrade_preflight` refuse a tenant-bound token. `list_pools`, `metrics_summary` and `metrics_forecast` are confined like their REST routes. `list_pools`, `metrics_summary`, `metrics_forecast` and the infrastructure tools that return fleet-wide data (`io_*`, `detect_anomalies`, `native_*`, `upgrade_preflight`) join the tools a resource-scoped token may not call.
+- **Not yet covered:** gRPC `ListPools` and `GetMetricsSummary`, the advisor and incidents endpoints (they read fleet figures directly), and tenant-facing UI wording for the now-empty panels.
+
 ### Fixed (clusters were not tenant-confined) - behaviour change
 
 - `GET /clusters`, `GET /clusters/{id}/health`, `GET /clusters/{id}/capabilities` and the MCP tools `list_clusters` and `cluster_health` returned every cluster to any caller. A tenant-confined caller (a non-admin outside the `global` tenant) now sees only the clusters that hold its volumes, the rule `GET /fleet` uses, and gets 404 / "unknown cluster" for the rest. No new role is required, so viewers keep working; a tenant with no volumes sees an empty cluster list, so its UI cluster cards are empty. `list_clusters` and `cluster_health` are now refused to resource-scoped tokens like the other whole-inventory tools. gRPC `ListClusters` is unchanged.

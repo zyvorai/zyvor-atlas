@@ -139,8 +139,11 @@ fn parse_osd_ids(raw: &str) -> AppResult<Vec<i64>> {
 /// down for maintenance; `ok_to_stop: false` comes with Ceph's PG counts and reason.
 pub(crate) async fn osds_ok_to_stop(
     State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
     Query(q): Query<OkToStopQuery>,
 ) -> AppResult<Json<Value>> {
+    crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
+    super::util::require_platform(&s, &actor, "check whether OSDs can stop")?;
     let ids = parse_osd_ids(q.ids.as_deref().unwrap_or(""))?;
     let driver = s
         .driver_for(super::util::CEPH_BACKEND_ID)
@@ -307,6 +310,7 @@ pub(crate) async fn upgrade_preflight(
     Extension(actor): Extension<Actor>,
 ) -> AppResult<Json<Value>> {
     crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
+    super::util::require_platform(&s, &actor, "run the upgrade pre-flight")?;
     let mut checks: Vec<Value> = Vec::new();
     let mut blockers: Vec<String> = Vec::new();
     let mut add = |name: &str, ok: bool, detail: String, blocker: Option<String>| {

@@ -576,12 +576,13 @@ pub(crate) fn report(raw: &Value) -> AppResult<Value> {
 }
 
 /// `GET /native/health` — per-node and per-group health and the limits of the atlas-native
-/// cluster. Read-only; any role. 404 when the atlas-native backend is not enabled.
+/// cluster. Read-only; any platform role (refused to a tenant-confined caller). 404 when the atlas-native backend is not enabled.
 pub(crate) async fn native_health(
     State(s): State<AppState>,
     Extension(actor): Extension<Actor>,
 ) -> AppResult<Json<Value>> {
     crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_VIEWER)?;
+    super::util::require_platform(&s, &actor, "read the atlas-native cluster health")?;
     let driver = s.drivers.get(NATIVE_BACKEND_ID).ok_or_else(|| {
         AppError::NotFound(
             "the atlas-native backend is not enabled on this gateway (set ATLAS_NATIVE_ENABLE)"

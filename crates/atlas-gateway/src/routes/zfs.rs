@@ -108,7 +108,12 @@ const FAKE_FIXTURE_DEVICE: &str = "/dev/vdz";
 /// instead of guessing a path blind. Advisory only: `POST /zfs/pools/from-device` re-runs the
 /// authoritative safety check itself against whatever's chosen. Local-host-only, same limitation
 /// as the rest of this driver — this can never see a disk on a different node.
-pub(crate) async fn list_zfs_devices(State(s): State<AppState>) -> AppResult<Json<Value>> {
+pub(crate) async fn list_zfs_devices(
+    State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
+) -> AppResult<Json<Value>> {
+    crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
+    super::util::require_platform(&s, &actor, "list the gateway host's disks")?;
     if s.config.zfs_driver_mode == atlas_common::config::DriverMode::Fake {
         return Ok(Json(json!([{
             "path": FAKE_FIXTURE_DEVICE,

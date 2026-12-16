@@ -283,6 +283,7 @@ pub(crate) async fn get_capacity_forecast(
     axum::extract::Query(q): axum::extract::Query<ClusterQuery>,
 ) -> AppResult<Json<Value>> {
     crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
+    super::util::require_platform(&s, &actor, "read the cluster-wide capacity forecast")?;
     let minutes = q.minutes.unwrap_or(10_080).clamp(60, 43_200);
     let rows = atlas_inventory::metrics::history(&s.pool, minutes).await?;
     let mut samples = Vec::new();
@@ -550,7 +551,8 @@ pub(crate) async fn get_dr_readiness(
         }
         p.drill_max_age_days = v;
     }
-    let peers = atlas_inventory::dr::list_peers(&s.pool).await?;
+    let mut peers = atlas_inventory::dr::list_peers(&s.pool).await?;
+    super::dr::redact_peers(&s, &actor, &mut peers);
     let mirrors =
         atlas_inventory::dr::list_mirrors_for(&s.pool, super::util::confined_tenant(&s, &actor))
             .await?;

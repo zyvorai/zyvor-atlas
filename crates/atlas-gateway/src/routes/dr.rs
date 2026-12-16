@@ -82,7 +82,27 @@ pub(crate) async fn list_dr_peers(
     Extension(actor): Extension<Actor>,
 ) -> AppResult<Json<Value>> {
     crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
-    Ok(Json(json!(atlas_inventory::dr::list_peers(&s.pool).await?)))
+    let mut peers = atlas_inventory::dr::list_peers(&s.pool).await?;
+    redact_peers(&s, &actor, &mut peers);
+    Ok(Json(json!(peers)))
+}
+
+/// Peers are shared: a tenant operator picks one when it enables mirroring, so it sees their names.
+/// What identifies the remote cluster is not its to see: the bootstrap secret reference goes to
+/// admins only, and the cluster fsid to platform (not tenant-confined) callers only.
+pub(crate) fn redact_peers(s: &AppState, actor: &Actor, peers: &mut [Value]) {
+    let hide_secret = s.config.auth_required && actor.level() < crate::auth::ROLE_ADMIN;
+    let hide_fsid = confined_tenant(s, actor).is_some();
+    for p in peers {
+        if let Some(o) = p.as_object_mut() {
+            if hide_secret {
+                o.insert("bootstrap_secret_ref".into(), Value::Null);
+            }
+            if hide_fsid {
+                o.insert("cluster_fsid".into(), Value::Null);
+            }
+        }
+    }
 }
 
 pub(crate) async fn list_dr_mirrors(
@@ -200,6 +220,7 @@ pub(crate) async fn get_pool_mirroring(
     Path(rbd_pool): Path<String>,
 ) -> AppResult<Json<Value>> {
     crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
+    super::util::require_platform(&s, &actor, "read a Ceph pool's mirroring configuration")?;
     if !valid_pool_name(&rbd_pool) {
         return Err(AppError::Validation("invalid pool name".into()));
     }

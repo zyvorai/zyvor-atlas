@@ -4,7 +4,7 @@
 //! its device-health module holds (`ceph device get-health-metrics`). Read-only. A drive Ceph has
 //! not scraped is reported without metrics, never as healthy.
 
-use axum::{extract::State, Json};
+use axum::{extract::State, Extension, Json};
 use serde_json::{json, Value};
 
 use atlas_common::{AppError, AppResult};
@@ -166,7 +166,12 @@ pub(crate) async fn attention(s: &AppState) -> Vec<String> {
 }
 
 /// `GET /ceph/nvme` — NVMe wear and health per drive, from Ceph's device-health scrapes.
-pub(crate) async fn get_ceph_nvme(State(s): State<AppState>) -> AppResult<Json<Value>> {
+pub(crate) async fn get_ceph_nvme(
+    State(s): State<AppState>,
+    Extension(actor): Extension<crate::auth::Actor>,
+) -> AppResult<Json<Value>> {
+    crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
+    super::util::require_platform(&s, &actor, "read Ceph NVMe health")?;
     let d = s
         .driver_for(CEPH_BACKEND_ID)
         .ok_or_else(|| AppError::Driver("no ceph driver".into()))?;
