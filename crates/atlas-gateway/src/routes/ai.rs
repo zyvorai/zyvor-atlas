@@ -360,15 +360,28 @@ pub(crate) async fn compute_advisor(
         )));
     }
 
-    let metrics = atlas_inventory::metrics_summary(&s.pool).await?;
-    let forecast = atlas_inventory::metrics::forecast(&s.pool, 20_160).await?;
+    // A tenant-confined operator is assessed only on what is its own: its open alerts, the failed
+    // jobs of its tenant and its volumes. Capacity, forecast, recovery, NVMe/sizing and host I/O
+    // describe shared infrastructure and are left out (zero / empty), like `GET /metrics/summary`.
     let tenant = super::util::confined_tenant(s, actor);
-    let alerts = atlas_inventory::alerts::list_for(&s.pool, Some("open"), tenant).await?;
-    let failed_jobs_15m = recent_failed_jobs(&s.pool).await?;
+    let (metrics, forecast) = match tenant {
+        Some(t) => (
+            atlas_inventory::metrics_summary_for_tenant(&s.pool, t).await?,
+            json!({}),
+        ),
+        None => (
+            atlas_inventory::metrics_summary(&s.pool).await?,
+            atlas_inventory::metrics::forecast(&s.pool, 20_160).await?,
+        ),
+    };
+    let alerts = own_open_alerts(&s.pool, tenant).await?;
+    let failed_jobs_15m = recent_failed_jobs(&s.pool, tenant).await?;
 
     let mut evidence = build_evidence(&metrics, &forecast, &alerts, failed_jobs_15m);
-    evidence.nvme_attention = super::ceph_nvme::attention(s).await;
-    evidence.sizing_attention = super::ceph_sizing::attention(s).await;
+    if tenant.is_none() {
+        evidence.nvme_attention = super::ceph_nvme::attention(s).await;
+        evidence.sizing_attention = super::ceph_sizing::attention(s).await;
+    }
     if let Some(alert) = pick_silence_alert(&alerts) {
         evidence.silence_alert_id = Some(alert.id.clone());
     }
@@ -385,8 +398,14 @@ pub(crate) async fn compute_advisor(
     let risk_level = risk_level(risk_score);
     let local_summary = local_summary(risk_level, &evidence, question);
     let mut warnings = Vec::new();
-    let io_risk = match io_agent_from_env() {
-        Some((url, timeout)) => Some(fetch_io_risk(&url, timeout).await),
+    // The atlas-io agent reports on the platform's hosts and devices: platform callers only.
+    let io_agent = if tenant.is_none() {
+        io_agent_from_env()
+    } else {
+        None
+    };
+    let io_risk = match &io_agent {
+        Some((url, timeout)) => Some(fetch_io_risk(url, *timeout).await),
         None => None,
     };
     if let Some(v) = &io_risk {
@@ -404,8 +423,8 @@ pub(crate) async fn compute_advisor(
         }
     }
 
-    let io_ai = match io_agent_from_env() {
-        Some((url, timeout)) => Some(fetch_io_ai(&url, timeout).await),
+    let io_ai = match &io_agent {
+        Some((url, timeout)) => Some(fetch_io_ai(url, *timeout).await),
         None => None,
     };
     if let Some(v) = &io_ai {
@@ -417,8 +436,8 @@ pub(crate) async fn compute_advisor(
         }
     }
 
-    let io_gpu = match io_agent_from_env() {
-        Some((url, timeout)) => Some(fetch_io_gpu(&url, timeout).await),
+    let io_gpu = match &io_agent {
+        Some((url, timeout)) => Some(fetch_io_gpu(url, *timeout).await),
         None => None,
     };
     if let Some(v) = &io_gpu {
@@ -966,8 +985,8 @@ pub(crate) async fn compute_incidents(
 ) -> AppResult<IncidentsResponse> {
     crate::auth::require_role(s.config.auth_required, actor, crate::auth::ROLE_OPERATOR)?;
     let tenant = super::util::confined_tenant(s, actor);
-    let alerts = atlas_inventory::alerts::list_for(&s.pool, Some("open"), tenant).await?;
-    let failed_jobs_15m = recent_failed_jobs(&s.pool).await?;
+    let alerts = own_open_alerts(&s.pool, tenant).await?;
+    let failed_jobs_15m = recent_failed_jobs(&s.pool, tenant).await?;
     let incidents = correlate_incidents(&alerts, failed_jobs_15m);
 
     let (narrative_mode, narrative) = if incidents.is_empty() {
@@ -1021,7 +1040,7 @@ pub(crate) async fn compute_what_if(
     let forecast = atlas_inventory::metrics::forecast(&s.pool, 20_160).await?;
     let tenant = super::util::confined_tenant(s, actor);
     let alerts = atlas_inventory::alerts::list_for(&s.pool, Some("open"), tenant).await?;
-    let failed_jobs = recent_failed_jobs(&s.pool).await?;
+    let failed_jobs = recent_failed_jobs(&s.pool, tenant).await?;
     let baseline_evidence = build_evidence(&metrics, &forecast, &alerts, failed_jobs);
     let (baseline_score, _) = assess(&baseline_evidence);
     let (projected_evidence, assumptions) =
@@ -1083,12 +1102,36 @@ pub(crate) async fn compute_what_if(
     Ok(response)
 }
 
-async fn recent_failed_jobs(pool: &sqlx::AnyPool) -> AppResult<i64> {
+/// Open alerts for the advisor and incident views. `GET /alerts` shows every tenant the alerts about
+/// shared infrastructure (clusters, pools, OSDs, the job-failure rollup); those name clusters and
+/// describe the platform, so a tenant-confined caller's advisor and incidents keep only the alerts
+/// about resources it owns.
+async fn own_open_alerts(
+    pool: &sqlx::AnyPool,
+    tenant: Option<&str>,
+) -> AppResult<Vec<AlertRecord>> {
+    let mut alerts = atlas_inventory::alerts::list_for(pool, Some("open"), tenant).await?;
+    if tenant.is_some() {
+        alerts.retain(|a| {
+            matches!(
+                a.resource_type.as_str(),
+                "volume" | "snapshot" | "bucket" | "cdc_stream" | "job" | "tenant"
+            )
+        });
+    }
+    Ok(alerts)
+}
+
+/// Jobs that failed in the last 15 minutes; a tenant-confined caller counts only its own tenant's.
+async fn recent_failed_jobs(pool: &sqlx::AnyPool, tenant: Option<&str>) -> AppResult<i64> {
     let since = atlas_inventory::now_rfc3339(chrono::Utc::now() - chrono::Duration::minutes(15));
     let row = sqlx::query(
-        "SELECT COUNT(*) AS n FROM storage_jobs WHERE state='failed' AND updated_at >= $1",
+        "SELECT COUNT(*) AS n FROM storage_jobs
+         WHERE state='failed' AND updated_at >= $1 AND ($2 IS NULL OR tenant_id = $3)",
     )
     .bind(since)
+    .bind(tenant)
+    .bind(tenant)
     .fetch_one(pool)
     .await
     .map_err(|e| AppError::Database(e.to_string()))?
