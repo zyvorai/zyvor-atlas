@@ -107,11 +107,20 @@ fn admin(s: &AppState, actor: &Actor) -> AppResult<()> {
     crate::auth::require_role(s.config.auth_required, actor, crate::auth::ROLE_ADMIN)
 }
 
+/// Reads of a Mac's disks and snapshots: operator and above, and never a tenant-confined caller
+/// (they describe shared infrastructure; writes stay admin only).
+fn platform_operator(s: &AppState, actor: &Actor) -> AppResult<()> {
+    crate::auth::require_role(s.config.auth_required, actor, crate::auth::ROLE_OPERATOR)?;
+    super::util::require_platform(s, actor, "list a Mac's disks or snapshots")
+}
+
 /// `GET /macos/devices` — whole disks with `erase_refusal` (why Atlas would not erase it).
 pub(crate) async fn list_macos_devices(
-    State(_s): State<AppState>,
+    State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
     Query(q): Query<BackendQuery>,
 ) -> AppResult<Json<Value>> {
+    platform_operator(&s, &actor)?;
     let rows = ops(&q)?.1.devices().await.map_err(map_check)?;
     Ok(Json(json!(rows)))
 }
@@ -248,9 +257,11 @@ pub(crate) async fn resize_macos_container(
 
 /// `GET /macos/snapshots` — local snapshots of the Mac (dates). Not per volume: macOS cannot make those.
 pub(crate) async fn list_macos_snapshots(
-    State(_s): State<AppState>,
+    State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
     Query(q): Query<BackendQuery>,
 ) -> AppResult<Json<Value>> {
+    platform_operator(&s, &actor)?;
     let dates = ops(&q)?.1.list_local_snapshots().await.map_err(map_check)?;
     Ok(Json(json!(dates)))
 }

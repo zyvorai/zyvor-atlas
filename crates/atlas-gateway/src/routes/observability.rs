@@ -112,9 +112,20 @@ pub(crate) async fn list_alerts(
 }
 
 /// `POST /alerts/evaluate` — run the alert rules on demand (also runs on the monitor interval).
-pub(crate) async fn evaluate_alerts(State(s): State<AppState>) -> AppResult<Json<Value>> {
+/// Operator and above (it does fleet-wide work). The rules are global and idempotent, so a tenant
+/// operator may run them, but the open-alert count it gets back is its own alerts, not the fleet's.
+pub(crate) async fn evaluate_alerts(
+    State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
+) -> AppResult<Json<Value>> {
+    crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
     atlas_monitor::evaluate(&s.pool).await?;
-    let open = atlas_inventory::alerts::count_open(&s.pool).await?;
+    let open = match super::util::confined_tenant(&s, &actor) {
+        Some(t) => atlas_inventory::alerts::list_for(&s.pool, Some("open"), Some(t))
+            .await?
+            .len() as i64,
+        None => atlas_inventory::alerts::count_open(&s.pool).await?,
+    };
     Ok(Json(json!({ "evaluated": true, "open_alerts": open })))
 }
 
