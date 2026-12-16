@@ -9,6 +9,11 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Fixed (gRPC pools and metrics, Ops Advisor and incidents leaked fleet data) - behaviour change
+
+- gRPC `ListPools` returns a tenant-confined caller only the pools of the clusters that hold its volumes (the `GET /pools` rule), and `GetMetricsSummary` returns its own counts with capacity, pool, I/O and recovery figures at 0 (the `GET /metrics/summary` rule). Admins and the platform `global` tenant are unchanged. The gRPC alert, job, schedule, bucket and tenant lists were already confined; the note in `docs/API.md` saying otherwise was stale.
+- `POST /ai/advisor` and `GET /ai/incidents` (and the MCP tools `ops_advisor` and `list_incidents`) assessed a tenant operator on fleet figures: capacity, days-to-full, Ceph recovery, NVMe and sizing findings, the atlas-io host analysis, every tenant's failed-job count, and the shared-infrastructure alerts (which name clusters). A tenant-confined operator is now assessed only on its own open alerts (those about its volumes, snapshots, buckets and jobs), its own failed jobs and its own counts; the infrastructure inputs are zero or empty, so the risk score reflects only what it owns. Platform operators and admins get the full assessment as before. `POST /ai/what-if` still reads fleet capacity figures (not changed here).
+
 ### Fixed (infrastructure reads were open to every signed-in token) - behaviour change
 
 A read-only audit found routes that took no actor, or checked a role but not the tenant, so a tenant viewer or operator could read platform infrastructure. They now follow the same rule as `GET /fleet`, `GET /clusters`, `GET /backends`:
@@ -20,7 +25,7 @@ A read-only audit found routes that took no actor, or checked a role but not the
 - `POST /alerts/evaluate` now requires the operator role and tells a tenant-confined caller only its own open-alert count.
 - gRPC `ListClusters` returns a tenant-confined caller only the clusters holding its volumes.
 - **MCP:** `ceph_status`, `ceph_df`, `ceph_osd_tree`, `ceph_health_rollup`, `osd_ok_to_stop`, `list_osds`, `ceph_nvme`, `ceph_nvmeof`, `ceph_osd_objectstore`, `ceph_sizing`, `io_risk`, `io_ai`, `io_gpu`, `detect_anomalies`, `native_health`, `native_reduction` and `upgrade_preflight` refuse a tenant-bound token. `list_pools`, `metrics_summary` and `metrics_forecast` are confined like their REST routes. `list_pools`, `metrics_summary`, `metrics_forecast` and the infrastructure tools that return fleet-wide data (`io_*`, `detect_anomalies`, `native_*`, `upgrade_preflight`) join the tools a resource-scoped token may not call.
-- **Not yet covered:** gRPC `ListPools` and `GetMetricsSummary`, the advisor and incidents endpoints (they read fleet figures directly), and tenant-facing UI wording for the now-empty panels.
+- **Not yet covered:** tenant-facing UI wording for the now-empty panels.
 
 ### Fixed (clusters were not tenant-confined) - behaviour change
 

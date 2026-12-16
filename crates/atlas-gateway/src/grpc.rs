@@ -207,6 +207,32 @@ impl GrpcService {
         }
     }
 
+    /// The tenant a caller is confined to on fleet-wide reads: `None` for an admin, auth off, and the
+    /// platform `global` tenant (REST `confined_tenant`).
+    fn confined(scope: Option<&str>) -> Option<&str> {
+        scope.filter(|t| *t != "global")
+    }
+
+    /// The clusters a tenant-confined caller may see: those holding at least one of its volumes (the
+    /// `GET /fleet` rule). `None` means unconfined.
+    #[allow(clippy::result_large_err)]
+    async fn visible_clusters(
+        &self,
+        scope: Option<&str>,
+    ) -> Result<Option<std::collections::HashSet<String>>, Status> {
+        let Some(t) = Self::confined(scope) else {
+            return Ok(None);
+        };
+        Ok(Some(
+            atlas_inventory::fleet(&self.state.pool, Some(t))
+                .await
+                .map_err(internal)?
+                .iter()
+                .filter_map(|r| r["cluster_id"].as_str().map(str::to_string))
+                .collect(),
+        ))
+    }
+
     /// 404 (not 403, so ids can't be probed) when a tenant-scoped caller names another tenant's volume.
     #[allow(clippy::result_large_err)]
     async fn check_volume_tenant(
@@ -314,18 +340,7 @@ impl AtlasStorage for GrpcService {
         let scope = self.authorize(&req).await?;
         // A tenant-confined caller sees only the clusters holding its volumes (REST `GET /clusters`,
         // the `GET /fleet` rule). The platform `global` tenant is unconfined, as in REST.
-        let visible: Option<std::collections::HashSet<String>> =
-            match scope.as_deref().filter(|t| *t != "global") {
-                Some(t) => Some(
-                    atlas_inventory::fleet(&self.state.pool, Some(t))
-                        .await
-                        .map_err(internal)?
-                        .iter()
-                        .filter_map(|r| r["cluster_id"].as_str().map(str::to_string))
-                        .collect(),
-                ),
-                None => None,
-            };
+        let visible = self.visible_clusters(scope.as_deref()).await?;
         let clusters = atlas_inventory::list_clusters(&self.state.pool)
             .await
             .map_err(internal)?
@@ -344,11 +359,14 @@ impl AtlasStorage for GrpcService {
     }
 
     async fn list_pools(&self, req: Request<Empty>) -> Result<Response<ListPoolsReply>, Status> {
-        self.authorize(&req).await?;
+        let scope = self.authorize(&req).await?;
+        // Same rule as REST `GET /pools`: only the pools of clusters holding the caller's volumes.
+        let visible = self.visible_clusters(scope.as_deref()).await?;
         let pools = atlas_inventory::list_pools(&self.state.pool)
             .await
             .map_err(internal)?
             .into_iter()
+            .filter(|p| visible.as_ref().is_none_or(|v| v.contains(&p.cluster_id)))
             .map(|p| Pool {
                 id: p.id,
                 name: p.name,
@@ -789,10 +807,13 @@ impl AtlasStorage for GrpcService {
         &self,
         req: Request<Empty>,
     ) -> Result<Response<MetricsSummary>, Status> {
-        self.authorize(&req).await?;
-        let v = atlas_inventory::metrics_summary(&self.state.pool)
-            .await
-            .map_err(internal)?;
+        let scope = self.authorize(&req).await?;
+        // Same rule as REST `GET /metrics/summary`: a tenant gets its own counts, infra figures zeroed.
+        let v = match Self::confined(scope.as_deref()) {
+            Some(t) => atlas_inventory::metrics_summary_for_tenant(&self.state.pool, t).await,
+            None => atlas_inventory::metrics_summary(&self.state.pool).await,
+        }
+        .map_err(internal)?;
         let io = v.get("client_io").cloned().unwrap_or(serde_json::json!({}));
         let rec = v.get("recovery").cloned().unwrap_or(serde_json::json!({}));
         Ok(Response::new(MetricsSummary {
