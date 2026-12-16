@@ -326,8 +326,9 @@ impl AtlasMcp {
         context: RequestContext<RoleServer>,
     ) -> Result<ToolJson<Value>, McpError> {
         let actor = actor_from(&context)?;
-        let query = serde_json::from_value(json!({ "backend": args.backend_id, "kind": args.kind }))
-            .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+        let query =
+            serde_json::from_value(json!({ "backend": args.backend_id, "kind": args.kind }))
+                .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
         rest(
             inventory::list_pools(
                 State(self.state.clone()),

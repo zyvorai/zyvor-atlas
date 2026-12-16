@@ -491,9 +491,8 @@ impl AtlasMcp {
         context: RequestContext<RoleServer>,
     ) -> Result<ToolJson<Value>, McpError> {
         let actor = self.operator(&context)?;
-        let ToolJson(v) = rest(
-            inventory::get_ceph_df(State(self.state.clone()), axum::Extension(actor)).await,
-        )?;
+        let ToolJson(v) =
+            rest(inventory::get_ceph_df(State(self.state.clone()), axum::Extension(actor)).await)?;
         Ok(ToolJson(bounded(v)?))
     }
 

@@ -512,7 +512,10 @@ async fn mcp_ceph_databridge_policy_and_audit_tools() {
         assert!(names.contains(&n), "tools: {names:?}");
     }
 
-    let tree = op
+    // The cluster-wide Ceph tools are platform data: a platform operator reads them, the tenant-bound
+    // operator is refused (see mcp_tenant_ceph_core.rs).
+    let plat = connect_as(addr, secret, "operator", "global").await;
+    let tree = plat
         .call_tool(CallToolRequestParams::new("ceph_osd_tree"))
         .await
         .unwrap();
@@ -522,16 +525,18 @@ async fn mcp_ceph_databridge_policy_and_audit_tools() {
         tree_text.contains("\"osds_not_serving\":1"),
         "fake tree has one down OSD: {tree_text}"
     );
+    for n in ["ceph_status", "ceph_df", "ceph_health_rollup"] {
+        let r = plat.call_tool(CallToolRequestParams::new(n)).await.unwrap();
+        assert_eq!(r.is_error, Some(false), "{n}: {}", text_of(&r));
+    }
+    plat.cancel().await.unwrap();
     for n in [
-        "ceph_status",
-        "ceph_df",
         "ceph_nvme",
         "ceph_osd_objectstore",
         "ceph_sizing",
         "databridge_plans",
         "databridge_cdc_streams",
         "list_policies",
-        "ceph_health_rollup",
         "metrics_forecast",
         "protection_status",
     ] {

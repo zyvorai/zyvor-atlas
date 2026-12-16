@@ -132,6 +132,18 @@ fn text_of(r: &rmcp::model::CallToolResult) -> String {
         .unwrap_or_default()
 }
 
+async fn ok_to_stop(
+    c: &rmcp::service::RunningService<rmcp::RoleClient, ()>,
+) -> Result<rmcp::model::CallToolResult, rmcp::ServiceError> {
+    use rmcp::model::CallToolRequestParams;
+    let args = serde_json::json!({ "ids": [0] });
+    c.call_tool(
+        CallToolRequestParams::new("osd_ok_to_stop")
+            .with_arguments(args.as_object().unwrap().clone()),
+    )
+    .await
+}
+
 fn refused<E>(r: Result<rmcp::model::CallToolResult, E>) -> bool {
     match r {
         Err(_) => true,
@@ -188,18 +200,11 @@ async fn mcp_core_ceph_tools_are_platform_only() {
             "{n} must be refused to a tenant-bound token"
         );
     }
-    let args = serde_json::json!({ "ids": [0] });
-    let call = |c: &rmcp::service::RunningService<rmcp::RoleClient, ()>| {
-        c.call_tool(
-            CallToolRequestParams::new("osd_ok_to_stop")
-                .with_arguments(args.as_object().unwrap().clone()),
-        )
-    };
     assert!(
-        refused(call(&tenant).await),
+        refused(ok_to_stop(&tenant).await),
         "osd_ok_to_stop must be refused to a tenant-bound token"
     );
-    let r = call(&platform).await;
+    let r = ok_to_stop(&platform).await;
     assert!(
         !matches!(&r, Ok(r) if text_of(r).contains("may not")),
         "osd_ok_to_stop must reach the driver for the platform: {r:?}"

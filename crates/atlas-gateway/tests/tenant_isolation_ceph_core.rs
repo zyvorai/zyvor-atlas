@@ -241,7 +241,10 @@ async fn core_ceph_reads_are_platform_only() {
     }
     for path in viewer_ok {
         let s = status(path, "pv", "viewer", "global").await;
-        assert_ne!(s, 403, "{path}: a platform viewer keeps the dashboards working");
+        assert_ne!(
+            s, 403,
+            "{path}: a platform viewer keeps the dashboards working"
+        );
     }
     for path in operator_only {
         assert_eq!(
@@ -251,8 +254,19 @@ async fn core_ceph_reads_are_platform_only() {
         );
     }
     // The fake driver answers these for the platform.
-    for path in ["/ceph/status", "/ceph/osd-tree", "/ceph/df", "/ceph/osd-df", "/osds", "/nodes"] {
-        assert_eq!(status(path, "op", "operator", "global").await, 200, "{path}");
+    for path in [
+        "/ceph/status",
+        "/ceph/osd-tree",
+        "/ceph/df",
+        "/ceph/osd-df",
+        "/osds",
+        "/nodes",
+    ] {
+        assert_eq!(
+            status(path, "op", "operator", "global").await,
+            200,
+            "{path}"
+        );
     }
 }
 
@@ -289,13 +303,27 @@ async fn pools_are_tenant_confined() {
     };
 
     for role in ["viewer", "operator"] {
-        assert_eq!(names("/pools", role, "tenant-a").await, ["pool-cl-a"], "{role}");
-        assert_eq!(names("/pools?kind=rbd", role, "tenant-b").await, ["pool-cl-b"], "{role}");
-        assert!(names("/pools?kind=cephfs_data", role, "tenant-a").await.is_empty());
+        assert_eq!(
+            names("/pools", role, "tenant-a").await,
+            ["pool-cl-a"],
+            "{role}"
+        );
+        assert_eq!(
+            names("/pools?kind=rbd", role, "tenant-b").await,
+            ["pool-cl-b"],
+            "{role}"
+        );
+        assert!(names("/pools?kind=cephfs_data", role, "tenant-a")
+            .await
+            .is_empty());
         // A tenant with no volumes sees no pools.
         assert!(names("/pools", role, "tenant-c").await.is_empty(), "{role}");
     }
-    for (role, tenant) in [("viewer", "global"), ("operator", "global"), ("admin", "tenant-a")] {
+    for (role, tenant) in [
+        ("viewer", "global"),
+        ("operator", "global"),
+        ("admin", "tenant-a"),
+    ] {
         assert_eq!(
             names("/pools", role, tenant).await,
             ["pool-cl-a", "pool-cl-b"],
