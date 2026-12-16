@@ -52,7 +52,9 @@ fn token(role: &str, tenant: &str) -> String {
 async fn rest(client: &reqwest::Client, base: &str, tok: &str, post: bool, path: &str) -> Value {
     let url = format!("{base}/api/atlas/v1{path}");
     let req = if post {
-        client.post(url).json(&json!({ "question": "how are we doing?", "mode": "local" }))
+        client
+            .post(url)
+            .json(&json!({ "question": "how are we doing?", "mode": "local" }))
     } else {
         client.get(url)
     };
@@ -158,9 +160,17 @@ async fn grpc_pools_metrics_and_advisor_are_tenant_confined() {
     .unwrap();
     // One failed job for acme and one for globex.
     for (id, tenant) in [("job_acme_f", "acme"), ("job_globex_f", "globex")] {
-        atlas_inventory::jobs::insert_job(&pool, id, tenant, "volume.create", "t", &json!({}), None)
-            .await
-            .unwrap();
+        atlas_inventory::jobs::insert_job(
+            &pool,
+            id,
+            tenant,
+            "volume.create",
+            "t",
+            &json!({}),
+            None,
+        )
+        .await
+        .unwrap();
         atlas_inventory::jobs::mark_failed(&pool, id, "boom")
             .await
             .unwrap();
@@ -172,7 +182,9 @@ async fn grpc_pools_metrics_and_advisor_are_tenant_confined() {
     tokio::spawn(async move {
         tonic::transport::Server::builder()
             .add_service(atlas_gateway::grpc::service(grpc_state))
-            .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(grpc_listener))
+            .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(
+                grpc_listener,
+            ))
             .await
             .unwrap();
     });
@@ -259,10 +271,16 @@ async fn grpc_pools_metrics_and_advisor_are_tenant_confined() {
     let a = rest(&http, &base, &nobody, true, "/ai/advisor").await;
     assert_eq!(a["evidence"]["open_alerts"], 0, "{a}");
     assert_eq!(a["evidence"]["failed_jobs_15m"], 0, "{a}");
-    assert!(a["evidence"]["nvme_attention"].as_array().unwrap().is_empty());
+    assert!(a["evidence"]["nvme_attention"]
+        .as_array()
+        .unwrap()
+        .is_empty());
     let a = rest(&http, &base, &platform, true, "/ai/advisor").await;
     assert!(a["evidence"]["open_alerts"].as_i64().unwrap() >= 2, "{a}");
-    assert!(a["evidence"]["failed_jobs_15m"].as_i64().unwrap() >= 2, "{a}");
+    assert!(
+        a["evidence"]["failed_jobs_15m"].as_i64().unwrap() >= 2,
+        "{a}"
+    );
 
     // Incidents: same confinement.
     let i = rest(&http, &base, &acme, false, "/ai/incidents").await;
