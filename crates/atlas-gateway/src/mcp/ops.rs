@@ -173,8 +173,10 @@ impl AtlasMcp {
         &self,
         context: RequestContext<RoleServer>,
     ) -> Result<ToolJson<Value>, McpError> {
-        self.operator(&context)?;
-        let ToolJson(v) = rest(inventory::get_ceph_status(State(self.state.clone())).await)?;
+        let actor = self.operator(&context)?;
+        let ToolJson(v) = rest(
+            inventory::get_ceph_status(State(self.state.clone()), axum::Extension(actor)).await,
+        )?;
         Ok(ToolJson(bounded(v)?))
     }
 
@@ -342,7 +344,7 @@ impl AtlasMcp {
         Parameters(args): Parameters<OsdIdsArgs>,
         context: RequestContext<RoleServer>,
     ) -> Result<ToolJson<Value>, McpError> {
-        self.operator(&context)?;
+        let actor = self.operator(&context)?;
         let ids = args
             .ids
             .iter()
@@ -354,6 +356,7 @@ impl AtlasMcp {
         let ToolJson(v) = rest(
             crate::routes::day2::osds_ok_to_stop(
                 State(self.state.clone()),
+                axum::Extension(actor),
                 axum::extract::Query(query),
             )
             .await,
@@ -369,9 +372,13 @@ impl AtlasMcp {
         &self,
         context: RequestContext<RoleServer>,
     ) -> Result<ToolJson<Value>, McpError> {
-        self.operator(&context)?;
+        let actor = self.operator(&context)?;
         let ToolJson(v) = rest(
-            crate::routes::inventory::get_ceph_health_rollup(State(self.state.clone())).await,
+            crate::routes::inventory::get_ceph_health_rollup(
+                State(self.state.clone()),
+                axum::Extension(actor),
+            )
+            .await,
         )?;
         Ok(ToolJson(bounded(v)?))
     }
@@ -483,8 +490,10 @@ impl AtlasMcp {
         &self,
         context: RequestContext<RoleServer>,
     ) -> Result<ToolJson<Value>, McpError> {
-        self.operator(&context)?;
-        let ToolJson(v) = rest(inventory::get_ceph_df(State(self.state.clone())).await)?;
+        let actor = self.operator(&context)?;
+        let ToolJson(v) = rest(
+            inventory::get_ceph_df(State(self.state.clone()), axum::Extension(actor)).await,
+        )?;
         Ok(ToolJson(bounded(v)?))
     }
 
@@ -496,8 +505,10 @@ impl AtlasMcp {
         &self,
         context: RequestContext<RoleServer>,
     ) -> Result<ToolJson<Value>, McpError> {
-        self.operator(&context)?;
-        let ToolJson(v) = rest(inventory::get_ceph_osd_tree(State(self.state.clone())).await)?;
+        let actor = self.operator(&context)?;
+        let ToolJson(v) = rest(
+            inventory::get_ceph_osd_tree(State(self.state.clone()), axum::Extension(actor)).await,
+        )?;
         Ok(ToolJson(summarise_osd_tree(&v)))
     }
 
@@ -681,18 +692,17 @@ impl AtlasMcp {
 
     #[tool(
         description = "Ceph OSDs known to the inventory (host, state, usage). Cluster-wide like the other \
-                        Ceph tools; OSD rows carry no tenant data. Read-only. Requires an \
-                        operator-or-higher token."
+                        Ceph tools, so it needs a platform (non-tenant-bound) token; a \
+                        tenant-bound token is refused. Read-only. Requires an operator-or-higher token."
     )]
     async fn list_osds(
         &self,
         context: RequestContext<RoleServer>,
     ) -> Result<ToolJson<Value>, McpError> {
-        self.operator(&context)?;
-        let rows = atlas_inventory::list_osds(&self.state.pool)
-            .await
-            .map_err(internal_error)?;
-        Ok(ToolJson(bounded(json!(rows))?))
+        let actor = self.operator(&context)?;
+        let ToolJson(v) =
+            rest(inventory::list_osds(State(self.state.clone()), axum::Extension(actor)).await)?;
+        Ok(ToolJson(bounded(v)?))
     }
 
     #[tool(

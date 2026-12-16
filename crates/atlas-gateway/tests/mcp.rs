@@ -709,7 +709,7 @@ async fn mcp_drift_orphans_and_events_respect_tenants() {
 }
 
 /// `list_buckets` and `list_backups` show a tenant-scoped operator only that tenant's rows, the
-/// cluster-wide `list_osds` is open to any operator (OSD rows carry no tenant data), and viewers are
+/// cluster-wide `list_osds` is refused to a tenant-bound operator, and viewers are
 /// refused on every new tool. The DataBridge/schedule lists answer (empty) for an operator.
 #[tokio::test]
 async fn mcp_bucket_backup_and_inventory_reads_respect_tenants() {
@@ -769,11 +769,16 @@ async fn mcp_bucket_backup_and_inventory_reads_respect_tenants() {
         "list_schedules",
         "databridge_validations",
         "databridge_cutovers",
-        "list_osds",
     ] {
         let r = op.call_tool(CallToolRequestParams::new(n)).await.unwrap();
         assert_eq!(r.is_error, Some(false), "{n}: {}", text_of(&r));
     }
+    // Cluster-wide OSD data is platform-only: a tenant-bound operator is refused.
+    let r = op.call_tool(CallToolRequestParams::new("list_osds")).await;
+    assert!(
+        r.is_err() || r.unwrap().is_error == Some(true),
+        "a tenant-bound operator must not list the fleet's OSDs"
+    );
     op.cancel().await.unwrap();
 
     let admin = connect_as(addr, secret, "admin", "global").await;

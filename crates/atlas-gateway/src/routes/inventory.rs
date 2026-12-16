@@ -75,7 +75,12 @@ pub(crate) async fn cluster_capabilities(
 }
 
 /// Storage nodes are derived from distinct OSD hosts in the MVP.
-pub(crate) async fn list_nodes(State(s): State<AppState>) -> AppResult<Json<Value>> {
+/// Platform data: a tenant-confined caller is refused (hosts are shared infrastructure).
+pub(crate) async fn list_nodes(
+    State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
+) -> AppResult<Json<Value>> {
+    super::util::require_platform(&s, &actor, "list storage nodes")?;
     let osds = atlas_inventory::list_osds(&s.pool).await?;
     let mut hosts: Vec<String> = osds.into_iter().filter_map(|o| o.host).collect();
     hosts.sort();
@@ -84,12 +89,22 @@ pub(crate) async fn list_nodes(State(s): State<AppState>) -> AppResult<Json<Valu
     Ok(Json(json!(nodes)))
 }
 
-pub(crate) async fn list_osds(State(s): State<AppState>) -> AppResult<Json<Value>> {
+/// `GET /osds` — platform data: a tenant-confined caller is refused.
+pub(crate) async fn list_osds(
+    State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
+) -> AppResult<Json<Value>> {
+    super::util::require_platform(&s, &actor, "list OSDs")?;
     Ok(Json(json!(atlas_inventory::list_osds(&s.pool).await?)))
 }
 
 /// `GET /ceph/status` — live `ceph status` from the cluster (health, quorum, osdmap, pgmap, I/O).
-pub(crate) async fn get_ceph_status(State(s): State<AppState>) -> AppResult<Json<Value>> {
+pub(crate) async fn get_ceph_status(
+    State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
+) -> AppResult<Json<Value>> {
+    crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
+    super::util::require_platform(&s, &actor, "read Ceph status")?;
     let d = s
         .driver_for(CEPH_BACKEND_ID)
         .ok_or_else(|| AppError::Driver("no ceph driver".into()))?;
@@ -101,7 +116,12 @@ pub(crate) async fn get_ceph_status(State(s): State<AppState>) -> AppResult<Json
 }
 
 /// `GET /ceph/osd-tree` — the CRUSH hierarchy (roots → hosts → OSDs).
-pub(crate) async fn get_ceph_osd_tree(State(s): State<AppState>) -> AppResult<Json<Value>> {
+pub(crate) async fn get_ceph_osd_tree(
+    State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
+) -> AppResult<Json<Value>> {
+    crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
+    super::util::require_platform(&s, &actor, "read the CRUSH tree")?;
     let d = s
         .driver_for(CEPH_BACKEND_ID)
         .ok_or_else(|| AppError::Driver("no ceph driver".into()))?;
@@ -113,7 +133,11 @@ pub(crate) async fn get_ceph_osd_tree(State(s): State<AppState>) -> AppResult<Js
 }
 
 /// `GET /ceph/df` — cluster + per-pool capacity/usage/objects (`ceph df detail`).
-pub(crate) async fn get_ceph_df(State(s): State<AppState>) -> AppResult<Json<Value>> {
+pub(crate) async fn get_ceph_df(
+    State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
+) -> AppResult<Json<Value>> {
+    super::util::require_platform(&s, &actor, "read Ceph capacity")?;
     let d = s
         .driver_for(CEPH_BACKEND_ID)
         .ok_or_else(|| AppError::Driver("no ceph driver".into()))?;
@@ -125,7 +149,11 @@ pub(crate) async fn get_ceph_df(State(s): State<AppState>) -> AppResult<Json<Val
 }
 
 /// `GET /ceph/osd-df` — per-OSD utilization (`ceph osd df`).
-pub(crate) async fn get_ceph_osd_df(State(s): State<AppState>) -> AppResult<Json<Value>> {
+pub(crate) async fn get_ceph_osd_df(
+    State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
+) -> AppResult<Json<Value>> {
+    super::util::require_platform(&s, &actor, "read per-OSD utilization")?;
     let d = s
         .driver_for(CEPH_BACKEND_ID)
         .ok_or_else(|| AppError::Driver("no ceph driver".into()))?;
@@ -165,7 +193,11 @@ async fn rook_cluster_health(s: &AppState) -> Option<String> {
 /// attached — a disagreement is surfaced via `rook_disagreement` rather than silently picked. When
 /// the `ceph` CLI path itself fails (no keyring/socket) but the Rook CR is reachable, this falls
 /// back to a coarser Rook-CRD-only rollup instead of erroring out.
-pub(crate) async fn get_ceph_health_rollup(State(s): State<AppState>) -> AppResult<Json<Value>> {
+pub(crate) async fn get_ceph_health_rollup(
+    State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
+) -> AppResult<Json<Value>> {
+    super::util::require_platform(&s, &actor, "read Ceph health")?;
     let rook_health = rook_cluster_health(&s).await;
     let rollup = match s.driver_for(CEPH_BACKEND_ID) {
         Some(d) => match atlas_driver_ceph::health_rollup::compute(d.as_ref()).await {
@@ -194,7 +226,12 @@ pub(crate) async fn get_ceph_health_rollup(State(s): State<AppState>) -> AppResu
 /// `GET /ceph/rook-status` — the raw Rook CR view, additive alongside `/ceph/status` (the CLI
 /// path): `CephCluster` phase/health plus every `CephBlockPool`/`CephFilesystem`/`CephObjectStore`
 /// CR's name and phase. `404` when no k8s driver is attached (non-Kubernetes deployments).
-pub(crate) async fn get_rook_status(State(s): State<AppState>) -> AppResult<Json<Value>> {
+pub(crate) async fn get_rook_status(
+    State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
+) -> AppResult<Json<Value>> {
+    crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
+    super::util::require_platform(&s, &actor, "read Rook status")?;
     let k8s = s
         .k8s
         .as_ref()
@@ -235,16 +272,24 @@ pub(crate) struct PoolQuery {
     kind: Option<String>,
 }
 
+/// `GET /pools` — every pool; a tenant-confined caller sees only the pools of the clusters that hold
+/// its volumes (the rule `GET /clusters` and `GET /fleet` apply), which keeps the capacity views a
+/// tenant uses working without enumerating the rest of the platform.
 pub(crate) async fn list_pools(
     State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
     Query(q): Query<PoolQuery>,
 ) -> AppResult<Json<Value>> {
-    let pools = if q.backend.is_some() || q.kind.is_some() {
+    let visible = super::util::visible_cluster_ids(&s, &actor).await?;
+    let mut pools = if q.backend.is_some() || q.kind.is_some() {
         atlas_inventory::list_pools_filtered(&s.pool, q.backend.as_deref(), q.kind.as_deref())
             .await?
     } else {
         atlas_inventory::list_pools(&s.pool).await?
     };
+    if let Some(ids) = visible {
+        pools.retain(|p| ids.contains(&p.cluster_id));
+    }
     Ok(Json(json!(pools)))
 }
 
