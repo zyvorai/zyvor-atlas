@@ -90,11 +90,9 @@ pub(crate) async fn evaluate_alerts(
     crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
     atlas_monitor::evaluate(&s.pool).await?;
     let open = match super::util::confined_tenant(&s, &actor) {
-        Some(t) => {
-            atlas_inventory::alerts::list_for(&s.pool, Some("open"), Some(t))
-                .await?
-                .len() as i64
-        }
+        Some(t) => atlas_inventory::alerts::list_for(&s.pool, Some("open"), Some(t))
+            .await?
+            .len() as i64,
         None => atlas_inventory::alerts::count_open(&s.pool).await?,
     };
     Ok(Json(json!({ "evaluated": true, "open_alerts": open })))

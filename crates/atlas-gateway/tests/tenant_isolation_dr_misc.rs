@@ -143,7 +143,6 @@ async fn seed_cluster(pool: &sqlx::AnyPool, backend_id: &str, cluster: &str) {
         .unwrap();
 }
 
-
 fn token(secret: &str, user: &str, role: &str, tenant: &str) -> String {
     atlas_gateway::auth::mint_token(secret, user, role, tenant, 3600)
         .unwrap()
@@ -151,7 +150,13 @@ fn token(secret: &str, user: &str, role: &str, tenant: &str) -> String {
 }
 
 async fn status(c: &reqwest::Client, url: String, t: String) -> u16 {
-    c.get(url).bearer_auth(t).send().await.unwrap().status().as_u16()
+    c.get(url)
+        .bearer_auth(t)
+        .send()
+        .await
+        .unwrap()
+        .status()
+        .as_u16()
 }
 
 const SECRET: &str = "tenant-iso-test-secret-key-32-bytes!!";
@@ -192,7 +197,10 @@ async fn dr_and_host_reads_are_platform_only() {
     let tenant_op = peers(token(SECRET, "o", "operator", "tenant-a")).await;
     assert_eq!(tenant_op[0]["name"], "site-b");
     assert!(tenant_op[0]["cluster_fsid"].is_null(), "{tenant_op}");
-    assert!(tenant_op[0]["bootstrap_secret_ref"].is_null(), "{tenant_op}");
+    assert!(
+        tenant_op[0]["bootstrap_secret_ref"].is_null(),
+        "{tenant_op}"
+    );
     let platform_op = peers(token(SECRET, "o", "operator", "global")).await;
     assert_eq!(platform_op[0]["cluster_fsid"], "fsid-1234");
     assert!(platform_op[0]["bootstrap_secret_ref"].is_null());
@@ -216,23 +224,47 @@ async fn dr_and_host_reads_are_platform_only() {
         "/macos/devices",
         "/macos/snapshots",
     ] {
-        for (role, tenant) in [("viewer", "global"), ("viewer", "tenant-a"), ("operator", "tenant-a")] {
+        for (role, tenant) in [
+            ("viewer", "global"),
+            ("viewer", "tenant-a"),
+            ("operator", "tenant-a"),
+        ] {
             assert_eq!(
-                status(&c, format!("{base}{path}"), token(SECRET, "u", role, tenant)).await,
+                status(
+                    &c,
+                    format!("{base}{path}"),
+                    token(SECRET, "u", role, tenant)
+                )
+                .await,
                 403,
                 "{role}/{tenant} {path}"
             );
         }
-        let s = status(&c, format!("{base}{path}"), token(SECRET, "p", "operator", "global")).await;
+        let s = status(
+            &c,
+            format!("{base}{path}"),
+            token(SECRET, "p", "operator", "global"),
+        )
+        .await;
         assert_ne!(s, 403, "platform operator {path}");
         assert_ne!(s, 401, "platform operator {path}");
     }
     assert_eq!(
-        status(&c, format!("{base}/zfs/devices"), token(SECRET, "p", "operator", "global")).await,
+        status(
+            &c,
+            format!("{base}/zfs/devices"),
+            token(SECRET, "p", "operator", "global")
+        )
+        .await,
         200
     );
     assert_eq!(
-        status(&c, format!("{base}/dr/pools/rbd/mirroring"), token(SECRET, "p", "operator", "global")).await,
+        status(
+            &c,
+            format!("{base}/dr/pools/rbd/mirroring"),
+            token(SECRET, "p", "operator", "global")
+        )
+        .await,
         200
     );
 }
@@ -262,7 +294,12 @@ async fn alert_evaluate_is_operator_only_and_count_is_confined() {
         let u = format!("{base}/alerts/evaluate");
         async move { c.post(u).bearer_auth(t).send().await.unwrap() }
     };
-    assert_eq!(post(token(SECRET, "v", "viewer", "tenant-a")).await.status(), 403);
+    assert_eq!(
+        post(token(SECRET, "v", "viewer", "tenant-a"))
+            .await
+            .status(),
+        403
+    );
     let mine: serde_json::Value = post(token(SECRET, "o", "operator", "tenant-a"))
         .await
         .json()
@@ -325,9 +362,17 @@ async fn grpc_list_clusters_is_tenant_confined() {
             ids
         }
     };
-    assert_eq!(list(token(SECRET, "v", "viewer", "tenant-a")).await, ["g-a"]);
-    assert_eq!(list(token(SECRET, "o", "operator", "tenant-a")).await, ["g-a"]);
-    assert!(list(token(SECRET, "v", "viewer", "tenant-c")).await.is_empty());
+    assert_eq!(
+        list(token(SECRET, "v", "viewer", "tenant-a")).await,
+        ["g-a"]
+    );
+    assert_eq!(
+        list(token(SECRET, "o", "operator", "tenant-a")).await,
+        ["g-a"]
+    );
+    assert!(list(token(SECRET, "v", "viewer", "tenant-c"))
+        .await
+        .is_empty());
     let all = list(token(SECRET, "a", "admin", "global")).await;
     assert!(all.contains(&"g-a".to_string()) && all.contains(&"g-b".to_string()));
     let all = list(token(SECRET, "p", "operator", "global")).await;
