@@ -386,7 +386,10 @@ pub(crate) async fn get_volume(
 
 pub(crate) async fn list_storage_classes(
     State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
 ) -> AppResult<Json<Vec<StorageClassInfo>>> {
+    crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
+    super::util::require_platform(&s, &actor, "list the cluster's StorageClasses")?;
     let k8s = s
         .k8s
         .as_ref()

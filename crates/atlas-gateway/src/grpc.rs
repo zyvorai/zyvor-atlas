@@ -311,11 +311,26 @@ impl AtlasStorage for GrpcService {
         &self,
         req: Request<Empty>,
     ) -> Result<Response<ListClustersReply>, Status> {
-        self.authorize(&req).await?;
+        let scope = self.authorize(&req).await?;
+        // A tenant-confined caller sees only the clusters holding its volumes (REST `GET /clusters`,
+        // the `GET /fleet` rule). The platform `global` tenant is unconfined, as in REST.
+        let visible: Option<std::collections::HashSet<String>> =
+            match scope.as_deref().filter(|t| *t != "global") {
+                Some(t) => Some(
+                    atlas_inventory::fleet(&self.state.pool, Some(t))
+                        .await
+                        .map_err(internal)?
+                        .iter()
+                        .filter_map(|r| r["cluster_id"].as_str().map(str::to_string))
+                        .collect(),
+                ),
+                None => None,
+            };
         let clusters = atlas_inventory::list_clusters(&self.state.pool)
             .await
             .map_err(internal)?
             .into_iter()
+            .filter(|c| visible.as_ref().is_none_or(|v| v.contains(&c.id)))
             .map(|c| Cluster {
                 id: c.id,
                 name: c.name,
