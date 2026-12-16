@@ -713,6 +713,19 @@ of which path a session came from.
     claim to a role via `ATLAS_OIDC_ADMIN_GROUP`/`ATLAS_OIDC_OPERATOR_GROUP` (no match → `viewer`),
     mints an Atlas JWT, and `302`s to `/?atlas_token=<jwt>&atlas_role=<role>` for the SPA to pick up.
 
+### Console users: `GET` / `POST /api/atlas/v1/auth/users` (admin)
+
+`POST` body: `username` (1-64 of `[A-Za-z0-9._-]`), `password` (8+ chars), optional `role`
+(`viewer` default, `operator`, `admin`) and optional `tenant_id` (default `global`; 1-64 of
+`[A-Za-z0-9._-]`, else 400). Tenants have no table of their own: one exists once it owns a
+volume or a quota, so any well-formed id is accepted. Only an admin can call this, so only a platform
+admin can place a user in a non-global tenant. Signing in as that user mints a token for the tenant,
+which confines a viewer or operator exactly as a `tenant_id` token from `POST /auth/tokens` does
+(its own resources only; platform infrastructure reads such as `GET /ceph/status` return 403, and
+`GET /clusters` lists only clusters holding its volumes). An `admin` stays cross-tenant whatever its
+tenant. `GET` and the create response include `tenant_id` for each user. The Access page of the
+console has a Tenant field and column.
+
 ### `POST /api/atlas/v1/auth/tokens`
 Mint a scoped service-account JWT for a product (admin). The shared secret never leaves Atlas.
 ```json
