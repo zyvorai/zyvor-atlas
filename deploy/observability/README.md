@@ -8,8 +8,22 @@ Prometheus Operator / CRDs required — plain Deployments + a NodePort each.
 ## What it scrapes
 - **`atlas-gateway-ceph:5110/metrics`** — Atlas's own operational gauges (`atlas_volumes`,
   `atlas_capacity_{raw,used}_bytes`, `atlas_jobs{state}`, `atlas_alerts_open`, …), emitted by the
-  gateway's `GET /metrics` endpoint.
+  gateway's `GET /metrics` endpoint. The job authenticates with the bootstrap admin token
+  (`authorization.credentials_file: /etc/prometheus/secrets/bootstrap-admin-token`).
 - **`rook-ceph-mgr:9283/metrics`** — the Ceph mgr Prometheus module (`ceph_*`).
+
+### Who may scrape `/metrics`
+Only an operator-or-higher **platform** token: role `operator` or `admin` with `tenant_id` `global`
+(the default), or the bootstrap admin token. A viewer token, a tenant-confined token
+(`tenant_id` other than `global`) or an MCP-scoped agent token (`tools`/`scope`) gets **403**, so a
+scrape job built on one of those shows the target as `DOWN`. To scrape without the bootstrap
+secret, mint a service token as an admin and put it in the file the job reads:
+```bash
+curl -s -X POST -H "Authorization: Bearer $ADMIN_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"subject":"prometheus","role":"operator","tenant_id":"global","ttl_secs":7776000}' \
+  https://<atlas>/api/atlas/v1/auth/tokens      # use the "token" field of the response
+```
+`ttl_secs` is capped at 90 days, so rotate the token before it expires.
 
 ## Deploy
 ```bash
