@@ -445,12 +445,24 @@ pub(crate) async fn create_user(
     }
     let role = crate::auth::normalize_console_role(body.role.as_deref().unwrap_or("viewer"))
         .map_err(AppError::Validation)?;
+    // Tenants have no table of their own: one exists once it owns a volume or a quota row, so any
+    // well-formed id is acceptable here (the user just sees an empty tenant until then). Only an
+    // admin reaches this point, so only a platform admin can pick a non-global tenant.
     let tenant_id = body
         .tenant_id
         .as_deref()
         .map(str::trim)
         .filter(|t| !t.is_empty())
         .unwrap_or("global");
+    if tenant_id.len() > 64
+        || !tenant_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+    {
+        return Err(AppError::Validation(
+            "tenant_id must be 1–64 chars of [A-Za-z0-9._-]".into(),
+        ));
+    }
     let hash = crate::auth::hash_password(&body.password);
     let user = atlas_inventory::users::create(&s.pool, username, &hash, role, tenant_id, &actor.id)
         .await

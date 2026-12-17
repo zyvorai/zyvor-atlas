@@ -13,6 +13,7 @@ import "./Access.css";
 type ConsoleUser = {
   username: string;
   role: string;
+  tenant_id?: string;
   level: number;
   disabled: boolean;
   created_by?: string | null;
@@ -37,6 +38,7 @@ export default function Access() {
   const [newUser, setNewUser] = useState("");
   const [newPass, setNewPass] = useState("");
   const [newRole, setNewRole] = useState("operator");
+  const [newTenant, setNewTenant] = useState("");
   const [createBusy, setCreateBusy] = useState(false);
 
   const [subject, setSubject] = useState("veyron");
@@ -49,6 +51,8 @@ export default function Access() {
   const subjectInvalid = subject.trim() === "";
   const createInvalid =
     newUser.trim() === "" || newPass.length < 8 || !/^[A-Za-z0-9._-]+$/.test(newUser.trim());
+  const tenantTrim = newTenant.trim();
+  const tenantInvalid = tenantTrim !== "" && !/^[A-Za-z0-9._-]{1,64}$/.test(tenantTrim);
 
   const loadUsers = async () => {
     setUsersBusy(true);
@@ -123,6 +127,11 @@ export default function Access() {
                 {u.role}
               </Badge>
             ),
+          },
+          {
+            h: "Tenant",
+            f: (u) => <span className="mono">{u.tenant_id ?? "global"}</span>,
+            mono: true,
           },
           { h: "Level", f: (u) => u.level },
           {
@@ -231,6 +240,25 @@ export default function Access() {
                 ))}
               </div>
             </div>
+            <div>
+              <Label htmlFor="ac-tenant">Tenant (optional)</Label>
+              <Field
+                id="ac-tenant"
+                value={newTenant}
+                onChange={(e) => setNewTenant(e.target.value)}
+                placeholder="global"
+                autoComplete="off"
+              />
+              <div className="text-xs text-muted-foreground mt-1">
+                Leave empty for the platform (global) tenant. Viewers and operators in another tenant see only
+                that tenant's resources; admins stay cross-tenant.
+              </div>
+              {tenantInvalid && (
+                <div className="text-xs text-danger mt-1">
+                  Tenant ids use letters, numbers, dot, underscore or hyphen (up to 64).
+                </div>
+              )}
+            </div>
             {createInvalid && newUser.trim() !== "" && (
               <div className="text-xs text-danger">
                 Usernames use letters, numbers, dot, underscore or hyphen. Passwords need 8 or more characters.
@@ -240,7 +268,7 @@ export default function Access() {
               <Button
                 variant="primary"
                 loading={createBusy}
-                disabled={createInvalid}
+                disabled={createInvalid || tenantInvalid}
                 onClick={async () => {
                   setCreateBusy(true);
                   try {
@@ -248,11 +276,13 @@ export default function Access() {
                       username: newUser.trim(),
                       password: newPass,
                       role: newRole,
+                      ...(tenantTrim !== "" ? { tenant_id: tenantTrim } : {}),
                     });
                     toast(`user ${newUser.trim()} created`, "ok");
                     setNewUser("");
                     setNewPass("");
                     setNewRole("operator");
+                    setNewTenant("");
                     await loadUsers();
                   } catch (e) {
                     toast(apiError(e), "err");
