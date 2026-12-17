@@ -75,7 +75,7 @@ Implemented:
 listener is not on loopback and authentication is off; with it on, `ATLAS_JWT_SECRET` (32+ bytes,
 `ATLAS_JWT_SECRET_PREVIOUS` held to the same check) and `ATLAS_ADMIN_PASSWORD` (12+ characters) are
 required. There is no built-in admin password, the gateway images set `ATLAS_AUTH_REQUIRED=1`, and the
-Helm chart does not render with `authRequired=false`. Not in any release yet (published 0.13.4 images
+Helm chart does not render with `authRequired=false`. In releases from 0.13.5 (published 0.13.4 images
 predate it). Upgrade checklist: `docs/DEPLOYMENT.md`.
 
 Day-2 operations added (slices, all fake-first tested): control-plane durability (job recovery, graceful
