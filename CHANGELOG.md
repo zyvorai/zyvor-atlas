@@ -9,6 +9,8 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+## [0.13.6] — 2026-12-17
+
 ### Added (consistency groups: add and remove members)
 
 - `POST /volume-groups/{id}/members` `{ volume_id }` and `DELETE /volume-groups/{id}/members/{volume_id}` (admin only, audited as `volume_group.member.add` / `.remove`) change a group's members after creation; the console's group drawer gets an Add member select and a per-member Remove with confirmation. Create's rules apply (direct RBD image, one group per volume). Changes are refused with 409 while the group has snapshots, and the last member cannot be removed. Not in `atlasctl` or MCP yet.
