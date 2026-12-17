@@ -66,7 +66,7 @@ Atlas speaks the [Model Context Protocol](https://modelcontextprotocol.io) so an
 
 Atlas Native is a distributed filesystem Atlas runs itself: striped, checksummed, copy-on-write extents with direct client reads and `io_uring` on raw devices; the namespace sharded across Raft groups; 3 replicas or Reed-Solomon k+m with a rebuild controller; cold extents tiered to S3; POSIX over FUSE, NFS, SMB, S3 and a Kubernetes CSI driver; quotas, POSIX ACLs and a single-node edge profile. [Native storage →](docs/NATIVE_STORAGE.md)
 
-Across native mounts, consistency is close-to-open. On current `main` (not yet in a release), appends through `O_APPEND` from several mounts no longer overwrite each other; NFS and SMB clients, older mounts, a cluster that is not fully upgraded and very large write calls are exceptions ([appends and their limits](docs/NATIVE_FS.md#appends)).
+Across native mounts, consistency is close-to-open. From 0.13.5, appends through `O_APPEND` from several mounts no longer overwrite each other; NFS and SMB clients, older mounts, a cluster that is not fully upgraded and very large write calls are exceptions ([appends and their limits](docs/NATIVE_FS.md#appends)).
 
 When the data nodes are full, writes end in "no space left" after a few seconds, a full metadata disk on one node no longer turns into `EIO`, and `df` reports the room that is really left ([full disks →](docs/NATIVE_FS.md#capacity-and-full-disks)). Opt-in settings let writes continue with fewer copies while nodes are down, spread new data by free space, and drain or rebalance data nodes; these are tested in process only ([metadata guide →](docs/NATIVE_METADATA.md)). A read-only cluster health view (`GET /native/health`, `atlasctl native-health`, an MCP tool and a console panel) shows node state, leaders, rebuild backlog and a stopped metadata replica ([native node →](docs/NATIVE_NODE.md)).
 
@@ -138,9 +138,9 @@ Three ways to run the gateway (REST, gRPC and the console). All three start with
 
 <a id="without-a-cluster"></a>
 
-> **What works without a cluster:** discovery, the inventory and the console run on fixture data. The fake driver does not fake Kubernetes, and volumes (without `--backend`), their snapshots, buckets and backups are Kubernetes objects. With no cluster attached (the container and source installs below, unless a kubeconfig is found) the gateway accepts such a write and the job then fails with `no Kubernetes cluster is attached; cannot run the write path`. To create them, attach a cluster that has the StorageClasses and CRDs they use. Block volumes and filesystems on `--backend bkd_native` need a running [Atlas Native](#atlas-native) cluster instead of Kubernetes. `atlasctl` on current `main` follows a queued job for 30 seconds (`--wait-secs`) and exits 1 if it fails; the `atlasctl` in `0.13.4` prints `queued` and exits 0, so check `atlasctl jobs <id>` there.
+> **What works without a cluster:** discovery, the inventory and the console run on fixture data. The fake driver does not fake Kubernetes, and volumes (without `--backend`), their snapshots, buckets and backups are Kubernetes objects. With no cluster attached (the container and source installs below, unless a kubeconfig is found) the gateway accepts such a write and the job then fails with `no Kubernetes cluster is attached; cannot run the write path`. To create them, attach a cluster that has the StorageClasses and CRDs they use. Block volumes and filesystems on `--backend bkd_native` need a running [Atlas Native](#atlas-native) cluster instead of Kubernetes. `atlasctl` from 0.13.5 follows a queued job for 30 seconds (`--wait-secs`) and exits 1 if it fails; the `atlasctl` in `0.13.4` or earlier prints `queued` and exits 0, so check `atlasctl jobs <id>` there.
 
-> **Published images:** `0.13.4`, the newest tag, is **amd64 only**, and run without settings it **starts with authentication off**: anyone who can reach the port can use the whole API. Keep the three `ATLAS_*` settings below. Current `main` ([#528](https://github.com/zyvorai/zyvor-atlas/pull/528)) turns authentication on in the images and refuses to start without the two secrets; no published image contains that yet, and the same commands are written to work with it. Do not deploy `:latest`. Coming from 0.13.4 or earlier? Read [Upgrading](#upgrading-from-0134-or-earlier) first.
+> **Published images:** `0.13.7` is the newest tag and is **amd64 only**. From 0.13.5 ([#528](https://github.com/zyvorai/zyvor-atlas/pull/528)) the images turn authentication on and refuse to start without `ATLAS_JWT_SECRET` and `ATLAS_ADMIN_PASSWORD`; `0.13.4` and earlier, run without settings, **start with authentication off**, so anyone who can reach the port can use the whole API. Keep the three `ATLAS_*` settings below. Do not deploy `:latest`. Coming from 0.13.4 or earlier? Read [Upgrading](#upgrading-from-0134-or-earlier) first.
 
 ### Container image
 
@@ -165,14 +165,14 @@ EOF
 )
 docker run -d --name atlas --env-file ~/atlas.env \
   -p 127.0.0.1:5110:5110 -v atlas-data:/var/lib/atlas \
-  ghcr.io/zyvorai/atlas:0.13.4
+  ghcr.io/zyvorai/atlas:0.13.7
 ```
 
 `ghcr.io/zyvorai/atlas-ceph` is the same gateway with the Ceph client, for a [real cluster](docs/DEPLOYMENT.md).
 
 ### Kubernetes (Helm)
 
-Needs a cluster with amd64 nodes (for `0.13.4`) and a default StorageClass, `kubectl`, `git` and Helm:
+Needs a cluster with amd64 nodes (for `0.13.7`) and a default StorageClass, `kubectl`, `git` and Helm:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-4 | bash   # Ubuntu / Debian
@@ -186,7 +186,7 @@ The chart is installed from a clone:
 git clone https://github.com/zyvorai/zyvor-atlas && cd zyvor-atlas
 helm install atlas deploy/helm/atlas -n zyvor-system --create-namespace \
   --set namespace.create=false --set auth.createSecret=true --set service.type=ClusterIP \
-  --set image.repository=ghcr.io/zyvorai/atlas --set image.tag=0.13.4
+  --set image.repository=ghcr.io/zyvorai/atlas --set image.tag=0.13.7
 kubectl -n zyvor-system rollout status deploy/atlas-gateway
 kubectl -n zyvor-system port-forward svc/atlas-gateway 5110:5110
 ```
@@ -252,11 +252,11 @@ Open <http://127.0.0.1:5110> and sign in as `admin`. The password is:
 | Helm | `kubectl -n zyvor-system get secret atlas-gateway-auth -o jsonpath='{.data.admin-password}' \| base64 -d; echo` |
 | Source | the value printed by the `export` line above |
 
-With these instructions there is no default password to use: you generate your own (current `main` has no built-in one at all). A source run listens on loopback only and leaves the API itself open; without the `export` line it signs `admin` in with any password. A gateway that listens beyond loopback refuses to start without authentication ([configuration](docs/CONFIGURATION.md#network-listeners-require-authentication)). CLI and API tokens: [Getting started](docs/GETTING_STARTED.md#sign-in-from-the-cli-or-api).
+With these instructions there is no default password to use: you generate your own (0.13.5 and later have no built-in one at all). A source run listens on loopback only and leaves the API itself open; without the `export` line it signs `admin` in with any password. A gateway that listens beyond loopback refuses to start without authentication ([configuration](docs/CONFIGURATION.md#network-listeners-require-authentication)). CLI and API tokens: [Getting started](docs/GETTING_STARTED.md#sign-in-from-the-cli-or-api).
 
 ### Upgrading from 0.13.4 or earlier
 
-These apply to current `main`; no release contains them yet. Several are breaking:
+These apply from 0.13.5. Several are breaking:
 
 - **Back up the database first.** The upgrade adds migrations, and `helm rollback` or `kubectl rollout undo` alone then leaves the old gateway crash-looping; rolling back needs the old build and that backup ([rolling back](docs/DAY2.md#rolling-back-the-gateway)).
 - **Set the auth settings.** A listener beyond loopback needs `ATLAS_AUTH_REQUIRED=1`, `ATLAS_JWT_SECRET` (32+ bytes) and `ATLAS_ADMIN_PASSWORD` (12+ characters). There is no built-in admin password.

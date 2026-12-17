@@ -10,7 +10,7 @@ the "apply these YAML files directly" step, not the Rook/Ceph prerequisites).
 ## Quickstart (fake driver, no Ceph needed)
 
 The default image is a locally built `localhost/atlas-gateway:dev` (`scripts/deploy-remote.sh` builds it).
-To use a published release image instead, add `--set image.repository=ghcr.io/zyvorai/atlas --set image.tag=0.13.4`
+To use a published release image instead, add `--set image.repository=ghcr.io/zyvorai/atlas --set image.tag=0.13.7`
 (amd64 only; `values-release.yaml` still pins 0.5.0). Full steps: [README](../../../README.md#kubernetes-helm).
 
 ```bash
@@ -73,18 +73,18 @@ installs (or the raw manifest's `atlas-gateway-readonly`) do not collide.
 
 The lab quickstart above keeps `localhost/atlas-gateway:dev`. Published releases are
 `ghcr.io/zyvorai/atlas` (fake/k8s image) and `ghcr.io/zyvorai/atlas-ceph` (real Ceph image).
-`values-release.yaml` still pins `0.5.0`, so name the version you want; `0.13.4` is the newest
-published tag (amd64 only) and does not contain the changes listed as unreleased in the
+`values-release.yaml` still pins `0.5.0`, so name the version you want; `0.13.7` is the newest
+published tag (amd64 only). Upgrading from 0.13.4 or earlier brings the breaking changes listed under 0.13.5 in the
 [changelog](../../../CHANGELOG.md). Pin an immutable version tag; do not deploy `:latest`.
 
 ```bash
 helm install atlas ./deploy/helm/atlas \
-  -f ./deploy/helm/atlas/values-release.yaml --set image.tag=0.13.4 \
+  -f ./deploy/helm/atlas/values-release.yaml --set image.tag=0.13.7 \
   --create-namespace \
   --set auth.createSecret=true
 
 helm install atlas-ceph ./deploy/helm/atlas \
-  -f ./deploy/helm/atlas/values-release.yaml --set image.tag=0.13.4 \
+  -f ./deploy/helm/atlas/values-release.yaml --set image.tag=0.13.7 \
   --set ceph.enabled=true \
   --set image.repository=ghcr.io/zyvorai/atlas-ceph \
   --set service.grpc.enabled=true

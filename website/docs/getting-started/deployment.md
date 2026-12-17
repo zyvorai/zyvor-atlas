@@ -62,7 +62,7 @@ NodePort **30510**. Verifies `/health`, `/version`, and `/storage-classes`. Gate
 
 The script builds `localhost/atlas-gateway:dev` on the host (chart `appVersion` is `0.13.0`).
 Published images are separate: [`deploy/helm/atlas/values-release.yaml`](https://github.com/zyvorai/zyvor-atlas/blob/main/deploy/helm/atlas/values-release.yaml)
-still pins `ghcr.io/zyvorai/atlas:0.5.0`, so pass `--set image.tag=0.13.4` for the newest published tag
+still pins `ghcr.io/zyvorai/atlas:0.5.0`, so pass `--set image.tag=0.13.7` for the newest published tag
 (`ghcr.io/zyvorai/atlas-ceph` is the real-Ceph image; both are amd64 only). Container and Helm install
 commands are in the [README](https://github.com/zyvorai/zyvor-atlas/blob/main/README.md#install).
 Do not deploy the floating `:latest` tag. What that build is allowed to claim is
@@ -214,12 +214,12 @@ echo "$ATLAS_ADMIN_PASSWORD"   # sign in as admin; keep both values for the next
 ```
 
 Images up to 0.13.4 do **not** turn authentication on by themselves: run without settings, they serve
-the API to anyone who can reach the port. Keep `ATLAS_AUTH_REQUIRED=1` with them.
+the API to anyone who can reach the port. Keep `ATLAS_AUTH_REQUIRED=1` with them. From 0.13.5 the images turn it on.
 
 ## Upgrading from 0.13.4 or earlier
 
-This describes current `main`. No release has been cut with these changes, and the published 0.13.4
-images predate them. The full entries are under "Unreleased" in the [changelog](https://github.com/zyvorai/zyvor-atlas/blob/main/CHANGELOG.md).
+This describes the changes in 0.13.5, which 0.13.6 and 0.13.7 keep. The published 0.13.4 images predate
+them. The full entries are under 0.13.5 in the [changelog](https://github.com/zyvorai/zyvor-atlas/blob/main/CHANGELOG.md).
 
 **Before**
 
