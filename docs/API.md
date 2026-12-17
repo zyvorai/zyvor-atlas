@@ -340,7 +340,13 @@ Run the alert rules on demand (also runs every `ATLAS_MONITOR_INTERVAL_SECS`).
 - `GET /api/atlas/v1/dr/pools/{pool}/mirroring` · `PUT ... {"mode":"image"|"pool"|"disabled"}` — pool mirroring mode
   (live `rbd mirror pool info` in real mode). In a `pool`-mode pool only `mode=journal` image enables are accepted.
 - `POST /api/atlas/v1/volume-groups` `{ name, volume_ids }` · `GET /volume-groups` · `GET|DELETE /volume-groups/{id}` —
-  multi-image consistency groups (`rbd group`; all members in one pool, one group per volume).
+  multi-image consistency groups (`rbd group`; one group per volume).
+- `POST /api/atlas/v1/volume-groups/{id}/members` `{ volume_id }` (201) · `DELETE .../members/{volume_id}` — add or remove one
+  member after creation (admin only; audited as `volume_group.member.add` / `.remove`). The same rules as create: the volume
+  must be a direct RBD image (400), exist (404) and be in no group (409). Refused with 409 while the group has any
+  snapshot (a group snapshot is taken over the members at that moment, so changing them would leave it out of step; delete
+  the snapshots first), when removing the last member (delete the group instead), and past 256 members (400).
+  Removing never touches the volume. Not yet in `atlasctl` or MCP (MCP has only `list_volume_groups`).
 - `POST /api/atlas/v1/volume-groups/{id}/snapshots` `{ name }` · `GET .../snapshots` · `DELETE .../snapshots/{snap}` —
   crash-consistent group snapshots. `POST .../snapshots/{snap}/rollback` `{ confirm: true }` is a job (admin).
   Group snapshots are local to one cluster: rbd-mirror does not replicate them (see DR.md).

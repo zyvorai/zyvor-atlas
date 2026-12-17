@@ -131,6 +131,11 @@ pub fn router(state: AppState) -> Router {
             "/volume-groups/{id}",
             get(get_volume_group).delete(delete_volume_group),
         )
+        .route("/volume-groups/{id}/members", post(add_group_member))
+        .route(
+            "/volume-groups/{id}/members/{volume_id}",
+            delete(remove_group_member),
+        )
         .route(
             "/volume-groups/{id}/snapshots",
             get(list_group_snapshots).post(create_group_snapshot),

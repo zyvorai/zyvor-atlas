@@ -9,6 +9,10 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Added (consistency groups: add and remove members)
+
+- `POST /volume-groups/{id}/members` `{ volume_id }` and `DELETE /volume-groups/{id}/members/{volume_id}` (admin only, audited as `volume_group.member.add` / `.remove`) change a group's members after creation; the console's group drawer gets an Add member select and a per-member Remove with confirmation. Create's rules apply (direct RBD image, one group per volume). Changes are refused with 409 while the group has snapshots, and the last member cannot be removed. Not in `atlasctl` or MCP yet.
+
 ### Added (console users can be created in a tenant)
 
 - `POST /auth/users` validates the optional `tenant_id` (1-64 of `[A-Za-z0-9._-]`, else 400; default `global` unchanged), and the Access page's Create user form has an optional Tenant field with a Tenant column in the users table, so a tenant-confined console session can be created and the tenant views tried in a browser. Role limits and tenant confinement are unchanged; `admin` stays cross-tenant. No default or seeded users.

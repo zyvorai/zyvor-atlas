@@ -153,8 +153,28 @@ function CreateGroup({ onClose, onDone }: { onClose: () => void; onDone: () => v
 function GroupDrawer({ group, admin, onClose, onChange }: { group: VolumeGroup | null; admin: boolean; onClose: () => void; onChange: () => void }) {
   const id = group?.id || "";
   const { data } = useVolumeGroup(id);
+  const { data: vols } = useVolumes();
   const [snap, setSnap] = useState(false);
+  const [pick, setPick] = useState("");
+  const [adding, setAdding] = useState(false);
   if (!group) return null;
+  const memberIds = new Set((data?.members || []).map((m) => m.volume_id));
+  // Offer direct-RBD volumes not already here; the server still refuses ones that sit in another group.
+  const eligible = (vols || []).filter((v) => v.backend_native_id?.startsWith("rbd:") && !memberIds.has(v.id));
+  const hasSnaps = (data?.snapshots.length || 0) > 0;
+  const lastMember = (data?.members.length || 0) <= 1;
+  const addMember = async () => {
+    if (!pick) return;
+    setAdding(true);
+    try {
+      await submit("post", `/volume-groups/${id}/members`, { volume_id: pick }, "add member", onChange);
+      setPick("");
+    } catch {
+      /* submit already toasted the server's reason; keep the pick so the user can retry */
+    } finally {
+      setAdding(false);
+    }
+  };
   return (
     <SlideOver open onClose={onClose} title={<span className="mono">{group.name}</span>} width={560}>
       <div className="at-stack">
@@ -168,7 +188,39 @@ function GroupDrawer({ group, admin, onClose, onChange }: { group: VolumeGroup |
             { h: "Image", f: (m) => m.rbd, mono: true },
             { h: "Volume", f: (m) => m.volume_id, mono: true },
           ]}
+          actions={(m) =>
+            admin ? (
+              <Button
+                size="sm"
+                variant="danger"
+                disabled={hasSnaps || lastMember}
+                title={hasSnaps ? "Delete the group's snapshots first" : lastMember ? "A group keeps at least one member; delete the group instead" : undefined}
+                onClick={() =>
+                  confirmThen(
+                    { title: `Remove ${m.rbd} from ${group.name}?`, message: "The image leaves the group and is no longer in its snapshots. The volume itself is kept.", confirmLabel: "Remove", danger: true },
+                    () => submit("delete", `/volume-groups/${id}/members/${m.volume_id}`, null, "remove member", onChange),
+                  )
+                }
+              >
+                Remove
+              </Button>
+            ) : undefined
+          }
         />
+        {admin && (
+          <div className="vg-row">
+            <select className="field" aria-label="Volume to add" value={pick} disabled={hasSnaps} onChange={(e) => setPick(e.target.value)}>
+              <option value="">Add an image…</option>
+              {eligible.map((v) => (
+                <option key={v.id} value={v.id}>
+                  {v.name || v.id} ({v.backend_native_id})
+                </option>
+              ))}
+            </select>
+            <Button disabled={!pick || adding || hasSnaps} onClick={addMember}>Add member</Button>
+          </div>
+        )}
+        {admin && hasSnaps && <p className="vg-dim">Members can't change while the group has snapshots. Delete them first.</p>}
         <Table
           soundings
           panelTitle="Group snapshots"

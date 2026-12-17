@@ -83,6 +83,31 @@ pub async fn group_of_volume(pool: &AnyPool, volume_id: &str) -> Result<Option<S
     )
 }
 
+/// Record one more member of an existing group.
+pub async fn add_member(pool: &AnyPool, group_id: &str, member: &Member) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO volume_group_members (group_id, volume_id, pool, image)
+         VALUES ($1, $2, $3, $4)",
+    )
+    .bind(group_id)
+    .bind(&member.0)
+    .bind(&member.1)
+    .bind(&member.2)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Drop one member from a group; `false` when it was not a member.
+pub async fn remove_member(pool: &AnyPool, group_id: &str, volume_id: &str) -> Result<bool> {
+    let res = sqlx::query("DELETE FROM volume_group_members WHERE group_id=$1 AND volume_id=$2")
+        .bind(group_id)
+        .bind(volume_id)
+        .execute(pool)
+        .await?;
+    Ok(res.rows_affected() > 0)
+}
+
 pub async fn list(pool: &AnyPool) -> Result<Vec<serde_json::Value>> {
     let rows = sqlx::query(
         "SELECT g.id, g.tenant_id, g.name, g.pool, g.created_at,
