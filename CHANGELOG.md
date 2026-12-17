@@ -9,6 +9,10 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Added (atlasctl: volume-group members)
+
+- `atlasctl volume-group-add-member <id> <volume_id>` and `volume-group-remove-member <id> <volume_id>` call the member routes added in 0.13.6.
+
 ## [0.13.6] — 2026-12-17
 
 ### Added (consistency groups: add and remove members)

@@ -630,6 +630,10 @@ enum Command {
     VolumeGroup { id: String },
     /// DELETE /api/atlas/v1/volume-groups/{id} (the volumes stay)
     VolumeGroupDelete { id: String },
+    /// POST /api/atlas/v1/volume-groups/{id}/members — add a direct-RBD volume to a group
+    VolumeGroupAddMember { id: String, volume_id: String },
+    /// DELETE /api/atlas/v1/volume-groups/{id}/members/{volume_id} (the volume stays)
+    VolumeGroupRemoveMember { id: String, volume_id: String },
     /// POST /api/atlas/v1/volume-groups/{id}/snapshots — crash-consistent snapshot of every member
     VolumeGroupSnapshot { id: String, name: String },
     /// DELETE /api/atlas/v1/volume-groups/{id}/snapshots/{name}
@@ -1554,6 +1558,16 @@ async fn main() -> Result<()> {
         Command::VolumeGroupDelete { id } => {
             ("DELETE", format!("/api/atlas/v1/volume-groups/{id}"), None)
         }
+        Command::VolumeGroupAddMember { id, volume_id } => (
+            "POST",
+            format!("/api/atlas/v1/volume-groups/{id}/members"),
+            Some(serde_json::json!({ "volume_id": volume_id })),
+        ),
+        Command::VolumeGroupRemoveMember { id, volume_id } => (
+            "DELETE",
+            format!("/api/atlas/v1/volume-groups/{id}/members/{volume_id}"),
+            None,
+        ),
         Command::VolumeGroupSnapshot { id, name } => (
             "POST",
             format!("/api/atlas/v1/volume-groups/{id}/snapshots"),
