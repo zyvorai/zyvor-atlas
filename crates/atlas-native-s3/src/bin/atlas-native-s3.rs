@@ -142,7 +142,13 @@ fn tls(args: &Args) -> Result<Option<TlsAcceptor>, String> {
         .map_err(|e| format!("TLS certificate {}: {e}", cert.display()))?;
     let key =
         PrivateKeyDer::from_pem_file(key).map_err(|e| format!("TLS key {}: {e}", key.display()))?;
-    let mut cfg = rustls::ServerConfig::builder()
+    // rustls 0.23.49 deprecates `ServerConfig::builder()`; pass the same ring provider that
+    // `main` installs. The classical-only provider is what the data path speaks today.
+    #[allow(deprecated)] // rustls 0.23.48: ring provider has no post-quantum kx
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut cfg = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| format!("TLS: {e}"))?
         .with_no_client_auth()
         .with_single_cert(certs, key)
         .map_err(|e| format!("TLS: {e}"))?;
