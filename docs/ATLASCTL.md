@@ -240,6 +240,8 @@ Local multi-image `rbd group` snapshots for direct-RBD volumes; see [DR.md](DR.m
 | `atlasctl volume-group-create` | `<name> <volume_id>... (one or more)` | POST `/api/atlas/v1/volume-groups` |
 | `atlasctl volume-group` | `<id>` | GET `/api/atlas/v1/volume-groups/{id}` |
 | `atlasctl volume-group-delete` | `<id>` | DELETE `/api/atlas/v1/volume-groups/{id}` (member volumes stay) |
+| `atlasctl volume-group-add-member` | `<id> <volume_id>` | POST `/api/atlas/v1/volume-groups/{id}/members` (admin; direct-RBD volume in no group; 409 while the group has snapshots) |
+| `atlasctl volume-group-remove-member` | `<id> <volume_id>` | DELETE `/api/atlas/v1/volume-groups/{id}/members/{volume_id}` (admin; the volume stays; 409 while the group has snapshots or for the last member) |
 | `atlasctl volume-group-snapshot` | `<id> <name>` | POST `/api/atlas/v1/volume-groups/{id}/snapshots` (crash-consistent, every member) |
 | `atlasctl volume-group-snapshot-delete` | `<id> <name>` | DELETE `/api/atlas/v1/volume-groups/{id}/snapshots/{name}` |
 | `atlasctl volume-group-rollback` | `<id> <name> [--yes]` | POST `/api/atlas/v1/volume-groups/{id}/snapshots/{name}/rollback` with `confirm: <yes>` (destructive; refused without `--yes`) |
