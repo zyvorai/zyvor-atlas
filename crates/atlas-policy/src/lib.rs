@@ -23,6 +23,86 @@ pub struct Policy {
     pub description: &'static str,
 }
 
+/// Object-storage intent: maps a named policy to S3 Object Lock settings.
+///
+/// Used when creating buckets so products can request `immutable-medical-images` or
+/// `audit-logs-7y` instead of manually specifying mode + days.
+#[derive(Debug, Clone)]
+pub struct ObjectLockIntent {
+    pub intent: &'static str,
+    /// `"GOVERNANCE"` or `"COMPLIANCE"`.
+    pub mode: &'static str,
+    /// Default retention in days (0 = no default rule, objects locked individually).
+    pub default_retention_days: u32,
+    pub description: &'static str,
+}
+
+/// Built-in object-lock intents for compliance and healthcare workloads.
+pub const OBJECT_LOCK_INTENTS: &[ObjectLockIntent] = &[
+    ObjectLockIntent {
+        intent: "immutable-medical-images",
+        mode: "COMPLIANCE",
+        default_retention_days: 2555, // ~7 years
+        description: "Medical imaging (DICOM) — COMPLIANCE, 7-year retention",
+    },
+    ObjectLockIntent {
+        intent: "audit-logs-7y",
+        mode: "COMPLIANCE",
+        default_retention_days: 2555,
+        description: "Audit / compliance logs — COMPLIANCE, 7-year retention",
+    },
+    ObjectLockIntent {
+        intent: "clinical-notes-3y",
+        mode: "GOVERNANCE",
+        default_retention_days: 1095, // 3 years
+        description: "Clinical notes — GOVERNANCE, 3-year retention",
+    },
+    ObjectLockIntent {
+        intent: "worm-backup",
+        mode: "GOVERNANCE",
+        default_retention_days: 90,
+        description: "Backup objects — GOVERNANCE, 90-day retention",
+    },
+];
+
+/// Look up an object-lock intent by name.
+pub fn find_object_lock_intent(intent: &str) -> Option<&'static ObjectLockIntent> {
+    OBJECT_LOCK_INTENTS.iter().find(|p| p.intent == intent)
+}
+
+/// Resolve an intent into the settings needed to lock a single object.
+/// Returns `(mode, retain_until_iso8601)` or `None` if the intent is unknown.
+/// `now_unix` is the current time in seconds since the Unix epoch.
+/// The returned timestamp is a simple UTC ISO-8601 string (no fractional seconds).
+pub fn object_lock_for_intent(intent: &str, now_unix: i64) -> Option<(String, String)> {
+    let p = find_object_lock_intent(intent)?;
+    let until = now_unix + (p.default_retention_days as i64) * 86_400;
+    let secs = until.max(0);
+    let days = secs / 86_400;
+    let time = secs % 86_400;
+    let (y, m, d) = civil_from_days(days);
+    let hh = time / 3600;
+    let mm = (time % 3600) / 60;
+    let ss = time % 60;
+    let iso = format!("{y:04}-{m:02}-{d:02}T{hh:02}:{mm:02}:{ss:02}Z");
+    Some((p.mode.to_string(), iso))
+}
+
+/// Convert days since Unix epoch (1970-01-01) to (year, month, day).
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    (y, m as u32, d as u32)
+}
+
 /// Default block/file StorageClasses (match the Rook lab manifests, PDF §7.1).
 pub const DEFAULT_BLOCK_SC: &str = "zyvor-rbd-prod";
 pub const DEFAULT_FILE_SC: &str = "zyvor-cephfs-shared";
@@ -76,15 +156,10 @@ pub fn find(intent: &str) -> Option<&'static Policy> {
     POLICIES.iter().find(|p| p.intent == intent)
 }
 
-/// Default backend for new object (bucket) provisioning — Ceph RGW. Deliberately not
-/// part of the [`Policy`]/[`resolve`] machinery above: those describe StorageClass/access-mode/
-/// volume-mode placement for PVC-shaped provisioning, none of which apply to an S3 bucket. This is
-/// the one thing bucket creation actually needs resolved with an explicit-override-wins default,
-/// so the choice lives in one named, testable place instead of a route-handler literal.
+/// Default backend for new object (bucket) provisioning — Ceph RGW.
 pub const DEFAULT_OBJECT_BACKEND: &str = "bkd_ceph_lab";
 
-/// Resolve which backend provisions a new bucket: an explicit `backend_id` always wins; otherwise
-/// [`DEFAULT_OBJECT_BACKEND`].
+/// Resolve which backend provisions a new bucket.
 pub fn resolve_object_backend(explicit: Option<&str>) -> String {
     explicit
         .map(str::to_string)
@@ -92,20 +167,11 @@ pub fn resolve_object_backend(explicit: Option<&str>) -> String {
 }
 
 /// Resolve a placement decision from an optional intent and the requested volume kind.
-///
-/// Precedence: explicit `storage_class_override` › named policy › kind default.
-///
-/// A `Some(intent)` that doesn't match any entry in [`POLICIES`] is an error (most likely a
-/// typo) rather than a silent fall-through to the kind default — the two cases ("no policy
-/// given" vs. "policy given but unrecognized") were previously indistinguishable to the caller,
-/// so a typo'd `policy` field would provision storage silently rather than failing loudly.
 pub fn resolve(
     intent: Option<&str>,
     kind: VolumeKind,
     storage_class_override: Option<&str>,
 ) -> Result<Placement, String> {
-    // Explicit override wins — the caller is taking full control of placement, so its `kind`
-    // (not a policy's) is authoritative here.
     if let Some(sc) = storage_class_override {
         let (access, mode) = defaults_for_kind(kind);
         return Ok(Placement {
@@ -116,8 +182,6 @@ pub fn resolve(
             kind,
         });
     }
-    // Named policy — the policy fully determines the backing storage, so its `kind` overrides
-    // whatever the caller passed (which may just be the client library's default).
     if let Some(name) = intent {
         return match find(name) {
             Some(p) => Ok(Placement {
@@ -129,15 +193,10 @@ pub fn resolve(
             }),
             None => Err(format!(
                 "unknown policy {name:?} — known policies: {}",
-                POLICIES
-                    .iter()
-                    .map(|p| p.intent)
-                    .collect::<Vec<_>>()
-                    .join(", ")
+                POLICIES.iter().map(|p| p.intent).collect::<Vec<_>>().join(", ")
             )),
         };
     }
-    // No intent given at all — fall back to a sensible default for the kind.
     let (access, mode) = defaults_for_kind(kind);
     Ok(Placement {
         intent: "default".to_string(),
@@ -198,8 +257,6 @@ mod tests {
 
     #[test]
     fn override_ignores_unknown_intent() {
-        // storage_class_override wins outright — an unrecognized intent alongside it is not an
-        // error since it's purely a cosmetic label at that point (PDF §12.3 override precedence).
         let p = resolve(Some("nonsense"), VolumeKind::Block, Some("custom-sc")).unwrap();
         assert_eq!(p.storage_class, "custom-sc");
     }
@@ -213,5 +270,31 @@ mod tests {
     fn resolve_object_backend_defaults_to_ceph_rgw() {
         assert_eq!(resolve_object_backend(None), DEFAULT_OBJECT_BACKEND);
         assert_eq!(DEFAULT_OBJECT_BACKEND, "bkd_ceph_lab");
+    }
+}
+
+#[cfg(test)]
+mod object_lock_tests {
+    use super::*;
+
+    #[test]
+    fn known_object_lock_intents_resolve() {
+        let medical = find_object_lock_intent("immutable-medical-images").unwrap();
+        assert_eq!(medical.mode, "COMPLIANCE");
+        assert_eq!(medical.default_retention_days, 2555);
+
+        let audit = find_object_lock_intent("audit-logs-7y").unwrap();
+        assert_eq!(audit.mode, "COMPLIANCE");
+
+        assert!(find_object_lock_intent("no-such-policy").is_none());
+    }
+
+    #[test]
+    fn object_lock_for_intent_computes_future_date() {
+        let now = 1_767_225_600;
+        let (mode, until) = object_lock_for_intent("worm-backup", now).unwrap();
+        assert_eq!(mode, "GOVERNANCE");
+        assert!(until.starts_with("2026-04-01T"));
+        assert!(until.ends_with("Z"));
     }
 }
