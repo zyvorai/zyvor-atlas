@@ -32,7 +32,7 @@ Atlas centralizes it:
 ## Crate topology
 
 ```
-atlas-api-types  ─────────────┐ (DTOs: the shared contract)
+atlas-api-types  ──────────────━ (DTOs: the shared contract)
         ▲                      │
         │                      ▼
 atlas-common            atlas-driver-core ──► StorageDriver trait, DriverError, DriverRegistry
@@ -72,134 +72,32 @@ gateway depends on, so the control plane never needs `CAP_BPF`/`CAP_PERFMON`. It
 (`/io/{health,summary,histograms,workloads,rca,leases,coverage,native,poll}`, `/metrics`) that the
 gateway or an operator can poll; fake bio source by default, real CO-RE `block_rq_*` attach behind the
 `bpf` feature (latency, queue time, pid/cgroup attribution, kernel-aggregated Atlas Native I/O; if
-attach fails, live mode reports missing programs rather than fabricating data). See [IO_EBPF.md](IO_EBPF.md).
+the host kernel is older than the program needs, it stays on the fake source and reports why).
+See [IO.md](IO.md).
 
-## The driver contract
+## Drivers
 
-`atlas-driver-core::StorageDriver` (PDF §17.2):
+| Backend | Crate | What it does | Notes |
+|---------|-------|--------------|-------|
+| Ceph RBD / CephFS | `atlas-driver-ceph` | CSI PVC/PV/VolumeSnapshot via Kubernetes | Default for `production`/`database`/`shared` policies |
+| Ceph RGW (object) | `atlas-driver-rgw` | Generic SigV4 S3 client (`S3Target`) for bucket/object CRUD, presigned URLs, Object Lock (bucket config + per-object retention/legal hold). Gateway exposes `GET /buckets/{id}/object-lock` and per-object retention/legal-hold endpoints. Named intents (`immutable-medical-images`, `audit-logs-7y`, …) map to mode + retention days. See [`OBJECT_LOCK.md`](OBJECT_LOCK.md). | Default backend for `POST /buckets` (`bkd_ceph_lab`, via Rook `ObjectBucketClaim`). Supports `object_lock` + `object_lock_mode` + `default_retention_days` at create time, or a `policy` intent. Also used for any bring-your-own S3-compatible endpoint (MinIO, Garage, AWS, a customer-run RustFS) — see `docs/RUSTFS.md` for the history of Atlas's now-removed first-party RustFS integration. |
+| NFS | `atlas-driver-nfs` | NFS exports | |
+| ZFS | `atlas-driver-zfs` | Local ZFS datasets | Remote ZFS not yet supported |
+| Longhorn | `atlas-driver-longhorn` | Longhorn volumes | |
+| Atlas Native | `atlas-driver-native` | Atlas Native block + filesystem | |
+| SAN / Cloud | `atlas-driver-san`, `atlas-driver-cloudblock` | Future | |
+| macOS | `atlas-mac-agent` | diskutil / APFS | |
 
-```rust
-#[async_trait]
-pub trait StorageDriver: Send + Sync {
-    fn backend_id(&self) -> &str;
-    async fn discover(&self) -> Result<DiscoveryResult, DriverError>;
-    async fn health(&self)   -> Result<StorageHealth, DriverError>;
-    async fn list_pools(&self)               -> Result<Vec<StoragePool>, DriverError>;
-    async fn list_volumes(&self, pool: &str) -> Result<Vec<StorageVolume>, DriverError>;
-    async fn metrics(&self)  -> Result<Vec<MetricSample>, DriverError>;
-    // write path (MVP slice 2) — default to Err(DriverError::NotImplemented)
-    async fn create_volume / expand_volume / delete_volume / create_snapshot / clone_snapshot / delete_snapshot
-}
-```
+## Intent policies
 
-Read methods are live in slice 1. Write methods default to `NotImplemented` so slice 2 is
-purely additive.
+Products request an *intent* (`production`, `database`, `shared`, `development`, `ai`). Atlas resolves it to a StorageClass, access mode, and volume mode. Object-storage intents (`immutable-medical-images`, `audit-logs-7y`, `clinical-notes-3y`, `worm-backup`) map to S3 Object Lock mode and default retention days. See `crates/atlas-policy` and `docs/OBJECT_LOCK.md`.
 
-### Drivers today
+## Object storage flow
 
-| Driver | Crate | What it does | Notes |
-|---|---|---|---|
-| Real Ceph | `atlas-driver-ceph` | Parses `ceph status`, `ceph df detail`, `ceph osd tree`, `rbd ls -l` into DTOs | Arg-arrays only, `--format json`. `ATLAS_CEPH_DRIVER_MODE=real`. An extra cluster is `POST /backends` with `mon_host` / `conf_path` / `keyring_path`, or `ATLAS_CEPH_EXTERNAL_*`. See `docs/CEPH_EXTERNAL.md`. |
-| Fake Ceph | `atlas-driver-ceph` | Deterministic fixtures | For local dev/tests/demo. `ATLAS_CEPH_DRIVER_MODE=fake` (default). |
-| Real NFS | `atlas-driver-nfs` | `showmount -e` for exports → pools; `/proc/mounts` + `df` for capacity when the export happens to already be locally mounted, `None` otherwise | `ATLAS_NFS_DRIVER_MODE=real`. Never fabricates: an export the server doesn't have is dropped, not invented; unreachable → `DriverError::Unreachable`. Needs `nfs-common`/`showmount` on `PATH`. |
-| Fake NFS | `atlas-driver-nfs` | Deterministic fixtures | `ATLAS_NFS_DRIVER_MODE=fake` (default). |
-| Real ZFS | `atlas-driver-zfs` | `zpool list -Hp`/`zfs list -Hp` **locally**, on whatever host the gateway process itself runs on | `ATLAS_ZFS_DRIVER_MODE=real`. No remote/SSH support yet — ZFS has no remote query protocol the way `ceph`/`rbd` does. Never fabricates. Needs `zfsutils-linux`. Also the target of `POST /zfs/pools/from-device` (raw-disk provisioning, see `docs/DISKS.md`). |
-| Fake ZFS | `atlas-driver-zfs` | Deterministic fixtures | `ATLAS_ZFS_DRIVER_MODE=fake` (default). |
-| Ceph RGW (object) | `atlas-driver-rgw` | Generic SigV4 S3 client (`S3Target`) for bucket/object CRUD, presigned URLs | Default backend for `POST /buckets` (`bkd_ceph_lab`, via Rook `ObjectBucketClaim`). Also used for any bring-your-own S3-compatible endpoint (MinIO, Garage, AWS, a customer-run RustFS) — see `docs/RUSTFS.md` for the history of Atlas's now-removed first-party RustFS integration. |
-| Longhorn | `atlas-driver-longhorn` | Longhorn v1beta2 CRDs: discover `nodes`/`volumes`/`replicas`; create, delete and expand `volumes` (disk and node selectors); create and delete `snapshots`; clone a snapshot; create, list and delete `backups` | `ATLAS_LONGHORN_ENABLE=1`. `POST /volumes` still provisions a PVC. See `docs/LONGHORN.md`. |
-| WEKA | `atlas-driver-weka` | WEKA REST v2: discover the cluster and filesystems; create and delete a filesystem (`POST`/`DELETE /fileSystems`) | `ATLAS_WEKA_ENABLE=1`. Fake mode mutates an in-memory list; real mode calls the API. The gateway volume routes do not dispatch these writes. See `docs/COMPARISON.md`. |
-| atlas-native | `atlas-driver-native` | `atlas-native-node` HTTP API (`/v1/status`, `/v1/volumes`, snapshots): one cluster, one replicated `native` pool, block volumes; create/expand/delete volumes, create/delete snapshots, clone/restore from a snapshot (copy-on-write); block reads/writes (`/volumes/{id}/data`) | `ATLAS_NATIVE_ENABLE=1` registers `bkd_native`; `ATLAS_NATIVE_DRIVER_MODE=real` + `ATLAS_NATIVE_ENDPOINTS` for a live cluster (fake keeps volumes in memory). The only driver whose write methods the gateway calls: `POST /volumes` with `kubernetes.backend_id: bkd_native`, expand, and the snapshot/clone/restore routes run synchronously through it. See `docs/NATIVE_NODE.md`. |
-| Kubernetes | `atlas-driver-k8s` | Lists StorageClasses / PVCs / PVs via `kube-rs`; tags Ceph-backed classes | Always live when a cluster is reachable. Also the mechanism behind `POST /ceph/devices` (patches the `CephCluster` CR for raw-disk-to-OSD provisioning, see `docs/DISKS.md`). |
+1. `POST /buckets` (or `atlasctl create-bucket`)
+2. Job creates Rook `ObjectBucketClaim`
+3. If object lock or a named policy is requested, the unlocked bucket is deleted and recreated with `x-amz-bucket-object-lock-enabled`, then `PutBucketObjectLockConfiguration` is applied
+4. Inventory records the bound bucket
+5. Per-object retention and legal hold are available via gateway routes
 
-## Request flow (discovery)
-
-```
-POST /api/atlas/v1/backends/{id}/discover
-        │
-        ▼
-gateway: resolve driver from DriverRegistry ──► atlas-discovery::run_discovery
-        │                                              │
-        │                                              ▼
-        │                                    driver.discover()  (ceph/rbd CLI or fixtures)
-        │                                              │
-        │                                              ▼
-        │                             atlas-inventory::upsert_discovery (SQLite, one tx)
-        │                                   cluster → pools → osds → volumes
-        ▼
-audit row (storage_audit_logs) + JSON summary back to caller
-```
-
-Reads (`/pools`, `/volumes`, `/clusters`, …) come straight from the inventory (SQLite or Postgres,
-selected by `ATLAS_DATABASE_URL`'s scheme).
-`/storage-classes`, `/kubernetes/pvcs`, `/kubernetes/pvs` are served **live** from the k8s driver.
-
-## Data model (SQLite or Postgres, via `sqlx::Any`)
-
-The query layer runs against `sqlx::AnyPool`: the same `$N`-placeholder SQL text dispatches to
-either backend, auto-detected from `ATLAS_DATABASE_URL`'s scheme (`sqlite://` default,
-`postgres://` for HA/multi-replica — see [HA.md](HA.md)). Schema is forked into two migration
-trees kept in lock-step (`migrations/` SQLite, `migrations-postgres/` Postgres dialect; CI fails
-if their highest migration numbers diverge) using a documented type-mapping convention
-(`TIMESTAMPTZ`→RFC3339 `TEXT`, `JSONB`→`TEXT` + `json_valid()` CHECK, `BIGSERIAL`→`INTEGER PK
-AUTOINCREMENT`/`BIGSERIAL`, `BIGINT`→`INTEGER`). Core tables:
-
-| Table | Purpose |
-|---|---|
-| `storage_backends` | Registered backends (type, mode, capabilities, secret **reference** only) |
-| `storage_clusters` | Discovered clusters (fsid, capacity, health) |
-| `storage_pools` | Normalized pools (kind rbd/cephfs/rgw, device class, replica size) |
-| `storage_osds` | OSD up/in state, device class, host |
-| `storage_volumes` | Zyvor volume abstraction (FK → cluster/pool) |
-| `product_bindings` | Ownership: which product/resource/role owns a volume/bucket/share |
-| `storage_snapshots` | Snapshot metadata + parent/clone dependency (slice 2) |
-| `storage_jobs` | Async job records (slice 2) |
-| `storage_policies` | Intent → placement/protection/backup/security (slice 2) |
-| `storage_alerts` | Alert records (slice 2) |
-| `storage_audit_logs` | Every sensitive action (PDF §14.3) |
-
-Ownership mapping (`product_bindings`) is what lets Atlas answer "which VM owns this RBD image?"
-and "which OSDs affect this VM?" — required for RCA, billing, and safe cleanup.
-
-## Security posture
-
-- **Secret references, never secrets** — backends store a reference (Kubernetes Secret / Vault
-  path); no keyrings/keys in Atlas tables (PDF §14.1).
-- **Real Ceph credentials stay in-cluster** — the real-mode gateway renders `/etc/ceph` from the
-  Rook mon Secret via an initContainer (keyring mode `0600`, process runs as uid `10001`); the
-  admin key never leaves the cluster.
-- **JWT auth** — cluster manifests set `ATLAS_AUTH_REQUIRED=1` and load `ATLAS_JWT_SECRET` from
-  Secret `atlas-gateway-auth`. Local `make run` stays open on loopback. The process **refuses to
-  start** if it would listen beyond loopback without authentication, or if auth is required and the
-  JWT secret (or the previous one, when set) or the admin password is missing or weak
-  ([CONFIGURATION.md](CONFIGURATION.md#network-listeners-require-authentication)).
-- **Bootstrap admin** — optional `ATLAS_BOOTSTRAP_ADMIN_TOKEN` (raw bearer) lets a fresh deploy mint
-  lasting service-account JWTs; remove it from the Secret after first use.
-- **Audit everything** — discovery, backend registration, and write actions.
-
-## Configuration
-
-All via environment (see `.env.example`), loaded by `atlas-common::Config::from_env()` with
-secret-redacting `Debug`:
-
-| Env | Default | Meaning |
-|---|---|---|
-| `ATLAS_BIND_ADDR` | `127.0.0.1:5110` | Gateway listen address |
-| `ATLAS_DATABASE_URL` | `sqlite://atlas.db?mode=rwc` | SQLite URL (WAL + FK on), or `postgres://...` for HA/multi-replica — see [HA.md](HA.md) |
-| `ATLAS_CEPH_DRIVER_MODE` | `fake` | `real` (ceph/rbd CLI) or `fake` (fixtures) |
-| `ATLAS_CEPH_EXTERNAL_MON_HOST` / `_CONF` / `_KEYRING` / `_USER` / `_ID` / `_NAME` | *(unset)* | Register a second, live Ceph backend at startup. See [CEPH_EXTERNAL.md](CEPH_EXTERNAL.md) |
-| `ATLAS_NFS_DRIVER_MODE` / `ATLAS_ZFS_DRIVER_MODE` | `fake` | `real` (live `showmount`/`zpool`/`zfs` discovery) or `fake` (fixtures) |
-| `ATLAS_MACOS_ENABLE` / `ATLAS_MACOS_DRIVER_MODE` / `ATLAS_MACOS_AGENTS` | off / `fake` | macOS backend for the Mac the gateway runs on, and the list of `atlas-mac-agent` URLs for a fleet — see [MACOS.md](MACOS.md) |
-| `ATLAS_S3_CA_CERT` | *(unset)* | Path to a mounted CA cert to additionally trust for any S3-compatible endpoint (private CA / self-signed) — never disables verification, only adds one root |
-| `ATLAS_LONGHORN_ENABLE` | `0` | Register the Longhorn backend (see `docs/LONGHORN.md`) |
-| `ATLAS_NATIVE_ENABLE`, `ATLAS_NATIVE_DRIVER_MODE`, `ATLAS_NATIVE_ENDPOINTS`, `ATLAS_NATIVE_TOKEN_FILE`, `ATLAS_NATIVE_CA_CERT`, `ATLAS_NATIVE_CLIENT_CERT`/`_KEY`, `ATLAS_NATIVE_TIMEOUT_SECS` | off / `fake` / – / – / – / – / `10` | Register the atlas-native backend `bkd_native` (see `docs/NATIVE_NODE.md`, "Atlas gateway") |
-| `ATLAS_HOST_MOUNTINFO_PATH` | *(unset)* | Path to a hostPath-mounted `/proc/1/mountinfo` (e.g. `/host-mountinfo`) so the ZFS root/boot-disk safety check can see the *host's* real mount table from inside a container, not just its own mount namespace — see `docs/DISKS.md` |
-| `ATLAS_RATE_LIMIT_RPM` | `0` (off); the Helm chart sets `600` | Per-actor per-minute request budget |
-| `ATLAS_RATE_LIMIT_SYNC_SECS` | `2` | Cross-replica rate-limit counter sync interval (Postgres only) |
-| `ATLAS_STATE_BACKUP_SECS` | *(unset)* | Interval for periodic self-state backup to any S3-compatible endpoint (the bucket is created on first use) |
-| `ATLAS_KUBECONFIG` | *(unset)* | Explicit kubeconfig; else in-cluster/default |
-| `ATLAS_JWT_SECRET` | dev default | HS256 secret (≥32 bytes required when auth is on) |
-| `ATLAS_AUTH_REQUIRED` | `0` (local) / `1` (k8s, images) | Require JWT on `/api` routes; mandatory for listeners beyond loopback |
-| `ATLAS_ADMIN_PASSWORD` | *(unset; no built-in password)* | Console admin password (12+ characters, required when auth is on) |
-| `ATLAS_BOOTSTRAP_ADMIN_TOKEN` | *(unset)* | One-shot admin bearer for first mint |
-| `ATLAS_AI_BASE_URL` / `ATLAS_AI_MODEL` | *(unset)* | Optional OpenAI-compatible provider for the AI Ops Advisor — see [AI_ADVISOR.md](AI_ADVISOR.md) |
-| `RUST_LOG` | `info` | tracing filter |
+See `docs/OBJECT_LOCK.md` for the full API and CLI reference.
