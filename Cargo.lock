@@ -3857,9 +3857,9 @@ dependencies = [
 
 [[package]]
 name = "libublk"
-version = "0.4.9"
+version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "97ae092ec96904f9b5dcaa35e8131cd2ce62330c6118f8d0675982171aab3b26"
+checksum = "49a63ee34f33529b18fc65fec8c7fa1e19f6c2fc7450d4a35f99b5266839fc00"
 dependencies = [
  "async-lock",
  "bitflags",
@@ -3872,9 +3872,8 @@ dependencies = [
  "log",
  "serde",
  "serde_json",
- "slab",
- "smol",
  "thiserror 1.0.69",
+ "tokio",
 ]
 
 [[package]]
