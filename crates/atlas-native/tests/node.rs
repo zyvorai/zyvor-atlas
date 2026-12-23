@@ -179,7 +179,8 @@ impl Cluster {
                 cross_group_dedup: false,
                 concurrent_commits: None,
                 atomic_truncate: None,
-                spread_placement: None,
+                // Tests here name the nodes that hold an extent.
+                spread_placement: Some(false),
                 min_replicas: None,
                 drain_nodes: Vec::new(),
                 rebalance_threshold_percent: None,

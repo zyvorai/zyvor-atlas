@@ -180,6 +180,7 @@ Verify:
 ```bash
 curl -s "${H[@]}" $B/health
 curl -s "${H[@]}" $B/readyz          # ceph_driver.mode=real
+curl -s "${H[@]}" $B/api/atlas/v1/doctor   # install checks: fix every "fail"
 curl -s "${H[@]}" -X POST $B/api/atlas/v1/backends/bkd_ceph_lab/discover
 curl -s "${H[@]}" $B/api/atlas/v1/storage-classes | jq
 curl -s "${H[@]}" "$B/api/atlas/v1/volumes?kind=block" | jq

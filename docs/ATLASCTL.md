@@ -49,7 +49,7 @@ Read-only. `discover` is the one write: it triggers a discovery pass.
 |---|---|---|
 | `atlasctl health` | - | GET `/health` |
 | `atlasctl ready` | - | GET `/readyz` (deep check: DB, driver, k8s) |
-| `atlasctl doctor` | - | GET `/doctor` (ready + inventory + alerts + jobs) |
+| `atlasctl doctor` | - | GET `/doctor` (ready + inventory + alerts + jobs); with a token, `/api/atlas/v1/doctor` adds the install checks |
 | `atlasctl version` | - | GET `/version` |
 | `atlasctl backends` | - | GET `/api/atlas/v1/backends` |
 | `atlasctl backends-summary` | - | GET `/api/atlas/v1/backends/summary` |

@@ -106,6 +106,53 @@ pins that capacity; its `locked_until` is recorded like any other lock). On norm
 `likely_ransomware` only, at most once per volume every 6 hours. It acts as
 `system:ransomware-guard`. Off by default.
 
+### Block volumes (Ceph RBD)
+
+```
+GET /api/atlas/v1/volumes/{id}/ransomware/block?from=<snap>&to=<snap>&max_bytes=&max_read_bytes=&max_secs=
+```
+
+Admin only, because it reads volume data. Read-only: it takes, locks and deletes nothing
+(`can_execute: false`), and it is not part of auto-protect or `protect`. `from` and `to` are RBD
+snapshot names of the volume's image, `from` the older one; Atlas does not take them for you.
+
+The driver sizes the change with `rbd diff --from-snap`, then reads `rbd export-diff --from-snap`
+and measures the Shannon entropy of 4 KiB blocks in a sample of the changed extents.
+
+| Limit | Default | Ceiling | Meaning |
+|---|---|---|---|
+| `max_bytes` | 256 MiB | 4 GiB | changed bytes examined |
+| `max_read_bytes` | 4 GiB | 64 GiB | changed bytes pulled from the cluster (the diff carries data inline, so skipped bytes are still read) |
+| `max_secs` | 120 | 900 | wall-clock time of the data scan (the extent listing is timed separately, up to the same figure) |
+
+When the change is larger than `max_bytes`, the examined chunks (4 KiB to 1 MiB, depending on the budget) are spread over what is read.
+If the size could not be determined they are the first ones in offset order.
+
+`status` is `complete` only when every changed byte was examined, otherwise `partial`. `coverage` is
+the examined share of the changed data (`null` if unknown). `verdict` is:
+
+- `suspicious`: at least 1 MiB was measured and half or more of it is high entropy.
+- `insufficient_data`: nothing suspicious found but the sample is partial, or the data is high
+  entropy but under 1 MiB. A partial sample is never reported `normal`.
+- `normal`: everything was examined and it is mostly not high entropy.
+
+`risk_score` is `0.7 * high-entropy share + 0.3 * change volume` (volume saturates at 25% of the
+provisioned size); it does not decide the verdict.
+
+Limits:
+
+- **False positives.** Compressed data (archives, media, compressed database pages) and
+  guest-side encryption (LUKS, TDE) look the same as ransomware. There is a test showing gzip output
+  judged `suspicious`. There is no `likely_ransomware` verdict for block volumes.
+- **False negatives.** Encryption mixed with a larger amount of ordinary writes (under half of the
+  sample), partial-block or low-entropy (for example base64) encryption, data outside the sample,
+  and wiping by discard or zeroing (reported in `zeroed_bytes`, not flagged) are not caught.
+- The request is synchronous and reads from the cluster; there is no background job or concurrency
+  limit for it.
+- Not run against a real Ceph cluster. The `rbd diff --format json` extent shape and the
+  `--from-snap` / `--no-progress` invocation are tested only as parsing and fixtures. The encryption
+  test encrypts sample data with ChaCha20-Poly1305 inside a synthetic diff stream.
+
 ## Verification status
 
 Unit and integration tested (engine, Raft catalog, node HTTP, driver fake, gateway, S3 gateway).

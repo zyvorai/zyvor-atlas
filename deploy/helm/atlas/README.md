@@ -40,6 +40,12 @@ Expects to run in `ceph.rookNamespace` (default `rook-ceph`) with Rook's mon end
 and admin keyring Secret already present — this chart doesn't stand up Ceph itself, see
 `deploy/rook-ceph-lab/`.
 
+## Volume and VM snapshots
+
+Installing the chart creates whatever is missing for Kubernetes `VolumeSnapshot` (and so KubeVirt
+`VirtualMachineSnapshot`): CRDs, snapshot-controller and the Ceph RBD / CephFS classes. It needs an
+installer allowed to create CRDs and cluster RBAC. See [SNAPSHOTS.md](../../../docs/SNAPSHOTS.md).
+
 ## Object storage: Ceph RGW (default), or bring your own S3
 
 New buckets default to Ceph RGW (`ceph.enabled=true`, above) via Rook `ObjectBucketClaim`. Atlas is

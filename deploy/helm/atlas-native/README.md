@@ -35,7 +35,7 @@ kubectl -n atlas-native get secret atlas-native-api -o jsonpath='{.data.token}' 
 | `podAntiAffinity` | soft | `soft`, `hard` or `none`. |
 | `serviceMonitor.enabled` | false | Prometheus Operator `ServiceMonitor` for `/metrics`. |
 | `csi.enabled` | false | CSI driver `native.atlas.zyvor.ai` ([`docs/NATIVE_CSI.md`](../../../docs/NATIVE_CSI.md)): CSIDriver, controller Deployment, node DaemonSet and the StorageClass `csi.storageClass.name`. |
-| `csi.snapshots.enabled` | false | external-snapshotter sidecar and the VolumeSnapshotClass `csi.snapshots.className`; needs the VolumeSnapshot CRDs and snapshot-controller. |
+| `csi.snapshots.enabled` | true | external-snapshotter sidecar and VolumeSnapshotClass `csi.snapshots.className`; missing CRDs and snapshot-controller are created by a hook Job ([SNAPSHOTS.md](../../../docs/SNAPSHOTS.md)) |
 | `csi.node.updateStrategy` | OnDelete | Restarting a node plugin breaks the mounts on that node, so upgrades don't roll it. |
 | `csi.storageClass.extentBytes`, `csi.storageClass.mountOptions` | 0, [] | Extent grid of new filesystems; whitelisted `atlas-native-mount` options. |
 | `smb.enabled` | false | SMB gateway ([`docs/NATIVE_SMB.md`](../../../docs/NATIVE_SMB.md)): single-replica privileged Deployment running Samba over FUSE mounts of `smb.shares`, and a Service on 445. Needs `smb.users.existingSecret` (key `users.json`) or inline `smb.users.list`. |

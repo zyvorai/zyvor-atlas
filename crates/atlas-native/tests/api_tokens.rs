@@ -733,15 +733,18 @@ fn the_change_list_is_for_tokens_that_read_the_filesystem() {
 
     for who in ["reader", "reader-a", "data-a", "data-all", "gateway", "ops"] {
         admitted(a, who, "GET", "/v1/fs/a/changes", b"");
+        admitted(a, who, "GET", "/v1/fs/a/snapshots/none/changes", b"");
     }
     // Limited to another filesystem, or to a volume only.
     for who in ["reader-a", "data-a"] {
         forbidden(a, who, "GET", "/v1/fs/b/changes");
+        forbidden(a, who, "GET", "/v1/fs/b/snapshots/none/changes");
     }
     forbidden(a, "block-v1", "GET", "/v1/fs/a/changes");
     // Lifecycle, replication and unlock alone do not read a filesystem.
     for who in ["csi", "replicate", "officer"] {
         forbidden(a, who, "GET", "/v1/fs/a/changes");
+        forbidden(a, who, "GET", "/v1/fs/a/snapshots/none/changes");
     }
 }
 

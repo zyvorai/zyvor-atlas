@@ -122,6 +122,21 @@ gateway:
   # (/api/atlas/v1/mcp) needs for long-lived sessions.
   requestTimeout: "0s"
 
+# Kubernetes VolumeSnapshot support (docs/SNAPSHOTS.md), needed for KubeVirt VM snapshots. A
+# pre-install/pre-upgrade Job creates only what is missing: the CRDs, snapshot-controller and, where
+# Rook's CSI drivers are installed, a VolumeSnapshotClass each for RBD and CephFS. Nothing existing is
+# changed, and uninstalling the chart leaves all of it in place.
+snapshots:
+  setup:
+    enabled: true
+    # auto: install snapshot-controller unless one is found. skip: managed clusters whose controller
+    # is not visible (it runs on the control plane). install: install without looking.
+    controller: auto
+    controllerImage: ""  # empty = registry.k8s.io/sig-storage/snapshot-controller:v8.2.0
+    image: docker.io/alpine/kubectl:1.33.4  # the Job's image: needs /bin/sh and kubectl
+    rbdClass: zyvor-rbd-snapclass  # the name Atlas asks for when a request names no class
+    cephfsClass: zyvor-cephfs-snapclass
+
 persistence:
   size: 1Gi
   # Omit (null) to use the cluster's default StorageClass — matches deploy/k8s/atlas-gateway.yaml.

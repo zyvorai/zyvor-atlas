@@ -5,3 +5,11 @@ Token:            kubectl -n {{ .Release.Namespace }} get secret {{ include "atl
 
 Mutations sent to a follower get 421 with the leader's pod name in "leader"; send them to
 <leader>.{{ include "atlas-native.fullname" . }}.{{ .Release.Namespace }}.svc instead.
+{{- if and .Values.csi.enabled .Values.csi.snapshots.enabled }}
+{{- $setup := .Values.csi.snapshots.setup | default dict }}
+{{- if not (and (hasKey $setup "enabled") (not $setup.enabled)) }}
+
+Snapshots: a Job created whatever was missing and reports what it could not do. Read it:
+  kubectl -n {{ .Release.Namespace }} logs job/{{ printf "%s-snapshot-setup" (include "atlas-native.fullname" .) | trunc 52 | trimSuffix "-" }}
+{{- end }}
+{{- end }}

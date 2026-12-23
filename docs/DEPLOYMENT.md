@@ -136,6 +136,11 @@ YAML
 kubectl -n default get pvc atlas-rbd-smoke      # → Bound
 ```
 
+### Snapshot support
+
+The Ceph deploy script and the Helm charts create missing snapshot CRDs, controller and classes, and
+report what Rook or KubeVirt must still provide: [SNAPSHOTS.md](SNAPSHOTS.md).
+
 ## 3. Run Atlas in real Ceph mode
 
 ```bash
@@ -171,6 +176,7 @@ Verify:
 ```bash
 curl -s "${H[@]}" $B/health
 curl -s "${H[@]}" $B/readyz          # ceph_driver.mode=real
+curl -s "${H[@]}" $B/api/atlas/v1/doctor   # install checks: fix every "fail"
 curl -s "${H[@]}" -X POST $B/api/atlas/v1/backends/bkd_ceph_lab/discover
 curl -s "${H[@]}" $B/api/atlas/v1/storage-classes | jq
 curl -s "${H[@]}" "$B/api/atlas/v1/volumes?kind=block" | jq

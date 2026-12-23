@@ -854,6 +854,33 @@ pub(crate) fn rbd_export_diff_head_child_at(
         .map_err(|e| DriverError::Unreachable(format!("failed to spawn `rbd`: {e}")))
 }
 
+/// Spawn `rbd export-diff --from-snap <from> pool/image@to -`, stdout and stderr piped. Read-only.
+/// `--no-progress` keeps stderr small enough to read after stdout.
+pub(crate) fn rbd_export_diff_between_child_at(
+    prefix: &[String],
+    pool: &str,
+    image: &str,
+    from: &str,
+    to: &str,
+) -> Result<tokio::process::Child, DriverError> {
+    let spec = format!("{pool}/{image}@{to}");
+    let mut command = cmd("rbd");
+    command.args(prefix);
+    command
+        .args([
+            "export-diff",
+            "--no-progress",
+            "--from-snap",
+            from,
+            &spec,
+            "-",
+        ])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| DriverError::Unreachable(format!("failed to spawn `rbd`: {e}")))
+}
+
 /// Spawn `rbd import-diff - pool/image` with stdin piped, for streaming a diff into it (e.g. from
 /// an S3 download) without buffering. The caller writes to `child.stdin`, drops it, then `wait()`s.
 pub fn rbd_import_diff_child(
@@ -1090,7 +1117,7 @@ finally:
     cluster.shutdown()
 "#;
 
-fn rbd_name_ok(name: &str) -> bool {
+pub(crate) fn rbd_name_ok(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 128
         && !name.contains("..")

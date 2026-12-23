@@ -3,6 +3,7 @@
 //! Atlas gateway library: state, auth, routes, and startup wiring shared by the binary and tests.
 
 pub mod auth;
+pub mod doctor;
 pub mod grpc;
 pub mod idp_token;
 pub mod login_guard;

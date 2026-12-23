@@ -1,0 +1,60 @@
+/* Copyright (c) 2026 ZyvorAI Labs Private Limited.
+ * SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
+ *
+ * Reviews pages (views/Reviews.tsx, views/ReviewDetail.tsx).
+ */
+
+@layer components {
+  .rv-dim {
+    color: var(--a-ink-2);
+  }
+  .rv-clip {
+    display: block;
+    max-width: 360px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .rv-path {
+    overflow-wrap: anywhere;
+  }
+  .rv-warnings {
+    padding: 12px 16px;
+    margin-bottom: var(--a-s4);
+    background: var(--a-warn-wash);
+  }
+  .rv-warnings p {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 4px 0;
+  }
+  .rv-warnings svg {
+    color: var(--a-warn);
+  }
+  .rv-facts {
+    padding: 14px 16px;
+    margin-bottom: var(--a-s4);
+  }
+  .rv-summary {
+    margin: 0 0 12px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .rv-facts dl {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px 32px;
+    margin: 0;
+  }
+  .rv-facts dt {
+    color: var(--a-ink-2);
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .rv-facts dd {
+    margin: 2px 0 0;
+    font-family: var(--a-mono);
+    overflow-wrap: anywhere;
+  }
+}

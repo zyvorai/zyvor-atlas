@@ -141,6 +141,15 @@ impl K8sDriver {
             .collect())
     }
 
+    /// Names of the cluster's VolumeSnapshotClasses. Errors when the snapshot CRDs are absent.
+    pub async fn list_volume_snapshot_classes(&self) -> Result<Vec<String>, K8sError> {
+        let gvk = GroupVersionKind::gvk("snapshot.storage.k8s.io", "v1", "VolumeSnapshotClass");
+        let resource = ApiResource::from_gvk_with_plural(&gvk, "volumesnapshotclasses");
+        let api: Api<DynamicObject> = Api::all_with(self.client.clone(), &resource);
+        let items = list_all(&api, 500).await?;
+        Ok(items.into_iter().filter_map(|c| c.metadata.name).collect())
+    }
+
     /// List PVCs across all namespaces (or one namespace when `namespace` is `Some`).
     pub async fn list_pvcs(&self, namespace: Option<&str>) -> Result<Vec<PvcSummary>, K8sError> {
         let api: Api<PersistentVolumeClaim> = match namespace {

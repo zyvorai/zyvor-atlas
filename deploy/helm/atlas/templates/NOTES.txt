@@ -60,3 +60,36 @@ WARNING: disks.enabled runs the gateway PRIVILEGED with hostPath /dev, /run/udev
 so the console can wipe and format raw disks. Pin it to the disk-owning node (nodeSelector), keep one
 disk-enabled gateway per node, and see docs/DISKS.md for the safety model.
 {{- end }}
+
+{{- $setup := (.Values.snapshots | default dict).setup | default dict }}
+{{- $rook := .Values.ceph.rookNamespace | default "rook-ceph" }}
+
+{{ if and (hasKey $setup "enabled") (not $setup.enabled) -}}
+Snapshots: setup is disabled; CRDs, snapshot-controller and VolumeSnapshotClasses are up to you.
+{{- else -}}
+Snapshots: a Job created whatever was missing and reports what it could not do. Read it:
+
+  kubectl -n {{ .Release.Namespace }} logs job/{{ printf "%s-snapshot-setup" (include "atlas.fullname" .) | trunc 52 | trimSuffix "-" }}
+{{- end }}
+{{- if lookup "v1" "Namespace" "" "kube-system" }}
+{{- range $kind := list "rbd" "cephfs" }}
+{{- if not (lookup "storage.k8s.io/v1" "CSIDriver" "" (printf "%s.%s.csi.ceph.com" $rook $kind)) }}
+NOTE: no {{ $kind }} Ceph CSI driver in {{ $rook }}; {{ $kind }} volumes cannot be snapshotted until Rook provides it.
+{{- end }}
+{{- end }}
+{{- range (lookup "apps/v1" "Deployment" $rook "").items }}
+{{- if regexMatch "(rbd|cephfs)(\\.csi\\.ceph\\.com-ctrlplugin|plugin-provisioner)" .metadata.name }}
+{{- $sidecar := false }}
+{{- range .spec.template.spec.containers }}{{ if eq .name "csi-snapshotter" }}{{ $sidecar = true }}{{ end }}{{ end }}
+{{- if not $sidecar }}
+WARNING: {{ .metadata.name }} has no csi-snapshotter sidecar, so its snapshots never become ready.
+Set snapshotPolicy: volumeSnapshot in Rook's ceph-csi-drivers chart (docs/SNAPSHOTS.md).
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if not (.Capabilities.APIVersions.Has "kubevirt.io/v1") }}
+NOTE: KubeVirt was not detected. Atlas does not install it; VirtualMachineSnapshot needs it.
+{{- else }}
+NOTE: some KubeVirt releases need the "Snapshot" feature gate on the KubeVirt resource.
+{{- end }}
+{{- end }}

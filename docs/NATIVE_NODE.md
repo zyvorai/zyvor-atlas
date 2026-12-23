@@ -79,7 +79,7 @@ data-node addresses are `host:port` and resolved on every connect, so DNS names 
 | `metadata.erasure_min_bytes` | 64 KiB | Smaller extents (file tails, small files) are still replicated. |
 | `metadata.concurrent_commits` | off | Writes of new or completely replaced extents commit concurrently ([Concurrent commits](NATIVE_METADATA.md#concurrent-commits-opt-in)). Acts on a group's leader; set it on every metadata node. Not measured. |
 | `metadata.atomic_truncate` | off | A truncate into an extent is one metadata command once every metadata node decodes it ([Atomic truncate](NATIVE_FS.md#atomic-truncate-opt-in)). Acts on a group's leader; set it on every metadata node, after reading the [upgrade and downgrade rules](NATIVE_FS.md#upgrading-and-downgrading): **older builds cannot replay a log that holds the command**. Not measured. |
-| `metadata.spread_placement` | off | Spread new data over all data nodes in proportion to `free_bytes` ([Spread placement](NATIVE_METADATA.md#spread-placement-opt-in)). Acts on a group's leader; set it on every metadata node. Not measured. |
+| `metadata.spread_placement` | on | Spread new data over all data nodes in proportion to the room they report ([Spread placement](NATIVE_METADATA.md#spread-placement)). Acts on a group's leader; set it on every metadata node. Not measured. |
 | `metadata.min_replicas` | unset | Commit writes with at least this many of `replicas` copies and add the rest later, so writes carry on with data nodes down ([Degraded writes](NATIVE_METADATA.md#degraded-writes-opt-in)). At least 2. Set it on every metadata node, after reading the upgrade rules: **older builds cannot replay a log that holds its commands**. Not measured. |
 | `metadata.drain_nodes` | `[]` | Ids of `data_nodes` to empty: their parts move to other nodes and new data goes elsewhere when it can ([Drain and rebalance](NATIVE_METADATA.md#drain-and-rebalance-opt-in), which says when a node is safe to remove). Set it on every metadata node. Not measured. |
 | `metadata.rebalance_threshold_percent` | unset | Move data from fuller data nodes to emptier ones while a node's stored bytes differ from its share (by `free_bytes`) by more than this percentage, 1 to 100 ([Drain and rebalance](NATIVE_METADATA.md#drain-and-rebalance-opt-in)). Set it on every metadata node. Not measured. |
@@ -100,10 +100,14 @@ data-node addresses are `host:port` and resolved on every connect, so DNS names 
 | `metadata.tiering` | unset | Move cold extents to object storage; see [Tiering](#tiering). |
 | `metadata.groups` | 1 | Raft groups the namespace is sharded across (1–64), all on `metadata.listen`; see [Metadata groups](#metadata-groups). Every metadata node must use the same value. It can be raised later but never lowered. |
 | `data_nodes[].host` / `rack` / `zone` | `id` / `id` / empty | Failure domains for placement; replicas always land on distinct hosts. |
-| `data_nodes[].free_bytes` | 1 TiB | Placement capacity hint. |
+| `data_nodes[].free_bytes` | 1 TiB | Placement capacity hint: the order without spread placement, the weight with it when a node cannot report its room or rebalancing is on. |
 | `data_nodes[].devices` | 1 | How many devices that data node serves; new replicas are striped across them round-robin. |
 | `data_node.devices` | `[]` | `[{"path", "backend"?}]`, served in index order. Empty: one `file` device at `data_dir/data/nvme0.data`. |
 | `data_node.preallocate` | off | `{"enabled", "ahead_bytes"?, "step_bytes"?}`: zero `file` devices ahead of their appends (see "Preallocation" below). |
+
+The near-full and full limits of data nodes are not config keys but the environment variables
+`ATLAS_NATIVE_NEARFULL_PERCENT` and `ATLAS_NATIVE_FULL_PERCENT`
+([Near-full and full limits](NATIVE_METADATA.md#near-full-and-full-limits-opt-in)).
 
 ### Devices
 

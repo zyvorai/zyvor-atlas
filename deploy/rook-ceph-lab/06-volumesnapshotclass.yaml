@@ -1,7 +1,7 @@
 # Copyright (c) 2026 ZyvorAI Labs Private Limited.
 # SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
-# RBD VolumeSnapshotClass (PDF §7.2). Requires the external-snapshotter CRDs + controller,
-# which up.sh installs when absent.
+# RBD VolumeSnapshotClass (PDF §7.2), for reference. up.sh no longer applies it:
+# deploy/helm/atlas/files/snapshot/snapshot-setup.sh creates the class when it is missing.
 apiVersion: snapshot.storage.k8s.io/v1
 kind: VolumeSnapshotClass
 metadata:

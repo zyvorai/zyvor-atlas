@@ -9,12 +9,54 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+
 ### Added (LMCache storage smoke test)
 
 - `deploy/native/lmcache-smoke.py` checks LMCache's `fs` or `s3` L2 adapter against an Atlas mount or the native S3 gateway by running LMCache's own `lmcache bench l2`, and fails on partial stores, lookups or loads that the tool itself exits 0 for. No GPU or model needed. Tested against a stand-in executable only; not yet run with a real LMCache, and no speed-up is claimed (`docs/AI_STORAGE_RECIPES.md`).
 ### Added (hardware benchmark harness, not yet run)
 
 - `scripts/hwbench.py` (`docs/NATIVE_HWBENCH.md`) runs fio, `deploy/native/bench.sh` (file, aligned and io_uring backends), TCP versus RDMA over `atlas-native-mount`, and NVIDIA's `gdsio`, and writes one report. It refuses when hardware is missing and writes to a block device only with `--device`, `--write-device` and a typed confirmation. It has never been run on NVMe, RDMA or GPU hardware; there are no results.
+
+
+### Fixed (gateway could not list VolumeSnapshotClasses)
+
+- The gateway's ClusterRole (chart and `deploy/k8s/atlas-gateway.yaml`) granted `volumesnapshotclasses` under `storage.k8s.io`; the group is `snapshot.storage.k8s.io`.
+
+### Added (snapshot support comes with the install) - behaviour change
+
+- The `atlas` and `atlas-native` charts and `scripts/deploy-ceph-gateway-remote.sh` create whatever is missing for Kubernetes `VolumeSnapshot`: the CRDs and snapshot-controller (external-snapshotter v8.2.0, vendored), and the classes `zyvor-rbd-snapclass`, `zyvor-cephfs-snapclass` and `atlas-native-fs`. Existing objects are not changed, uninstall removes none of them, and what Atlas cannot provide (Rook's csi-snapshotter sidecar, KubeVirt) is reported. See `docs/SNAPSHOTS.md`.
+- The charts run this as a pre-install/pre-upgrade Job, so installing needs rights to create CRDs and cluster RBAC, and pulls `docker.io/alpine/kubectl`. Turn it off with `snapshots.setup.enabled=false` (`csi.snapshots.setup.enabled=false` for atlas-native).
+- `atlas-native`: `csi.snapshots.enabled` now defaults to `true`.
+- `deploy/rook-ceph-lab/up.sh` uses the same script; `SNAPSHOTTER_VERSION` is gone.
+
+
+### Added (install checks in doctor)
+
+- `doctor` reports a missing default RBD pool, object store, bucket or volume StorageClass or VolumeSnapshotClass, disabled pool mirroring and an unusable state-backup target, each with a status, reason and fix. The gateway logs them at startup without failing it.
+- `GET /api/atlas/v1/doctor` (platform operator) returns the checks when authentication is on; `atlasctl doctor` with a token uses it.
+### Added (block-volume ransomware assessment)
+
+- `GET /volumes/{id}/ransomware/block?from=&to=` (admin, read-only) samples the extents changed between two Ceph RBD snapshots within byte and time limits, and scores entropy and change volume. It reports `partial` when not everything was examined, never takes action, and cannot tell encryption from compression (`docs/WORM.md`). Not yet run against a real cluster.
+
+
+### Changed (atlas-native: data spreads over all data nodes) - behaviour change, not built or tested
+
+- `metadata.spread_placement` is now on unless set to `false`, so new data no longer keeps landing on the same nodes. Nodes are weighed by the room they report; configured `free_bytes` is used when one cannot tell or `rebalance_threshold_percent` is set. Existing data does not move.
+
+### Added (atlas-native: near-full and full limits) - not built or tested
+
+- `ATLAS_NATIVE_NEARFULL_PERCENT` and `ATLAS_NATIVE_FULL_PERCENT` on metadata nodes: a near-full data node is used last, a full one gets no new data and a write that needs it fails for lack of space. Off by default. Data nodes now report their size with their free space; upgrade them first. Details: [`NATIVE_METADATA.md`](docs/NATIVE_METADATA.md#near-full-and-full-limits-opt-in).
+- Design only, not implemented: [`NATIVE_NODE_LIFECYCLE.md`](docs/NATIVE_NODE_LIFECYCLE.md) (add, drain and remove data nodes at run time).
+
+### Added (agent workspaces: review and publish)
+
+- A filesystem workspace can be submitted (`POST /workspaces/{id}/submit`, MCP `submit_workspace`), which seals it with a snapshot. Someone who is neither the submitter nor the owner approves or rejects it, and publish clones the approved snapshot into a new filesystem; the source is never written. New routes under `/submissions` and the MCP read tool `get_submission`; there is no MCP approve, reject or publish.
+- A submitted or approved workspace is not reset and is kept until a review deadline (`ATLAS_WORKSPACE_REVIEW_TTL_SECS`, default 7 days). Migration `0046`: back up the database before upgrading.
+- The gateway now lists 58 read-only tools.
+
+
+
+
 
 ### Fixed (default block pool)
 

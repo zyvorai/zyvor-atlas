@@ -536,3 +536,40 @@ export interface IoHeatmapReport {
   series: IoHeatSeries[];
   detail?: string | null;
 }
+
+/** A sealed workspace result waiting for, or past, a person's decision (docs/AGENT_SANDBOX.md). */
+export type SubmissionState = "submitted" | "approved" | "rejected" | "published";
+export interface Submission {
+  id: string;
+  workspace_id: string;
+  workspace_name: string;
+  tenant_id: string;
+  state: SubmissionState;
+  summary: string;
+  submitted_by: string;
+  decided_by: string | null;
+  decision_reason: string | null;
+  published_volume_id: string | null;
+  created_at: string;
+  decided_at: string | null;
+}
+/** One entry of a change list (docs/NATIVE_FS.md "What changed"). */
+export interface PathChange {
+  path: string;
+  change: "created" | "modified" | "deleted" | "renamed";
+  type: string;
+  ino: number;
+  from?: string;
+  changed?: string[];
+  size?: number;
+  replaced?: boolean;
+  previous_type?: string;
+  object_in_both?: boolean;
+}
+/** A page of changes. `total` and `summary` describe the whole list, not the page. */
+export interface ChangeList {
+  total: number;
+  summary: { created: number; modified: number; deleted: number; renamed: number };
+  changes: PathChange[];
+  next_cursor: string | null;
+}
