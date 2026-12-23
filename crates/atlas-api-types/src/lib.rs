@@ -945,6 +945,46 @@ pub struct FsChangesPage {
     pub next: Option<String>,
 }
 
+/// Limits for sampling what changed between two block-volume snapshots. All are ceilings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlockChangeOptions {
+    /// Most changed bytes to run through the entropy check.
+    pub max_bytes: u64,
+    /// Most changed bytes to pull from the cluster; the analysed bytes are spread across these.
+    pub max_read_bytes: u64,
+    /// Wall-clock ceiling.
+    pub max_secs: u64,
+}
+
+impl Default for BlockChangeOptions {
+    fn default() -> Self {
+        Self {
+            max_bytes: 256 << 20,
+            max_read_bytes: 4 << 30,
+            max_secs: 120,
+        }
+    }
+}
+
+/// Measurements from the changed extents between two snapshots. No verdict.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlockChangeSample {
+    /// Data bytes that changed, from the extent listing; `None` when it could not be had.
+    pub changed_bytes: Option<u64>,
+    /// Bytes zeroed or discarded between the snapshots, as far as they were seen.
+    pub zeroed_bytes: u64,
+    /// Changed bytes pulled from the cluster.
+    pub read_bytes: u64,
+    /// Changed bytes run through the analysis.
+    pub examined_bytes: u64,
+    /// Examined bytes in whole, non-zero 4 KiB blocks: the ones entropy was measured on.
+    pub scored_bytes: u64,
+    /// Scored bytes whose entropy looks encrypted or compressed.
+    pub high_entropy_bytes: u64,
+    /// Every changed byte was read and examined.
+    pub complete: bool,
+}
+
 /// Limits for a dedup-savings estimate. The scan reads real data, so every field is a ceiling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DedupEstimateOptions {

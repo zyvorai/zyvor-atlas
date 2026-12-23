@@ -269,9 +269,40 @@ pub(crate) async fn version() -> Json<Value> {
 }
 
 /// `GET /doctor` — operator one-pager: readiness, inventory rollup, open alerts and jobs by state.
-/// Unauthenticated like `/readyz` and `/metrics`. Always returns 200 with `ok` so a probe can
-/// scrape the body; use `/readyz` when you need a 503 for kubelet.
+/// Unauthenticated like `/readyz`. Always returns 200 with `ok` so a probe can scrape the body;
+/// use `/readyz` when you need a 503 for kubelet. The install checks name cluster resources and
+/// probe live backends, so with auth on they are only on `/api/atlas/v1/doctor`.
 pub(crate) async fn doctor(State(s): State<AppState>) -> Json<Value> {
+    let mut report = doctor_report(&s).await;
+    if s.config.auth_required {
+        report["checks_hint"] = json!(
+            "install checks need a platform operator token: GET /api/atlas/v1/doctor (atlasctl doctor --token ...)"
+        );
+    } else {
+        add_checks(&s, &mut report).await;
+    }
+    Json(report)
+}
+
+/// `GET /api/atlas/v1/doctor` — `/doctor` plus the install checks, for platform operators.
+pub(crate) async fn doctor_full(
+    State(s): State<AppState>,
+    Extension(actor): Extension<crate::auth::Actor>,
+) -> Result<Json<Value>, atlas_common::AppError> {
+    crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
+    super::util::require_platform(&s, &actor, "run the install checks")?;
+    let mut report = doctor_report(&s).await;
+    add_checks(&s, &mut report).await;
+    Ok(Json(report))
+}
+
+async fn add_checks(s: &AppState, report: &mut Value) {
+    let checks = crate::doctor::run_checks(s).await;
+    report["checks_summary"] = crate::doctor::summarize(&checks);
+    report["checks"] = json!(checks);
+}
+
+async fn doctor_report(s: &AppState) -> Value {
     let (ready_code, Json(ready)) = readyz(State(s.clone())).await;
     let ready_ok = ready_code == StatusCode::OK;
 
@@ -295,7 +326,7 @@ pub(crate) async fn doctor(State(s): State<AppState>) -> Json<Value> {
         .await
         .unwrap_or_default();
 
-    Json(json!({
+    json!({
         "ok": ready_ok,
         "product": "atlas",
         "version": env!("CARGO_PKG_VERSION"),
@@ -314,7 +345,7 @@ pub(crate) async fn doctor(State(s): State<AppState>) -> Json<Value> {
         "alerts_open": open_alerts,
         "jobs_by_state": jobs,
         "backends": backends,
-    }))
+    })
 }
 
 #[cfg(test)]

@@ -204,6 +204,10 @@ impl StorageDriver for RealCephDriver {
         &self.backend_id
     }
 
+    async fn ceph_pool_mirror_info(&self, pool: &str) -> Result<serde_json::Value, DriverError> {
+        self.rbd(&["mirror", "pool", "info", pool]).await
+    }
+
     async fn estimate_dedup(
         &self,
         pool: &str,
@@ -282,6 +286,65 @@ impl StorageDriver for RealCephDriver {
             " Read from the live images' export-diff streams, so it is not crash-consistent.",
         );
         Ok(est)
+    }
+
+    async fn sample_block_changes(
+        &self,
+        native_volume_id: &str,
+        from_snap: &str,
+        to_snap: &str,
+        opts: atlas_api_types::BlockChangeOptions,
+    ) -> Result<atlas_api_types::BlockChangeSample, DriverError> {
+        let (pool, image) = crate::cmd::parse_rbd_native_id(native_volume_id)?;
+        crate::changes::check_snaps(from_snap, to_snap)?;
+        let deadline =
+            std::time::Instant::now() + std::time::Duration::from_secs(opts.max_secs.max(1));
+        let mut sample = atlas_api_types::BlockChangeSample::default();
+        // Extent listing first (no data read): the size of the change, and it fails early on a
+        // snapshot that does not exist. Running out of time here leaves the size unknown.
+        let spec = format!("{pool}/{image}@{to_snap}");
+        let listing = tokio::time::timeout(
+            std::time::Duration::from_secs(opts.max_secs.max(1)),
+            self.rbd(&["diff", "--from-snap", from_snap, &spec]),
+        )
+        .await;
+        if let Ok(listing) = listing {
+            if let Some((data, zeroed)) = crate::changes::parse_diff_extents(&listing?) {
+                sample.changed_bytes = Some(data);
+                sample.zeroed_bytes = zeroed;
+            }
+        }
+        let mut child = crate::cmd::rbd_export_diff_between_child_at(
+            &self.prefix(),
+            &pool,
+            &image,
+            from_snap,
+            to_snap,
+        )?;
+        let mut out = child
+            .stdout
+            .take()
+            .ok_or_else(|| DriverError::Backend("rbd export-diff: no stdout".into()))?;
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        let scan = tokio::time::timeout(
+            left,
+            crate::changes::sample_export_diff(&mut out, &mut sample, opts),
+        )
+        .await;
+        let _ = child.kill().await;
+        if let Ok(Err(e)) = scan {
+            // A stream cut short usually means `rbd` failed; its own message says why.
+            let mut msg = String::new();
+            if let Some(mut err) = child.stderr.take() {
+                use tokio::io::AsyncReadExt;
+                let _ = err.read_to_string(&mut msg).await;
+            }
+            return Err(match msg.trim() {
+                "" => e,
+                msg => DriverError::Backend(format!("rbd export-diff {spec}: {msg}")),
+            });
+        }
+        Ok(sample)
     }
 
     async fn discover(&self) -> Result<DiscoveryResult, DriverError> {

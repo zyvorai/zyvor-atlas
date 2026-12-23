@@ -9,6 +9,14 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Added (install checks in doctor)
+
+- `doctor` reports a missing default RBD pool, object store, bucket or volume StorageClass or VolumeSnapshotClass, disabled pool mirroring and an unusable state-backup target, each with a status, reason and fix. The gateway logs them at startup without failing it.
+- `GET /api/atlas/v1/doctor` (platform operator) returns the checks when authentication is on; `atlasctl doctor` with a token uses it.
+### Added (block-volume ransomware assessment)
+
+- `GET /volumes/{id}/ransomware/block?from=&to=` (admin, read-only) samples the extents changed between two Ceph RBD snapshots within byte and time limits, and scores entropy and change volume. It reports `partial` when not everything was examined, never takes action, and cannot tell encryption from compression (`docs/WORM.md`). Not yet run against a real cluster.
+
 ### Fixed (default block pool)
 
 - `ATLAS_CEPH_DEFAULT_RBD_POOL` (Helm: `ceph.defaultRbdPool`) sets the pool used when a request names none, and the console's Block images page opens on it. Before, both assumed `rbd-nvme-prod` and failed on clusters without it.

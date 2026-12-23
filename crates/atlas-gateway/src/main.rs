@@ -59,6 +59,8 @@ async fn main() -> anyhow::Result<()> {
     let state = build_state(config, BuildOptions::default()).await?;
     atlas_gateway::routes::ransomware::spawn_autoprotect(state.clone());
     atlas_gateway::routes::workspaces::spawn_gc(state.clone());
+    // Logs what the deployment is missing (pool, object store, classes); never fails startup.
+    atlas_gateway::doctor::spawn_startup_log(state.clone());
 
     let app = atlas_gateway::routes::security_headers(routes::router(state.clone()))
         // gzip for text responses (the console's JS is ~700 kB raw); images and event streams are

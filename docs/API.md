@@ -72,6 +72,21 @@ jobs by state and backend breakdown:
 
 `atlasctl doctor` hits this route.
 
+#### Install checks
+
+The report also carries `checks` (each with `id`, `status` = `ok` | `warn` | `fail` | `skip`, a
+`reason` and, when something needs doing, a `fix`) and `checks_summary` (counts per status):
+`default_rbd_pool`, `rbd_mirroring`, `object_store`, `storage_classes`, `volume_snapshot_classes`
+and `state_backup`. `fail` means a default provisioning path will not work; `warn` means an
+optional feature will not, or the check could not be made. `ok` at the top level still mirrors
+readiness only. The gateway logs the same results once at startup and never fails to start over
+them.
+
+The checks name cluster resources and probe live backends. With authentication on, use
+`GET /api/atlas/v1/doctor` (operator or admin with an unconfined tenant; others get `403`); the
+public `/doctor` then carries only `checks_hint`. With authentication off, `/doctor` includes them.
+`atlasctl doctor --token <token>` calls the authenticated route and falls back to `/doctor`.
+
 ### `GET /version`
 ```json
 { "name": "atlas-gateway", "version": "0.1.0", "api": "v1" }
@@ -657,6 +672,9 @@ which have no equivalent bound.
    "name": "billing-db-root-29a557037a28", "consistency": "crash", "state": "ready",
    "protected": false, "parent_snapshot_id": null, "created_at": "...", "locked_until": 1793000000 }]
 ```
+`GET /volumes/{id}/ransomware/block?from=&to=` (admin, read-only) samples what changed between two
+RBD snapshots of a Ceph volume; see [WORM.md](WORM.md#block-volumes-ceph-rbd).
+
 `locked_until` (unix seconds) appears only on a snapshot the gateway retention-locked
 (`POST /snapshots/{id}/lock`, ransomware protect); it is the end of the lock, so a value in the past
 means the lock has expired. It is absent for a snapshot the gateway never locked, including one

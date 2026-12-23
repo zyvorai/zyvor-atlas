@@ -86,6 +86,9 @@ mcp = ["dep:rmcp", "dep:schemars"]
 tonic-prost-build = "0.14"
 
 [dev-dependencies]
+# Real encryption and compression for the block ransomware tests (routes/ransomware.rs).
+flate2 = "1"
+ring = { workspace = true }
 async-trait = { workspace = true }
 futures-util = { workspace = true }
 atlas-mac-agent = { workspace = true }
