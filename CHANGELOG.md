@@ -9,6 +9,17 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Fixed (gateway could not list VolumeSnapshotClasses)
+
+- The gateway's ClusterRole (chart and `deploy/k8s/atlas-gateway.yaml`) granted `volumesnapshotclasses` under `storage.k8s.io`; the group is `snapshot.storage.k8s.io`.
+
+### Added (snapshot support comes with the install) - behaviour change
+
+- The `atlas` and `atlas-native` charts and `scripts/deploy-ceph-gateway-remote.sh` create whatever is missing for Kubernetes `VolumeSnapshot`: the CRDs and snapshot-controller (external-snapshotter v8.2.0, vendored), and the classes `zyvor-rbd-snapclass`, `zyvor-cephfs-snapclass` and `atlas-native-fs`. Existing objects are not changed, uninstall removes none of them, and what Atlas cannot provide (Rook's csi-snapshotter sidecar, KubeVirt) is reported. See `docs/SNAPSHOTS.md`.
+- The charts run this as a pre-install/pre-upgrade Job, so installing needs rights to create CRDs and cluster RBAC, and pulls `docker.io/alpine/kubectl`. Turn it off with `snapshots.setup.enabled=false` (`csi.snapshots.setup.enabled=false` for atlas-native).
+- `atlas-native`: `csi.snapshots.enabled` now defaults to `true`.
+- `deploy/rook-ceph-lab/up.sh` uses the same script; `SNAPSHOTTER_VERSION` is gone.
+
 ### Fixed (default block pool)
 
 - `ATLAS_CEPH_DEFAULT_RBD_POOL` (Helm: `ceph.defaultRbdPool`) sets the pool used when a request names none, and the console's Block images page opens on it. Before, both assumed `rbd-nvme-prod` and failed on clusters without it.

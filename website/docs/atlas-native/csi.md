@@ -36,7 +36,7 @@ The `atlas-native` Helm chart deploys it next to the storage nodes:
 ```
 helm upgrade --install native deploy/helm/atlas-native \
   --set csi.enabled=true \
-  --set csi.snapshots.enabled=true       # needs the VolumeSnapshot CRDs and snapshot-controller
+  --set csi.snapshots.enabled=true       # the default; missing snapshot pieces are created
 ```
 
 This adds the `CSIDriver` object (`attachRequired: false`, `fsGroupPolicy: File`), a controller

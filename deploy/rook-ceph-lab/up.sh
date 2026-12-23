@@ -3,14 +3,14 @@
 # SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 # Stand up the Atlas lab storage stack on an existing Kubernetes/K3s cluster:
 #   ceph-csi-operator CRDs -> Rook operator -> CephCluster -> ceph-csi-drivers ->
-#   RBD/CephFS/RGW + StorageClasses -> snapshotter -> (optional) KubeVirt + CDI ->
+#   RBD/CephFS/RGW + StorageClasses -> snapshot support -> (optional) KubeVirt + CDI ->
 #   (optional) sample VM on a Ceph-backed PVC.
 #
 # Requires: kubectl (pointing at the target cluster), helm, and empty block devices on the
 # nodes for Ceph OSDs. Idempotent: safe to re-run.
 #
 # Usage:
-#   ./up.sh                 # rook + ceph + storage classes + snapshotter
+#   ./up.sh                 # rook + ceph + storage classes + snapshot support
 #   ./up.sh --single-node   # 1-mon / size=1 overlay (lab on one k3s node + /dev/sdb)
 #   ./up.sh --kubevirt      # also install KubeVirt + CDI
 #   ./up.sh --sample-vm     # also apply the sample DataVolume + VM (implies --kubevirt)
@@ -23,7 +23,6 @@ set -euo pipefail
 ROOK_VERSION="${ROOK_VERSION:-v1.20.2}"
 KUBEVIRT_VERSION="${KUBEVIRT_VERSION:-v1.3.1}"
 CDI_VERSION="${CDI_VERSION:-v1.60.3}"
-SNAPSHOTTER_VERSION="${SNAPSHOTTER_VERSION:-v8.1.0}"
 CEPH_IMAGE="${CEPH_IMAGE:-quay.io/ceph/ceph:v19.2.3}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -154,30 +153,19 @@ helm upgrade --install ceph-csi-drivers ceph-csi-operator/ceph-csi-drivers \
   --wait --timeout 10m
 rm -f "$csi_vals"
 
-if [[ "$CLUSTER_ONLY" != "1" ]]; then
-  log "5/8 external-snapshotter ($SNAPSHOTTER_VERSION)"
-  snap="https://raw.githubusercontent.com/kubernetes-csi/external-snapshotter/${SNAPSHOTTER_VERSION}"
-  kubectl apply -f "$snap/client/config/crd/snapshot.storage.k8s.io_volumesnapshotclasses.yaml"
-  kubectl apply -f "$snap/client/config/crd/snapshot.storage.k8s.io_volumesnapshotcontents.yaml"
-  kubectl apply -f "$snap/client/config/crd/snapshot.storage.k8s.io_volumesnapshots.yaml"
-  kubectl -n kube-system apply -f "$snap/deploy/kubernetes/snapshot-controller/rbac-snapshot-controller.yaml"
-  kubectl -n kube-system apply -f "$snap/deploy/kubernetes/snapshot-controller/setup-snapshot-controller.yaml"
-else
-  log "5/8 skipping snapshotter (--cluster-only)"
-fi
-
-log "6/8 pools, filesystem, object store, storage classes, snapshot class"
+log "5-6/8 pools, filesystem, object store, storage classes"
 if [[ "$SINGLE_NODE" == "1" ]]; then
   kubectl apply -f "$HERE/single-node/blockpool-sc.yaml"
   kubectl apply -f "$HERE/single-node/cephfs-sc.yaml"
   kubectl apply -f "$HERE/single-node/rgw.yaml"
-  kubectl apply -f "$HERE/06-volumesnapshotclass.yaml"
 else
   kubectl apply -f "$HERE/03-rbd-blockpool-and-storageclass.yaml"
   kubectl apply -f "$HERE/04-cephfs-and-storageclass.yaml"
   kubectl apply -f "$HERE/05-rgw-objectstore.yaml"
-  kubectl apply -f "$HERE/06-volumesnapshotclass.yaml"
 fi
+
+log "snapshot CRDs, snapshot-controller and classes (only what is missing; docs/SNAPSHOTS.md)"
+ROOK_NAMESPACE=rook-ceph sh "$HERE/../helm/atlas/files/snapshot/snapshot-setup.sh"
 
 if [[ "$WITH_KUBEVIRT" == "1" ]]; then
   log "7/8 KubeVirt ($KUBEVIRT_VERSION) + CDI ($CDI_VERSION)"

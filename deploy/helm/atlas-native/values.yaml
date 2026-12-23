@@ -237,10 +237,16 @@ csi:
     # atlas-native-mount options: ro, cache-leases, direct-reads, writeback-parallel=<n>, ...
     mountOptions: []
   snapshots:
-    # Needs the VolumeSnapshot CRDs and snapshot-controller installed in the cluster.
-    enabled: false
+    # VolumeSnapshot support (docs/SNAPSHOTS.md): the csi-snapshotter sidecar, plus whatever of the
+    # CRDs, snapshot-controller and VolumeSnapshotClass is missing. Existing objects are not changed.
+    enabled: true
     createClass: true
     className: atlas-native-fs
+    setup:
+      enabled: true  # false: you install the CRDs, controller and class yourself
+      controller: auto  # auto | install | skip, see docs/SNAPSHOTS.md
+      controllerImage: ""  # empty = registry.k8s.io/sig-storage/snapshot-controller:v8.2.0
+      image: docker.io/alpine/kubectl:1.33.4  # the Job's image: needs /bin/sh and kubectl
 
 # NFS gateway (docs/NATIVE_NFS.md): NFS-Ganesha serving FUSE mounts of the listed filesystems,
 # NFSv4.1/4.2 on port 2049 behind one Service. One pod: NFSv4 state is not shared.
