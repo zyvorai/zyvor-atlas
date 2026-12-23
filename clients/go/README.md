@@ -30,6 +30,7 @@ pool, image, ok := atlas.ParseRBD("rbd:" + r.Resource.RBD)
 
 Coverage: health/version, volumes (list/get/create/delete/expand), direct RBD
 images, snapshots (create/list/delete/clone/restore), backup and restore jobs,
+pools, buckets (get/create/delete), protection schedules (create/list/delete),
 and jobs (`GetJob`, `Wait`, `WaitJob`). Writes return `Accepted`; most are
 async (202 + job) and some complete synchronously (200), which `Wait` handles.
 Errors are `*APIError` with the upstream HTTP status (`IsNotFound`,

@@ -10,6 +10,12 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 ## [Unreleased]
 
 
+### Added (Terraform provider)
+
+- `clients/terraform`: a Terraform provider with `atlas_volume`, `atlas_snapshot`, `atlas_bucket` and `atlas_snapshot_schedule` resources and an `atlas_pools` data source. It is not published to a registry and has not been run against a live gateway.
+- The Go client (`clients/go`) covers pools, buckets, protection schedules and confirmed volume delete.
+
+
 ### Added (LMCache storage smoke test)
 
 - `deploy/native/lmcache-smoke.py` checks LMCache's `fs` or `s3` L2 adapter against an Atlas mount or the native S3 gateway by running LMCache's own `lmcache bench l2`, and fails on partial stores, lookups or loads that the tool itself exits 0 for. No GPU or model needed. Tested against a stand-in executable only; not yet run with a real LMCache, and no speed-up is claimed (`docs/AI_STORAGE_RECIPES.md`).
@@ -53,6 +59,7 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 - A filesystem workspace can be submitted (`POST /workspaces/{id}/submit`, MCP `submit_workspace`), which seals it with a snapshot. Someone who is neither the submitter nor the owner approves or rejects it, and publish clones the approved snapshot into a new filesystem; the source is never written. New routes under `/submissions` and the MCP read tool `get_submission`; there is no MCP approve, reject or publish.
 - A submitted or approved workspace is not reset and is kept until a review deadline (`ATLAS_WORKSPACE_REVIEW_TTL_SECS`, default 7 days). Migration `0046`: back up the database before upgrading.
 - The gateway now lists 58 read-only tools.
+
 
 
 
