@@ -27,7 +27,7 @@ pub fn shannon_entropy(block: &[u8]) -> f64 {
 /// Add one piece of changed data to `sample`.
 pub fn account(sample: &mut BlockChangeSample, data: &[u8]) {
     sample.examined_bytes += data.len() as u64;
-    for block in data.chunks_exact(ENTROPY_BLOCK) {
+    for block in data.as_chunks::<ENTROPY_BLOCK>().0 {
         if block.iter().all(|&b| b == 0) {
             continue;
         }

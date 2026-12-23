@@ -604,7 +604,7 @@ pub(crate) async fn workspace_changes(
             }
             e => driver_error(e),
         })?;
-    changes_body(page, &w.id, &w.volume_id, &native_fs, &base).map(Json)
+    changes_body(page, &w.id, &w.volume_id, native_fs, &base).map(Json)
 }
 
 /// The response of a change listing, once it is known to be of filesystem `native_fs` against the
