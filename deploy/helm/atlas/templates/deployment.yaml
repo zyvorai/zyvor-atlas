@@ -152,6 +152,10 @@ spec:
             {{- if .Values.ceph.enabled }}
             - name: ATLAS_CEPH_PROMETHEUS_URL
               value: {{ .Values.ceph.prometheusUrl | quote }}
+            {{- with .Values.ceph.defaultRbdPool }}
+            - name: ATLAS_CEPH_DEFAULT_RBD_POOL
+              value: {{ . | quote }}
+            {{- end }}
             {{- end }}
             - name: NODE_IP
               valueFrom:

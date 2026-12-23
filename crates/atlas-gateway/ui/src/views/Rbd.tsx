@@ -25,8 +25,11 @@ export function qosQuery(iops: string, mibps: string): string | null {
 }
 
 export default function Rbd() {
-  const [pool, setPool] = useState("rbd-nvme-prod");
-  const { data, isError, error, refetch: refetchImages } = useRbdImages(pool);
+  const [picked, setPool] = useState("");
+  const { data, isError, error, refetch: refetchImages } = useRbdImages(picked);
+  // Until a pool is picked, the gateway's default one, as named in its reply.
+  const pool = picked || data?.pool || "";
+  const poolLabel = pool || "the default pool";
   const { data: vols } = useVolumes();
   const { data: pools } = usePools();
   const rbdPools = (pools || []).filter((p) => p.kind?.toLowerCase() === "rbd");
@@ -60,8 +63,8 @@ export default function Rbd() {
       state={
         !data
           ? isError
-            ? `Couldn't load images in ${pool}.`
-            : `Loading images in ${pool}…`
+            ? `Couldn't load images in ${poolLabel}.`
+            : `Loading images in ${poolLabel}…`
           : n
             ? `${n} image${n === 1 ? "" : "s"} in ${pool}. Raw block images for virtual machines, outside CSI.`
             : `No images in ${pool}. Create one or switch pool.`
@@ -69,15 +72,13 @@ export default function Rbd() {
       actions={
         <>
           <select className="field rbd-pool" aria-label="Pool" value={pool} onChange={(e) => setPool(e.target.value)}>
-            {rbdPools.length ? (
-              rbdPools.map((p) => (
-                <option key={p.id} value={p.name}>
-                  {p.name}
-                </option>
-              ))
-            ) : (
-              <option value={pool}>{pool}</option>
-            )}
+            {/* Keeps the selection truthful while the pool is unknown or not in the inventory. */}
+            {!rbdPools.some((p) => p.name === pool) && <option value={pool}>{pool || "Default pool"}</option>}
+            {rbdPools.map((p) => (
+              <option key={p.id} value={p.name}>
+                {p.name}
+              </option>
+            ))}
           </select>
           <button
             type="button"
@@ -140,7 +141,7 @@ export default function Rbd() {
 
       <FormModal open={create} onClose={() => setCreate(false)} title="Create RBD image" submitLabel="Create"
         fields={[{ name: "name", label: "Name" }, { name: "size_gib", label: "Size (GiB)", type: "number", value: "1", min: 1 }]}
-        onSubmit={(v) => submitJob("post", "/rbd-images", { name: v.name, size_bytes: gib(+v.size_gib), pool }, `create ${v.name}`, refetch)} />
+        onSubmit={(v) => submitJob("post", "/rbd-images", { name: v.name, size_bytes: gib(+v.size_gib), pool: pool || undefined }, `create ${v.name}`, refetch)} />
 
       {modal?.kind === "clone" && (
         cloneSnaps && cloneSnaps.length === 0 ? (

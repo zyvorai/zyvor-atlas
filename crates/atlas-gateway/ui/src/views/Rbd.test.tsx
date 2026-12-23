@@ -46,6 +46,15 @@ describe("Rbd", () => {
     expect(await screen.findByRole("heading", { name: "No RBD images in this pool." })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Create image" })).toBeInTheDocument();
   });
+
+  it("opens on the pool the gateway treats as default", async () => {
+    const get = vi.spyOn(http, "get").mockImplementation(((url: string) =>
+      Promise.resolve({ data: url.startsWith("/rbd-images") ? { pool: "replicapool", images: ["a"] } : [] })) as never);
+    renderView(<Rbd />);
+    expect(await screen.findByText("Images in replicapool")).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Pool" })).toHaveValue("replicapool");
+    expect(get.mock.calls.map((c) => c[0]).filter((u) => String(u).startsWith("/rbd-images"))).toEqual(["/rbd-images"]);
+  });
 });
 
 describe("qosQuery", () => {

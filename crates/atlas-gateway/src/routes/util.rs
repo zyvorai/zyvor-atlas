@@ -12,6 +12,19 @@ use crate::state::AppState;
 pub(crate) const CEPH_BACKEND_ID: &str = "bkd_ceph_lab";
 pub(crate) const DEFAULT_RBD_POOL: &str = "rbd-nvme-prod";
 
+/// The pool used when a request names none: `ATLAS_CEPH_DEFAULT_RBD_POOL`, for clusters that have
+/// no [`DEFAULT_RBD_POOL`].
+pub(crate) fn default_rbd_pool() -> String {
+    rbd_pool_or_builtin(std::env::var("ATLAS_CEPH_DEFAULT_RBD_POOL").ok())
+}
+
+fn rbd_pool_or_builtin(configured: Option<String>) -> String {
+    configured
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty())
+        .unwrap_or_else(|| DEFAULT_RBD_POOL.into())
+}
+
 pub(crate) fn accepted(
     job: &atlas_api_types::JobRecord,
     resource: Value,
@@ -382,5 +395,20 @@ mod page_tests {
         assert!(pg(None, Some(-1)).validate().is_err());
         assert!(pg(None, Some(MAX_PAGE_OFFSET + 1)).validate().is_err());
         assert!(pg(None, Some(i64::MAX)).validate().is_err());
+    }
+}
+
+#[cfg(test)]
+mod default_pool_tests {
+    use super::*;
+
+    #[test]
+    fn unset_or_blank_falls_back_to_the_builtin_pool() {
+        assert_eq!(rbd_pool_or_builtin(None), DEFAULT_RBD_POOL);
+        assert_eq!(rbd_pool_or_builtin(Some("  ".into())), DEFAULT_RBD_POOL);
+        assert_eq!(
+            rbd_pool_or_builtin(Some(" replicapool ".into())),
+            "replicapool"
+        );
     }
 }

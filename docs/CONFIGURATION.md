@@ -216,6 +216,7 @@ Read by `spawn_state_backup` in `startup.rs` (kept out of `Config`). Disabled un
 | Variable | Type | Default | Required | Meaning |
 |---|---|---|---|---|
 | `ATLAS_CEPH_DRIVER_MODE` | `fake`|`real` | `fake` | no | Ceph driver implementation. |
+| `ATLAS_CEPH_DEFAULT_RBD_POOL` | string | `rbd-nvme-prod` | no | Pool for block images when a request names none (Helm: `ceph.defaultRbdPool`). |
 | `ATLAS_CEPH_PROMETHEUS_URL` | URL | unset (collection off) | no | Ceph mgr Prometheus `/metrics` URL to scrape for `/metrics/ceph`. |
 | `ATLAS_ROOK_NAMESPACE` | string | `rook-ceph` | no | Namespace of the Rook operator/CephCluster, used to read Rook CRs. |
 | `ATLAS_ROOK_CLUSTER_NAME` | string | `rook-ceph` | no | Name of the `CephCluster` CR. |

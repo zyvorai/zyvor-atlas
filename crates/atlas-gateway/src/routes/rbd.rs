@@ -12,8 +12,8 @@ use atlas_common::{ids, AppError, AppResult};
 use atlas_jobs::JobSpec;
 
 use super::util::{
-    accepted, admit_capacity, enqueue_claimed, validate_volume_size, CEPH_BACKEND_ID,
-    DEFAULT_RBD_POOL,
+    accepted, admit_capacity, default_rbd_pool, enqueue_claimed, validate_volume_size,
+    CEPH_BACKEND_ID,
 };
 use crate::auth::Actor;
 use crate::state::AppState;
@@ -96,7 +96,7 @@ pub(crate) async fn create_rbd_image(
         )));
     }
 
-    let pool_name = body.pool.unwrap_or_else(|| DEFAULT_RBD_POOL.into());
+    let pool_name = body.pool.unwrap_or_else(default_rbd_pool);
     let tenant_id = body.tenant_id.unwrap_or_else(|| "global".into());
     // A tenant-scoped operator must not create an RBD image attributed to a DIFFERENT tenant by
     // naming it in the request body — same class of gap as `POST /volumes` (see there for detail).
@@ -702,7 +702,7 @@ pub(crate) async fn list_rbd_images(
 ) -> AppResult<Json<Value>> {
     use atlas_common::config::CephDriverMode;
 
-    let pool_name = q.pool.unwrap_or_else(|| DEFAULT_RBD_POOL.into());
+    let pool_name = q.pool.unwrap_or_else(default_rbd_pool);
 
     let tenant = super::util::confined_tenant(&s, &actor);
     let images = match s.config.ceph_driver_mode {
