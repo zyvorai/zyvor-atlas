@@ -1,0 +1,16 @@
+# Copyright (c) 2026 ZyvorAI Labs Private Limited.
+# SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
+# Snapshot CRDs, snapshot-controller and the atlas-native VolumeSnapshotClass, only where missing
+# (docs/SNAPSHOTS.md).
+{{- if and .Values.csi.enabled .Values.csi.snapshots.enabled }}
+{{- $setup := .Values.csi.snapshots.setup | default dict }}
+{{- if not (and (hasKey $setup "enabled") (not $setup.enabled)) }}
+{{- $env := dict }}
+{{- if .Values.csi.snapshots.createClass }}{{ $_ := set $env "NATIVE_CLASS" .Values.csi.snapshots.className }}{{ end }}
+{{ include "atlas.snapshotHook" (dict
+     "root" .
+     "name" (printf "%s-snapshot-setup" (include "atlas-native.fullname" .) | trunc 52 | trimSuffix "-")
+     "setup" $setup
+     "env" $env) }}
+{{- end }}
+{{- end }}

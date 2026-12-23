@@ -10,6 +10,18 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 ## [Unreleased]
 
 
+### Fixed (gateway could not list VolumeSnapshotClasses)
+
+- The gateway's ClusterRole (chart and `deploy/k8s/atlas-gateway.yaml`) granted `volumesnapshotclasses` under `storage.k8s.io`; the group is `snapshot.storage.k8s.io`.
+
+### Added (snapshot support comes with the install) - behaviour change
+
+- The `atlas` and `atlas-native` charts and `scripts/deploy-ceph-gateway-remote.sh` create whatever is missing for Kubernetes `VolumeSnapshot`: the CRDs and snapshot-controller (external-snapshotter v8.2.0, vendored), and the classes `zyvor-rbd-snapclass`, `zyvor-cephfs-snapclass` and `atlas-native-fs`. Existing objects are not changed, uninstall removes none of them, and what Atlas cannot provide (Rook's csi-snapshotter sidecar, KubeVirt) is reported. See `docs/SNAPSHOTS.md`.
+- The charts run this as a pre-install/pre-upgrade Job, so installing needs rights to create CRDs and cluster RBAC, and pulls `docker.io/alpine/kubectl`. Turn it off with `snapshots.setup.enabled=false` (`csi.snapshots.setup.enabled=false` for atlas-native).
+- `atlas-native`: `csi.snapshots.enabled` now defaults to `true`.
+- `deploy/rook-ceph-lab/up.sh` uses the same script; `SNAPSHOTTER_VERSION` is gone.
+
+
 ### Added (install checks in doctor)
 
 - `doctor` reports a missing default RBD pool, object store, bucket or volume StorageClass or VolumeSnapshotClass, disabled pool mirroring and an unusable state-backup target, each with a status, reason and fix. The gateway logs them at startup without failing it.
@@ -33,6 +45,7 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 - A filesystem workspace can be submitted (`POST /workspaces/{id}/submit`, MCP `submit_workspace`), which seals it with a snapshot. Someone who is neither the submitter nor the owner approves or rejects it, and publish clones the approved snapshot into a new filesystem; the source is never written. New routes under `/submissions` and the MCP read tool `get_submission`; there is no MCP approve, reject or publish.
 - A submitted or approved workspace is not reset and is kept until a review deadline (`ATLAS_WORKSPACE_REVIEW_TTL_SECS`, default 7 days). Migration `0046`: back up the database before upgrading.
 - The gateway now lists 58 read-only tools.
+
 
 
 

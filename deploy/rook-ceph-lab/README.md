@@ -25,7 +25,8 @@ Stands up the storage fabric Atlas manages, on an existing Kubernetes/K3s cluste
 ```
 
 Pin versions via env: `ROOK_VERSION` (default `v1.20.2`), `CEPH_IMAGE`
-(default `quay.io/ceph/ceph:v19.2.3`), `KUBEVIRT_VERSION`, `CDI_VERSION`, `SNAPSHOTTER_VERSION`.
+(default `quay.io/ceph/ceph:v19.2.3`), `KUBEVIRT_VERSION`, `CDI_VERSION`.
+Snapshot support options (`SNAPSHOT_CONTROLLER`, `CONTROLLER_IMAGE`): [SNAPSHOTS.md](../../docs/SNAPSHOTS.md).
 
 See also [single-node/README.md](single-node/README.md) and the end-to-end guide
 [docs/DEPLOYMENT.md](../../docs/DEPLOYMENT.md).
@@ -39,7 +40,7 @@ See also [single-node/README.md](single-node/README.md) and the end-to-end guide
 | CephFS + RWX StorageClass | `zyvorfs` / `zyvor-cephfs-shared` |
 | RGW object store + bucket class | `zyvor-rgw` / `zyvor-rgw-bucket` |
 | RGW NodePort (browser S3 access) | `rook-ceph-rgw-zyvor-rgw-nodeport` → `:30800` |
-| VolumeSnapshotClass | `zyvor-rbd-snapclass` |
+| VolumeSnapshotClass | `zyvor-rbd-snapclass`, `zyvor-cephfs-snapclass` |
 
 > The RGW NodePort (`:30800`) lets browsers reach RGW directly for **presigned object
 > upload/download** from the Buckets page. The gateway advertises it via

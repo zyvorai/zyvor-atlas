@@ -136,6 +136,11 @@ YAML
 kubectl -n default get pvc atlas-rbd-smoke      # → Bound
 ```
 
+### Snapshot support
+
+The Ceph deploy script and the Helm charts create missing snapshot CRDs, controller and classes, and
+report what Rook or KubeVirt must still provide: [SNAPSHOTS.md](SNAPSHOTS.md).
+
 ## 3. Run Atlas in real Ceph mode
 
 ```bash
