@@ -169,6 +169,13 @@ pub trait NativeApi: Send + Sync {
         cursor: Option<&str>,
         limit: u32,
     ) -> Result<FsChangesPage, DriverError>;
+    async fn fs_changes_between(
+        &self,
+        fs_id: &str,
+        snapshot_id: &str,
+        cursor: Option<&str>,
+        limit: u32,
+    ) -> Result<FsChangesPage, DriverError>;
     async fn reduction(&self) -> Result<serde_json::Value, DriverError>;
     /// Probes every endpoint (`/readyz`, `/v1/status`, `/metrics`) and lists the filesystems; see
     /// [`StorageDriver::native_health`].
@@ -618,6 +625,28 @@ impl<A: NativeApi> StorageDriver for NativeDriver<A> {
                 "invalid: changes are listed for filesystem volumes only".into(),
             )),
         }
+    }
+
+    async fn filesystem_changes_between(
+        &self,
+        native_volume_id: &str,
+        target_snapshot_id: &str,
+        cursor: Option<&str>,
+        limit: u32,
+    ) -> Result<FsChangesPage, DriverError> {
+        let NativeRef::Filesystem(fs) = native_volume_ref(native_volume_id) else {
+            return Err(DriverError::Backend(
+                "invalid: changes are listed for filesystem volumes only".into(),
+            ));
+        };
+        let NativeRef::Filesystem(snapshot) = native_snapshot_ref(target_snapshot_id) else {
+            return Err(DriverError::Backend(
+                "invalid: changes are listed up to a filesystem snapshot only".into(),
+            ));
+        };
+        self.api
+            .fs_changes_between(fs, snapshot, cursor, limit)
+            .await
     }
 
     async fn data_reduction(&self) -> Result<serde_json::Value, DriverError> {

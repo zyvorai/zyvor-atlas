@@ -675,7 +675,9 @@ block source), `state`, `used_bytes`, `over_cap` and `remaining_secs`.
   `workspace.discard`, `workspace.expire`).
 
 The same operations are MCP tools for agents (`list_workspaces`, `get_workspace`, and the guarded
-two-phase `create_workspace`, `reset_workspace`, `discard_workspace`); see [MCP.md](MCP.md). The only
+two-phase `create_workspace`, `submit_workspace`, `reset_workspace`, `discard_workspace`); see [MCP.md](MCP.md). A filesystem
+workspace can also be submitted, approved by someone else and published as a new filesystem; while it is under review it is not reset
+and its review deadline replaces its TTL ([API.md](API.md#agent-workspace-review-and-publish)). The only
 `atlasctl` command for workspaces is `workspace-changes` (below).
 
 Tested over the fixture driver through the gateway (`crates/atlas-gateway/tests/workspaces.rs`,

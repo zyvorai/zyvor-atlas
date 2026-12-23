@@ -39,6 +39,7 @@ pub mod rate_limit;
 pub mod rbd_snapshots;
 pub mod schedules;
 pub mod snapshots;
+pub mod submissions;
 pub mod tenants;
 pub mod tokens;
 pub mod users;
