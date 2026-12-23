@@ -6,7 +6,10 @@
 
 use std::{
     collections::BTreeMap,
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex, MutexGuard, PoisonError,
+    },
     time::{Duration, Instant},
 };
 
@@ -21,6 +24,8 @@ pub(super) struct Capacity {
     available: Mutex<Option<(Instant, Option<u64>)>>,
     /// When the nodes were last asked for placement; held while they are being asked.
     asked: Mutex<Option<Instant>>,
+    /// Set once the first round of answers is in.
+    answered: AtomicBool,
     /// What each node that could tell answered then.
     fill: Mutex<BTreeMap<String, Room>>,
 }
@@ -122,13 +127,24 @@ impl NativeEngine {
 
     /// The room of each node that can tell, up to [`FRESH_FOR`] old, for placement. Empty
     /// unless spread placement or a fill limit needs it. One caller at a time asks the nodes;
-    /// the others go on with the last answer.
+    /// the others go on with the last answer, or wait if there is none yet.
     pub(super) fn node_fill(&self) -> BTreeMap<String, Room> {
         let needed = self.cfg.spread_placement || self.fill_limits();
         if !needed {
             return BTreeMap::new();
         }
-        if let Ok(mut asked) = self.capacity.asked.try_lock() {
+        let asked = match self.capacity.asked.try_lock() {
+            Ok(asked) => Some(asked),
+            // Going on with no answer at all would place data past the fill limits.
+            Err(_) if !self.capacity.answered.load(Ordering::Acquire) => Some(
+                self.capacity
+                    .asked
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner),
+            ),
+            Err(_) => None,
+        };
+        if let Some(mut asked) = asked {
             if asked.is_none_or(|at| at.elapsed() >= FRESH_FOR) {
                 if let Some(answers) = self.ask_nodes() {
                     let rooms: BTreeMap<String, Room> = answers
@@ -141,6 +157,7 @@ impl NativeEngine {
                     *self.last_fill() = rooms;
                 }
                 *asked = Some(Instant::now());
+                self.capacity.answered.store(true, Ordering::Release);
             }
         }
         self.last_fill().clone()
