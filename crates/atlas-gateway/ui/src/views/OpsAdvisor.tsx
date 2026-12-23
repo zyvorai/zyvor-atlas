@@ -142,8 +142,8 @@ export default function OpsAdvisor() {
     <DashboardHero
       className="at-stack"
       crumbs={navCrumbs("ops-advisor")}
-      eyebrow="Observability"
-      title="Ops Advisor"
+      eyebrow={null}
+      title="Advisor"
       state={
         result
           ? `${result.risk_level[0].toUpperCase()}${result.risk_level.slice(1)} risk · ${result.actions.length} prioritized step${result.actions.length === 1 ? "" : "s"} · advisory only`

@@ -234,7 +234,7 @@ export default function Overview() {
             New volume
           </button>
           <button type="button" className="a-link ov-more" onClick={() => nav("/observatory")}>
-            Open Observatory
+            Open live performance
             <ChevronRight size={16} aria-hidden />
           </button>
         </>

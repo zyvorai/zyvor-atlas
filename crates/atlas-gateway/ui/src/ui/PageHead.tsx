@@ -40,7 +40,7 @@ export function PageHead({
             ))}
           </nav>
         ) : null}
-        <div className="at-eyebrow">{eyebrow}</div>
+        {eyebrow ? <div className="at-eyebrow">{eyebrow}</div> : null}
         <h1 className="at-title">{title}</h1>
         {state != null && state !== false ? <p className="at-state">{state}</p> : null}
       </div>

@@ -91,6 +91,8 @@ export interface NavModule {
   id: string;
   codename: string;
   label: string;
+  /** Former or alternative names, so menu search still finds a renamed page. */
+  aka?: string;
   path: string;
   icon: LucideIcon;
   section: SectionId;
@@ -107,17 +109,17 @@ export const SECTIONS: SectionId[] = [
   "DATA PROTECTION",
   "DATABRIDGE",
   "OBSERVABILITY",
-  "GOVERNANCE",
   "INFRASTRUCTURE",
+  "GOVERNANCE",
 ];
 
 export const SECTION_META: Record<SectionId, { short: string; collapsible: boolean }> = {
   STORAGE: { short: "Storage", collapsible: false },
   "DATA PROTECTION": { short: "Protect", collapsible: true },
-  DATABRIDGE: { short: "DataBridge", collapsible: true },
-  OBSERVABILITY: { short: "Observe", collapsible: true },
-  GOVERNANCE: { short: "Govern", collapsible: true },
-  INFRASTRUCTURE: { short: "Infra", collapsible: true },
+  DATABRIDGE: { short: "Migrate", collapsible: true },
+  OBSERVABILITY: { short: "Monitor", collapsible: true },
+  GOVERNANCE: { short: "Admin", collapsible: true },
+  INFRASTRUCTURE: { short: "Infrastructure", collapsible: true },
 };
 
 export const MODULES: NavModule[] = [
@@ -133,45 +135,45 @@ export const MODULES: NavModule[] = [
     element: Overview,
   },
   { id: "volumes", codename: "atlas", label: "Volumes", path: "/volumes", icon: HardDrive, section: "STORAGE", minRole: "operator", pinned: true, shortcut: "V", element: Volumes },
-  { id: "rbd", codename: "hephaestus", label: "RBD Images", path: "/rbd", icon: Layers, section: "STORAGE", minRole: "operator", element: Rbd },
+  { id: "rbd", codename: "hephaestus", label: "Block images", aka: "RBD images", path: "/rbd", icon: Layers, section: "STORAGE", minRole: "operator", element: Rbd },
+  { id: "buckets", codename: "poseidon", label: "Buckets", path: "/buckets", icon: Cloud, section: "STORAGE", minRole: "operator", element: Buckets },
   { id: "snapshots", codename: "mnemosyne", label: "Snapshots", path: "/snapshots", icon: Camera, section: "STORAGE", minRole: "operator", element: Snapshots },
-  { id: "schedules", codename: "chronos", label: "Schedules", path: "/schedules", icon: Timer, section: "STORAGE", minRole: "operator", element: Schedules },
 
+  { id: "protection", codename: "asclepius", label: "Protection overview", aka: "Protection status", path: "/protection", icon: HeartPulse, section: "DATA PROTECTION", minRole: "operator", element: ProtectionStatus },
   { id: "backups", codename: "hades", label: "Backups", path: "/backups", icon: Archive, section: "DATA PROTECTION", minRole: "operator", element: Backups },
-  { id: "volume-groups", codename: "moirai", label: "Consistency Groups", path: "/volume-groups", icon: Combine, section: "DATA PROTECTION", minRole: "operator", element: VolumeGroups },
-  { id: "buckets", codename: "poseidon", label: "Buckets", path: "/buckets", icon: Cloud, section: "DATA PROTECTION", minRole: "operator", element: Buckets },
-  { id: "protection", codename: "asclepius", label: "Protection Status", path: "/protection", icon: HeartPulse, section: "DATA PROTECTION", minRole: "operator", element: ProtectionStatus },
+  { id: "schedules", codename: "chronos", label: "Schedules", path: "/schedules", icon: Timer, section: "DATA PROTECTION", minRole: "operator", element: Schedules },
+  { id: "volume-groups", codename: "moirai", label: "Consistency groups", path: "/volume-groups", icon: Combine, section: "DATA PROTECTION", minRole: "operator", element: VolumeGroups },
+  { id: "dr", codename: "styx", label: "Disaster recovery", path: "/dr", icon: GitBranch, section: "DATA PROTECTION", minRole: "admin", element: DR },
 
-  { id: "cloud-databases", codename: "prometheus", label: "DataBridge", path: "/databridge/sources", icon: CloudCog, section: "DATABRIDGE", minRole: "operator", element: Sources },
-  { id: "migration-plans", codename: "iris", label: "Migration Plans", path: "/databridge/plans", icon: RouteIcon, section: "DATABRIDGE", minRole: "operator", element: Plans },
-  { id: "edge-clusters", codename: "epimetheus", label: "Edge DB Clusters", path: "/databridge/edge-clusters", icon: DatabaseZap, section: "DATABRIDGE", minRole: "operator", element: EdgeClusters },
+  { id: "cloud-databases", codename: "prometheus", label: "Source databases", aka: "DataBridge cloud databases", path: "/databridge/sources", icon: CloudCog, section: "DATABRIDGE", minRole: "operator", element: Sources },
+  { id: "migration-plans", codename: "iris", label: "Migration plans", path: "/databridge/plans", icon: RouteIcon, section: "DATABRIDGE", minRole: "operator", element: Plans },
+  { id: "edge-clusters", codename: "epimetheus", label: "Target databases", aka: "Edge DB clusters", path: "/databridge/edge-clusters", icon: DatabaseZap, section: "DATABRIDGE", minRole: "operator", element: EdgeClusters },
   { id: "replication", codename: "echo", label: "Replication", path: "/databridge/replication", icon: Radio, section: "DATABRIDGE", minRole: "operator", element: Replication },
   { id: "validation", codename: "astraea", label: "Validation", path: "/databridge/validation", icon: BadgeCheck, section: "DATABRIDGE", minRole: "operator", element: Validation },
-  { id: "object-migrations", codename: "hyperion", label: "Object Migrations", path: "/databridge/object", icon: CloudUpload, section: "DATABRIDGE", minRole: "operator", element: ObjectMigrations },
+  { id: "object-migrations", codename: "hyperion", label: "Object migrations", path: "/databridge/object", icon: CloudUpload, section: "DATABRIDGE", minRole: "operator", element: ObjectMigrations },
 
-  { id: "observatory", codename: "orrery", label: "Observatory", path: "/observatory", icon: Orbit, section: "OBSERVABILITY", pinned: true, shortcut: "O", element: Observatory },
-  { id: "ops-advisor", codename: "metis", label: "Ops Advisor", path: "/ops-advisor", icon: BrainCircuit, section: "OBSERVABILITY", minRole: "operator", element: OpsAdvisor },
-  { id: "activity", codename: "kairos", label: "Activity", path: "/activity", icon: Activity, section: "OBSERVABILITY", minRole: "operator", element: ActivityView },
   { id: "alerts", codename: "hermes", label: "Alerts", path: "/alerts", icon: Bell, section: "OBSERVABILITY", minRole: "operator", pinned: true, shortcut: "A", element: Alerts },
-  { id: "metrics", codename: "helios", label: "Metrics", path: "/metrics-dashboard", icon: Gauge, section: "OBSERVABILITY", element: Metrics },
+  { id: "observatory", codename: "orrery", label: "Live performance", aka: "Observatory", path: "/observatory", icon: Orbit, section: "OBSERVABILITY", pinned: true, shortcut: "O", element: Observatory },
+  { id: "metrics", codename: "helios", label: "Ceph metrics", aka: "Metrics", path: "/metrics-dashboard", icon: Gauge, section: "OBSERVABILITY", element: Metrics },
+  { id: "ops-advisor", codename: "metis", label: "Advisor", aka: "Ops Advisor", path: "/ops-advisor", icon: BrainCircuit, section: "OBSERVABILITY", minRole: "operator", element: OpsAdvisor },
+  { id: "activity", codename: "kairos", label: "Activity", path: "/activity", icon: Activity, section: "OBSERVABILITY", minRole: "operator", element: ActivityView },
   { id: "jobs", codename: "nike", label: "Jobs", path: "/jobs", icon: Clock, section: "OBSERVABILITY", minRole: "operator", pinned: true, shortcut: "J", element: Jobs },
-  { id: "audit", codename: "themis", label: "Audit", path: "/audit", icon: FileClock, section: "OBSERVABILITY", minRole: "operator", element: Audit },
 
-  { id: "tenants", codename: "athena", label: "Tenants", path: "/tenants", icon: Users, section: "GOVERNANCE", minRole: "admin", element: Tenants },
-  { id: "access", codename: "aegis", label: "Access", path: "/access", icon: KeyRound, section: "GOVERNANCE", minRole: "admin", element: Access },
-  { id: "policies", codename: "dike", label: "Policies", path: "/policies", icon: ShieldCheck, section: "GOVERNANCE", minRole: "admin", element: Policies },
-  { id: "settings", codename: "hestia-ui", label: "Settings", path: "/settings", icon: Settings, section: "GOVERNANCE", minRole: "admin", pinned: true, shortcut: "G", element: SettingsView },
-  { id: "api-docs", codename: "hermes-docs", label: "API Docs", path: "/api-docs", icon: BookOpen, section: "GOVERNANCE", element: ApiDocs },
-
-  { id: "backends", codename: "gaia", label: "Backends", path: "/backends", icon: Server, section: "INFRASTRUCTURE", minRole: "admin", element: Backends },
-  { id: "kubernetes", codename: "talos", label: "Kubernetes", path: "/kubernetes", icon: Boxes, section: "INFRASTRUCTURE", minRole: "operator", element: Kubernetes },
-  { id: "fleet", codename: "ananke", label: "Fleet", path: "/fleet", icon: Globe, section: "INFRASTRUCTURE", minRole: "operator", element: Fleet },
-  { id: "cluster", codename: "oracle", label: "Cluster", path: "/cluster", icon: Network, section: "INFRASTRUCTURE", minRole: "operator", element: Cluster },
   { id: "ceph", codename: "kraken", label: "Ceph", path: "/ceph", icon: Aperture, section: "INFRASTRUCTURE", minRole: "operator", pinned: true, shortcut: "C", element: Ceph },
+  { id: "cluster", codename: "oracle", label: "Cluster topology", aka: "Cluster hosts OSDs", path: "/cluster", icon: Network, section: "INFRASTRUCTURE", minRole: "operator", element: Cluster },
+  { id: "disks", codename: "vulcan", label: "Disk setup", aka: "Disks", path: "/disks", icon: Disc, section: "INFRASTRUCTURE", minRole: "admin", element: Disks },
   { id: "fast-storage", codename: "boreas", label: "Fast storage", path: "/fast-storage", icon: Zap, section: "INFRASTRUCTURE", minRole: "operator", element: FastStorage },
+  { id: "backends", codename: "gaia", label: "Storage backends", aka: "Backends", path: "/backends", icon: Server, section: "INFRASTRUCTURE", minRole: "admin", element: Backends },
+  { id: "kubernetes", codename: "talos", label: "Kubernetes", path: "/kubernetes", icon: Boxes, section: "INFRASTRUCTURE", minRole: "operator", element: Kubernetes },
+  { id: "fleet", codename: "ananke", label: "All clusters", aka: "Fleet", path: "/fleet", icon: Globe, section: "INFRASTRUCTURE", minRole: "operator", element: Fleet },
   { id: "maintenance", codename: "hestia", label: "Maintenance", path: "/maintenance", icon: Wrench, section: "INFRASTRUCTURE", minRole: "operator", element: Maintenance },
-  { id: "dr", codename: "styx", label: "Disaster Recovery", path: "/dr", icon: GitBranch, section: "INFRASTRUCTURE", minRole: "admin", element: DR },
-  { id: "disks", codename: "vulcan", label: "Disks", path: "/disks", icon: Disc, section: "INFRASTRUCTURE", minRole: "admin", element: Disks },
+
+  { id: "access", codename: "aegis", label: "Users and tokens", aka: "Access", path: "/access", icon: KeyRound, section: "GOVERNANCE", minRole: "admin", element: Access },
+  { id: "tenants", codename: "athena", label: "Tenants", path: "/tenants", icon: Users, section: "GOVERNANCE", minRole: "admin", element: Tenants },
+  { id: "policies", codename: "dike", label: "Policies", path: "/policies", icon: ShieldCheck, section: "GOVERNANCE", minRole: "admin", element: Policies },
+  { id: "audit", codename: "themis", label: "Audit log", aka: "Audit", path: "/audit", icon: FileClock, section: "GOVERNANCE", minRole: "operator", element: Audit },
+  { id: "settings", codename: "hestia-ui", label: "Settings", path: "/settings", icon: Settings, section: "GOVERNANCE", minRole: "admin", pinned: true, shortcut: "G", element: SettingsView },
+  { id: "api-docs", codename: "hermes-docs", label: "API reference", aka: "API docs", path: "/api-docs", icon: BookOpen, section: "GOVERNANCE", element: ApiDocs },
 
   { id: "pool-detail", codename: "pool", label: "Pool", path: "/pools/:id", icon: Database, section: "STORAGE", minRole: "operator", hiddenFromNav: true, element: PoolDetail },
   { id: "plan-detail", codename: "plan", label: "Plan", path: "/databridge/plans/:id", icon: RouteIcon, section: "DATABRIDGE", minRole: "operator", hiddenFromNav: true, element: PlanDetail },

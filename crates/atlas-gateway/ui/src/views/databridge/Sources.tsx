@@ -46,7 +46,7 @@ export default function Sources() {
       className="at-stack"
       crumbs={navCrumbs("cloud-databases")}
       eyebrow="Migration sources"
-      title="Cloud databases"
+      title="Source databases"
       state={
         !data
           ? isError

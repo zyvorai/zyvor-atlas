@@ -27,6 +27,7 @@ import {
   activeModuleFromPath,
   modulesForRole,
   navLabelForPath,
+  SECTION_META,
   shortcutTargets,
 } from "../nav/routes";
 import { useNavGroups } from "../nav/useNavGroups";
@@ -420,6 +421,7 @@ function MobileNavDrawer({ open, onClose }: { open: boolean; onClose: () => void
 }
 
 interface SpotItem {
+  aka?: string;
   label: string;
   sub: string;
   path: string;
@@ -487,13 +489,14 @@ function Spotlight({ open, onClose }: { open: boolean; onClose: () => void }) {
 
   const modItems: SpotItem[] = modulesForRole(roleLevel).map((m) => ({
     label: m.label,
-    sub: m.section.toLowerCase(),
+    sub: SECTION_META[m.section].short.toLowerCase(),
+    aka: m.aka?.toLowerCase(),
     path: m.path,
     icon: m.icon,
   }));
   const ql = q.toLowerCase();
   const items = [...modItems, ...resources]
-    .filter((it) => !q || it.label.toLowerCase().includes(ql) || it.sub.includes(ql))
+    .filter((it) => !q || it.label.toLowerCase().includes(ql) || it.sub.includes(ql) || it.aka?.includes(ql))
     .slice(0, 40);
   if (!open) return null;
   const close = () => {
@@ -576,7 +579,7 @@ const WELCOMED_KEY = "atlas.welcomed";
 const SHORTCUTS: [string, string][] = [
   ["H", "Go to Overview"],
   ["V", "Volumes (operator+)"],
-  ["O", "Observatory"],
+  ["O", "Live performance"],
   ["A", "Alerts (operator+)"],
   ["J", "Jobs (operator+)"],
   ["C", "Ceph (operator+)"],

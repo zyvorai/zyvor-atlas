@@ -380,8 +380,8 @@ export default function Observatory() {
   return (
     <DashboardHero
       crumbs={navCrumbs("observatory")}
-      eyebrow="Observability"
-      title="Observatory"
+      eyebrow={null}
+      title="Live performance"
       state={stateLine}
       actions={
         <>

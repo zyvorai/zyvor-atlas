@@ -28,7 +28,7 @@ export default function Activity() {
   return (
     <ListPage
       crumbs={navCrumbs("activity")}
-      eyebrow="Observability"
+      eyebrow={null}
       title="Activity"
       state={
         data

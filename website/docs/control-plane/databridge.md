@@ -78,7 +78,7 @@ install the edge operators to run it for real.
 ```bash
 make run-databridge          # gateway with fake Ceph driver + DataBridge reconciler @5s
 ```
-Then open the console at http://127.0.0.1:5110/ → **DataBridge → Cloud Databases**, register a
+Then open the console at http://127.0.0.1:5110/ → **Migrate → Source databases**, register a
 source (kind `postgres`/`mysql`/`mariadb`/`oracle`/`sqlserver`, driver mode `fake`), and walk the plan
 through the stepper. Or over REST:
 ```bash
@@ -159,7 +159,7 @@ rather than failing silently.
 
 ### Object migration in the console
 
-**DataBridge → Object Migrations** (`/databridge/object`). Both `source_endpoint`/`source_secret_ref`
+**Migrate → Object migrations** (`/databridge/object`). Both `source_endpoint`/`source_secret_ref`
 and `dest_endpoint`/`dest_secret_ref` are always caller-specified — there is no backend-id shortcut
 that auto-fills them (a prior RustFS-specific convenience along those lines was retired along with
 the first-party RustFS integration, see `docs/RUSTFS.md`; `source_backend_id`/`dest_backend_id` on

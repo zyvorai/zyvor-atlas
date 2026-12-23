@@ -135,7 +135,7 @@ export default function Ceph() {
   return (
     <DashboardHero
       crumbs={navCrumbs("ceph")}
-      eyebrow="Infrastructure"
+      eyebrow={null}
       title="Ceph"
       state={
         health

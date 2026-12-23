@@ -59,7 +59,7 @@ export default function FastStorage() {
     <DashboardHero
       className="at-stack"
       crumbs={navCrumbs("fast-storage")}
-      eyebrow="Infrastructure"
+      eyebrow={null}
       title="Fast storage"
       state={
         nvme.isError && sizing.isError && ioai.data?.status !== "ok"

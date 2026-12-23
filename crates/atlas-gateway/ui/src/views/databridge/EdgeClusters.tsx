@@ -24,7 +24,7 @@ export default function EdgeClusters() {
     <ListPage
       crumbs={navCrumbs("edge-clusters")}
       eyebrow="Migration targets"
-      title="Edge database clusters"
+      title="Target databases"
       state={
         !data
           ? isError
