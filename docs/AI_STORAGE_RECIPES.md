@@ -23,7 +23,8 @@ Related pages: [AI_INFERENCE.md](AI_INFERENCE.md) (KV-cache storage interfaces a
 
 ### What LMCache documents
 
-LMCache's latest release at the time of reading was v0.5.7. It documents two modes: multiprocess (MP) mode, where
+LMCache's latest release at the time of reading was v0.5.7 (v0.5.9, read on 2026-12-23, is covered under
+[Smoke test with LMCache's own benchmark](#smoke-test-with-lmcaches-own-benchmark)). It documents two modes: multiprocess (MP) mode, where
 storage backends are "L2 adapters" selected by repeatable `--l2-adapter '<JSON>'` arguments to `lmcache server`,
 and an in-process mode that the v0.5.7 docs mark deprecated, configured with `remote_url` or
 `remote_storage_plugins`. The adapters below are the same in v0.5.7 and in the development branch we read
@@ -66,7 +67,7 @@ the legacy `fs_connector.py`, and what Atlas gives for each:
 | Skips a store if the final file already exists; a failed store removes its temporary file | Plain `stat`, `unlink` |
 | No `fsync`, `flock`, `fcntl` or other lock call anywhere in `fs_l2_adapter.py`, `fs_connector.py` or `connector.cpp` (searched) | Nothing to satisfy. Atlas does support POSIX byte-range locks, and `fsync` sends buffered data to the cluster |
 | `use_odirect` defaults to `false`. `fs` falls back to buffered I/O when the buffer is unaligned or the filesystem answers `EINVAL`/`EOPNOTSUPP`; `fs_native` instead reports a runtime error on a misaligned buffer and pads each object to `--l1-align-bytes` | `O_DIRECT` is supported through the mount "with no alignment requirement" ([NATIVE_FS.md](NATIVE_FS.md#direct-io)), so neither path should be refused. Start with `use_odirect: false`, as LMCache's own docs advise, and turn it on only after the smoke test passes on the same mount |
-| File names are `<model with "/" replaced by "-SEP-">@<rank>@<group>@<hash>[...].data` | Ordinary names; a name over 255 bytes is the usual POSIX limit (the S3 gateway enforces it, see below). Very long model names are the only way to hit it |
+| File names are `<model with "/" replaced by "-SEP-">@<rank>@<group>@<hash>[...].data` | Ordinary names. v0.5.9's `fs` adapter replaces a name over 255 bytes with `l-<sha256>.data`, which it can still load but no longer lists by key |
 | `max_capacity_gb` is client-side accounting; the `fs_native` source says a positive value "does **not** bound disk usage on its own" (eviction runs only with an `eviction` block) | Atlas filesystems have no size limit but can have a quota; a refused write returns `EDQUOT`, possibly from a later `write`/`fsync`/`close` ([NATIVE_FS.md](NATIVE_FS.md)). LMCache's behaviour on `EDQUOT` was not read |
 
 Sharing one mount path between several LMCache instances: Atlas gives close-to-open consistency across mounts
@@ -126,6 +127,53 @@ What this means on Atlas:
 Choosing between the two is an operational decision, not a performance one (no numbers were measured): the mount
 path needs the FUSE client on the GPU host and has no addressing requirement; the S3 path needs no client software
 beyond LMCache's but needs wildcard DNS and a gateway domain.
+
+### Smoke test with LMCache's own benchmark
+
+`deploy/native/lmcache-smoke.py` adds no adapter code. It builds the `--l2-adapter` JSON for the `fs` or `s3` adapter
+and runs `lmcache bench l2`, which creates that adapter through the same factory `lmcache server` uses and stores,
+looks up, loads and compares synthetic tensors. No model, vLLM or LMCache server is involved. Run it on a Linux host
+that has LMCache installed and can reach the storage:
+
+```sh
+python3 deploy/native/lmcache-smoke.py --fs /mnt/kv-cache                 # add --odirect to check use_odirect
+S3_ACCESS_KEY=... S3_SECRET_KEY=... \
+  python3 deploy/native/lmcache-smoke.py --s3 kvfs.s3.example.com:9000 --plaintext
+python3 deploy/native/lmcache-smoke.py --fs /mnt/kv-cache --print-config  # adapter JSON and server commands
+```
+
+Why a wrapper, from the v0.5.9 source of the tool:
+
+- A failed store does not change its exit status, and a failed lookup does not either. The script requires every key
+  in every round of all three operations, plus the "data verified OK" line.
+- Its keys are the same on every run and the `fs` adapter skips a key whose file exists, so a second run on the same
+  directory would read the first run's files. The script uses a new subdirectory, checks that the files are there at
+  the right size, and removes it.
+- With `use_odirect`, the adapter falls back to buffered I/O and only logs a warning. `--odirect` fails on that warning.
+- Its summary prints the adapter JSON, S3 secret included. The script passes the JSON in `L2_ADAPTER_JSON`, not on the
+  command line, and removes that line and the keys from what it shows. Running `lmcache bench l2` or `lmcache server`
+  by hand with static keys exposes them; `lmcache server` takes them in its arguments.
+
+The check compares tensors filled with one byte value per key, so it catches missing, short and swapped objects but not
+reordering inside an object (`kvcache-smoke.sh` compares random data). On S3 it leaves its `bench-model@...` objects
+in the bucket, so use one you can empty. It prints no throughput; do not read the tool's own figures from a
+shared host as Atlas performance.
+
+To connect vLLM to the server, LMCache's quickstart uses
+`vllm serve <model> --kv-transfer-config '{"kv_connector":"LMCacheMPConnector", "kv_role":"kv_both"}'`. NVIDIA Dynamo's
+dev documentation runs the same pair (`examples/backends/vllm/launch/agg_lmcache_mp.sh`) and does not say how to pass
+an L2 adapter through that script; it also warns that some of its vLLM images ship an LMCache build that does not work
+with that connector. Neither was run.
+
+**Status: the script has not been run against a real LMCache.** Its tests (`deploy/native/test_lmcache_smoke.py`) use
+a stand-in executable that prints the tool's output lines as read from source; one further test runs the real tool on a
+local directory when `lmcache` is installed, and was skipped where this was written.
+
+Also from the v0.5.9 source, not tried: the `fs` adapter's temporary file name is derived from the key, so two LMCache
+instances sharing one directory that store the same key at the same moment write the same temporary file. We expect a
+failed store or a miss rather than wrong data (a load must be exactly the expected size), but that is **UNVERIFIED**.
+LMCache's current online docs also describe a `checksum` option for `fs`; the v0.5.9 adapter does not have it, so do not
+rely on it there.
 
 ### Relation to `tools/atlas_data/kv_connector.py`
 
@@ -350,7 +398,7 @@ Milvus documents its own tool, `milvus-backup`; Atlas has nothing to add that we
 
 ## Sources
 
-All read on 2026-11-08. "Pinned" means the file at that exact commit or tag.
+All read on 2026-11-08 unless a later date is given. "Pinned" means the file at that exact commit or tag.
 
 LMCache (latest release v0.5.7; development branch commit `a4a688827def88f1df3e9af5fad43245913fca36`):
 
@@ -368,6 +416,14 @@ LMCache (latest release v0.5.7; development branch commit `a4a688827def88f1df3e9
 - AWS CRT: https://github.com/awslabs/aws-c-s3/blob/main/README.md,
   https://github.com/awslabs/aws-c-s3/blob/main/docs/GetObject.md,
   https://github.com/awslabs/aws-crt-python/blob/main/awscrt/s3.py
+
+Read on 2026-12-23 for the smoke test:
+
+- The `lmcache` 0.5.9 wheel from PyPI: `cli/commands/bench/l2_adapter_bench/` and `v1/distributed/l2_adapters/`
+  (`fs_l2_adapter.py`, `s3_l2_adapter.py`), `v1/distributed/key_codec.py`
+- https://docs.lmcache.ai/cli/bench_l2.html, https://docs.lmcache.ai/mp/quickstart.html,
+  https://docs.lmcache.ai/mp/l2_storage/fs.html, https://docs.lmcache.ai/mp/l2_storage/s3.html
+- https://docs.nvidia.com/dynamo/dev/cli/kv-cache-offloading/other-integrations
 
 PostgreSQL 18 manual:
 

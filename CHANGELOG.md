@@ -9,6 +9,13 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Added (LMCache storage smoke test)
+
+- `deploy/native/lmcache-smoke.py` checks LMCache's `fs` or `s3` L2 adapter against an Atlas mount or the native S3 gateway by running LMCache's own `lmcache bench l2`, and fails on partial stores, lookups or loads that the tool itself exits 0 for. No GPU or model needed. Tested against a stand-in executable only; not yet run with a real LMCache, and no speed-up is claimed (`docs/AI_STORAGE_RECIPES.md`).
+### Added (hardware benchmark harness, not yet run)
+
+- `scripts/hwbench.py` (`docs/NATIVE_HWBENCH.md`) runs fio, `deploy/native/bench.sh` (file, aligned and io_uring backends), TCP versus RDMA over `atlas-native-mount`, and NVIDIA's `gdsio`, and writes one report. It refuses when hardware is missing and writes to a block device only with `--device`, `--write-device` and a typed confirmation. It has never been run on NVMe, RDMA or GPU hardware; there are no results.
+
 ### Fixed (default block pool)
 
 - `ATLAS_CEPH_DEFAULT_RBD_POOL` (Helm: `ceph.defaultRbdPool`) sets the pool used when a request names none, and the console's Block images page opens on it. Before, both assumed `rbd-nvme-prod` and failed on clusters without it.
