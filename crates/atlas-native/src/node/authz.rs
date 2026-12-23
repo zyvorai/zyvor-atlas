@@ -131,6 +131,8 @@ const ROUTES: &[Route] = &[
     r("GET",    "v1/fs/{fs}/activity",                READ | LIFE, On::Object),
     // Paths and metadata, as the roles that read the filesystem; two listings run at a time.
     r("GET",    "v1/fs/{fs}/changes",                 READ | DATA, On::Object),
+    // The engine refuses a snapshot that is not one of `{fs}`.
+    r("GET",    "v1/fs/{fs}/snapshots/{id}/changes",  READ | DATA, On::Object),
     r("GET",    "v1/fs/{fs}/statfs",                  READ | DATA | LIFE, On::Object),
     r("GET",    "v1/fs/{fs}/quota",                   READ | LIFE, On::Object),
     r("PUT",    "v1/fs/{fs}/quota",                   LIFE,        On::Object),

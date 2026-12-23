@@ -437,6 +437,25 @@ impl NativeApi for HttpApi {
         self.get(&path).await
     }
 
+    async fn fs_changes_between(
+        &self,
+        fs_id: &str,
+        snapshot_id: &str,
+        cursor: Option<&str>,
+        limit: u32,
+    ) -> Result<FsChangesPage, DriverError> {
+        let mut path = format!(
+            "/v1/fs/{}/snapshots/{}/changes?limit={limit}",
+            path_id(fs_id)?,
+            path_id(snapshot_id)?
+        );
+        if let Some(c) = cursor {
+            path.push_str("&cursor=");
+            path.push_str(cursor_param(c)?);
+        }
+        self.get(&path).await
+    }
+
     async fn reduction(&self) -> Result<Value, DriverError> {
         let b = self.call(Method::GET, "/v1/reduction", None).await?;
         serde_json::from_slice(&b).map_err(|e| DriverError::Parse(format!("/v1/reduction: {e}")))

@@ -81,6 +81,11 @@ fio, same directory (single copy):
 - The `file` and `aligned` backends are within run-to-run noise of each other on this disk. This
   run does not show any benefit of the aligned backend; that is expected on an HDD.
 
+## Running it on NVMe, RDMA or GPU hardware
+
+[`NATIVE_HWBENCH.md`](NATIVE_HWBENCH.md) (`scripts/hwbench.py`) is the one-command run for such a
+host. It has not been run; the gaps below stand.
+
 ## Not covered
 
 - **No NVMe.** No NVMe drive, no `O_DIRECT` NVMe path, no queue-depth scaling, and no

@@ -1,0 +1,15 @@
+# Copyright (c) 2026 ZyvorAI Labs Private Limited.
+# SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
+# Snapshot CRDs, snapshot-controller and Ceph VolumeSnapshotClasses, only where missing
+# (docs/SNAPSHOTS.md).
+{{- $setup := (.Values.snapshots | default dict).setup | default dict }}
+{{- if not (and (hasKey $setup "enabled") (not $setup.enabled)) }}
+{{ include "atlas.snapshotHook" (dict
+     "root" .
+     "name" (printf "%s-snapshot-setup" (include "atlas.fullname" .) | trunc 52 | trimSuffix "-")
+     "setup" $setup
+     "env" (dict
+       "ROOK_NAMESPACE" (.Values.ceph.rookNamespace | default "rook-ceph")
+       "RBD_CLASS" ($setup.rbdClass | default "zyvor-rbd-snapclass")
+       "CEPHFS_CLASS" ($setup.cephfsClass | default "zyvor-cephfs-snapclass"))) }}
+{{- end }}

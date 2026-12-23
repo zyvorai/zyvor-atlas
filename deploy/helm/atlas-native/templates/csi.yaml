@@ -328,7 +328,11 @@ parameters:
 mountOptions: {{- toYaml . | nindent 2 }}
 {{- end }}
 {{- end }}
+{{- /* New classes are created by templates/snapshot-setup.yaml, outside the release. This renders only
+       a class an earlier revision of this release installed, so an upgrade does not delete it. */}}
 {{- if and .Values.csi.snapshots.enabled .Values.csi.snapshots.createClass }}
+{{- $live := lookup "snapshot.storage.k8s.io/v1" "VolumeSnapshotClass" "" .Values.csi.snapshots.className }}
+{{- if and $live (eq (dig "metadata" "annotations" "meta.helm.sh/release-name" "" $live) .Release.Name) (eq (dig "metadata" "annotations" "meta.helm.sh/release-namespace" "" $live) .Release.Namespace) }}
 ---
 apiVersion: snapshot.storage.k8s.io/v1
 kind: VolumeSnapshotClass
@@ -336,7 +340,10 @@ metadata:
   name: {{ .Values.csi.snapshots.className }}
   labels:
     {{- include "atlas-native.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
 driver: {{ $driver }}
-deletionPolicy: Delete
+deletionPolicy: {{ $live.deletionPolicy }}
+{{- end }}
 {{- end }}
 {{- end }}

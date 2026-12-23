@@ -91,6 +91,10 @@ pub trait BlockStore: std::fmt::Debug + Send + Sync {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Space {
     pub free: u64,
+    /// The size `free` is out of: what an unprivileged writer has used plus `free`. 0 if the
+    /// device cannot tell (a data node of an older build).
+    #[serde(default)]
+    pub total: u64,
     /// Devices of one node with the same value draw on the same room.
     pub pool: u64,
 }
@@ -105,9 +109,14 @@ fn filesystem_space(file: &File) -> io::Result<Space> {
         return Err(io::Error::last_os_error());
     }
     #[allow(clippy::unnecessary_cast)] // the field types differ between systems
-    let free = (stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64);
+    let bytes = |blocks: u64| blocks.saturating_mul(stat.f_frsize as u64);
+    #[allow(clippy::unnecessary_cast)]
+    let used = (stat.f_blocks as u64).saturating_sub(stat.f_bfree as u64);
+    #[allow(clippy::unnecessary_cast)]
+    let avail = stat.f_bavail as u64;
     Ok(Space {
-        free,
+        free: bytes(avail),
+        total: bytes(used.saturating_add(avail)),
         pool: file.metadata()?.dev(),
     })
 }

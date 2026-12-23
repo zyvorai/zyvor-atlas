@@ -9,7 +9,7 @@ metadata:
   labels:
     {{- include "atlas.labels" . | nindent 4 }}
 rules:
-  - apiGroups: ["storage.k8s.io"]
+  - apiGroups: ["snapshot.storage.k8s.io"]
     resources: ["volumesnapshotclasses"]
     verbs: ["get", "list", "watch"]
   - apiGroups: ["storage.k8s.io"]

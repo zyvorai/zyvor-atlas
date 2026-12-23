@@ -6,6 +6,7 @@
 //! concatenation, per PDF §17.3) and normalizes the JSON output into Atlas DTOs.
 //! [`FakeCephDriver`] returns canned fixtures for local dev / tests where no Ceph cluster exists.
 
+pub mod changes;
 mod cmd;
 pub mod dedup;
 mod endpoint;

@@ -566,6 +566,63 @@ async fn real_driver_lists_filesystem_changes_on_a_live_cluster() {
     let paged: Vec<_> = first.changes.into_iter().chain(last.changes).collect();
     assert_eq!(paged, all.changes);
 
+    // Up to a sealed snapshot: a later write does not appear, and cursors do not cross.
+    let seal = d
+        .create_snapshot(CreateSnapshotRequest {
+            volume_id: copy.volume_id.clone(),
+            name: "seal".into(),
+        })
+        .await
+        .unwrap();
+    mk(ws.into(), "late").await;
+    let sealed = d
+        .filesystem_changes_between(&copy.volume_id, &seal.snapshot_id, None, 100)
+        .await
+        .unwrap();
+    assert_eq!(sealed.changes, all.changes);
+    let sealed_first = d
+        .filesystem_changes_between(&copy.backend_native_id, &seal.backend_native_id, None, 3)
+        .await
+        .unwrap();
+    let sealed_cursor = sealed_first.next.clone().unwrap();
+    let sealed_last = d
+        .filesystem_changes_between(&copy.volume_id, &seal.snapshot_id, Some(&sealed_cursor), 3)
+        .await
+        .unwrap();
+    let sealed_paged: Vec<_> = sealed_first
+        .changes
+        .into_iter()
+        .chain(sealed_last.changes)
+        .collect();
+    assert_eq!(sealed_paged, all.changes);
+    for (got, says) in [
+        (
+            d.filesystem_changes(&copy.volume_id, Some(&sealed_cursor), 3)
+                .await,
+            "cursor",
+        ),
+        (
+            d.filesystem_changes_between(&copy.volume_id, &seal.snapshot_id, Some(&cursor), 3)
+                .await,
+            "cursor",
+        ),
+        (
+            d.filesystem_changes_between(&copy.volume_id, &snap, None, 3)
+                .await,
+            "not a snapshot of",
+        ),
+        (
+            d.filesystem_changes_between(&copy.volume_id, "snap_native_abc", None, 3)
+                .await,
+            "filesystem snapshot only",
+        ),
+    ] {
+        match got {
+            Err(DriverError::Backend(m)) => assert!(m.contains(says), "{m}"),
+            got => panic!("wanted a refusal saying {says:?}, got {got:?}"),
+        }
+    }
+
     // Refusals: a cursor of another filesystem, a malformed one, a filesystem that is no clone,
     // a block volume, and a deleted base snapshot.
     let other = d

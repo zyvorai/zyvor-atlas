@@ -39,6 +39,8 @@ is_skipped() {
   case "$f" in
     ./target/*|./.git/*|*/node_modules/*|*/dist/*|./.docs-tools/*|./LICENSES/*) return 0 ;;
     ./LICENSE|./NOTICE|./Cargo.lock|*/package-lock.json) return 0 ;;
+    # Unmodified Apache-2.0 upstream manifests (see the README.md beside them).
+    ./deploy/helm/atlas/files/snapshot/*.yaml) return 0 ;;
   esac
   return 1
 }

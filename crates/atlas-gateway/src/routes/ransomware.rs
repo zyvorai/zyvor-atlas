@@ -8,14 +8,14 @@
 //! (`can_execute: false`): it names the next step, e.g. `POST /snapshots/{id}/lock`.
 
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     Extension, Json,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use atlas_api_types::CreateSnapshotRequest;
+use atlas_api_types::{BlockChangeOptions, BlockChangeSample, CreateSnapshotRequest};
 
 use crate::auth::Actor;
 use crate::state::AppState;
@@ -450,6 +450,188 @@ pub fn spawn_autoprotect(s: AppState) {
 
 const COOLDOWN: std::time::Duration = std::time::Duration::from_secs(6 * 3600);
 
+/// Least data entropy must have been measured on before it says anything.
+const MIN_SCORED_BYTES: u64 = 1 << 20;
+/// Share of measured data that looks encrypted or compressed at which a change is suspicious.
+const SUSPICIOUS_ENTROPY_SHARE: f64 = 0.5;
+const MAX_EXAMINE_BYTES: u64 = 4 << 30;
+const MAX_READ_BYTES: u64 = 64 << 30;
+const MAX_SCAN_SECS: u64 = 900;
+
+#[derive(Debug, Serialize)]
+pub(crate) struct BlockAssessment {
+    workload: String,
+    model: &'static str,
+    /// `complete` (every changed byte was examined) | `partial`.
+    status: &'static str,
+    /// `insufficient_data` | `normal` | `suspicious`. Never `likely_ransomware`: a block volume
+    /// shows no renames or deletes, and encrypted data looks the same as compressed data.
+    verdict: &'static str,
+    risk_score: f64,
+    signals: Vec<Signal>,
+    /// Examined share of the changed data; `None` when the size of the change is unknown.
+    coverage: Option<f64>,
+    sample: BlockChangeSample,
+    recommended_actions: Vec<&'static str>,
+    note: &'static str,
+    can_execute: bool,
+}
+
+/// Score a sample of changed extents. `volume_bytes` is the provisioned size.
+fn assess_block(workload: String, sample: BlockChangeSample, volume_bytes: u64) -> BlockAssessment {
+    let share = if sample.scored_bytes == 0 {
+        0.0
+    } else {
+        sample.high_entropy_bytes as f64 / sample.scored_bytes as f64
+    };
+    // Without the listing, what was read is only the least that changed.
+    let changed = sample
+        .changed_bytes
+        .unwrap_or(sample.read_bytes)
+        .saturating_add(sample.zeroed_bytes);
+    let changed_share = if volume_bytes == 0 {
+        0.0
+    } else {
+        (changed as f64 / volume_bytes as f64).min(1.0)
+    };
+    let enough = sample.scored_bytes >= MIN_SCORED_BYTES;
+    let high = share >= SUSPICIOUS_ENTROPY_SHARE;
+    let verdict = if enough && high {
+        "suspicious"
+    } else if !sample.complete || high {
+        "insufficient_data"
+    } else {
+        "normal"
+    };
+    let entropy_score = if enough { share } else { 0.0 };
+    let volume_score = (changed_share / 0.25).min(1.0);
+    let mut signals = Vec::new();
+    if share > 0.0 {
+        signals.push(Signal {
+            name: "high_entropy_changes",
+            score: share,
+            detail: format!(
+                "{:.0}% of {} measured bytes look encrypted or compressed",
+                share * 100.0,
+                sample.scored_bytes
+            ),
+        });
+    }
+    if changed > 0 {
+        signals.push(Signal {
+            name: "change_volume",
+            score: volume_score,
+            detail: format!(
+                "{changed} bytes changed ({} zeroed or discarded), {:.1}% of the volume",
+                sample.zeroed_bytes,
+                changed_share * 100.0
+            ),
+        });
+    }
+    let coverage = if sample.complete {
+        Some(1.0)
+    } else {
+        sample
+            .changed_bytes
+            .filter(|t| *t > 0)
+            .map(|t| (sample.examined_bytes as f64 / t as f64).min(1.0))
+    };
+    BlockAssessment {
+        workload,
+        model: "block_changed_extent_entropy_v1",
+        status: if sample.complete {
+            "complete"
+        } else {
+            "partial"
+        },
+        verdict,
+        risk_score: ((0.7 * entropy_score + 0.3 * volume_score) * 100.0).round() / 100.0,
+        signals,
+        coverage,
+        recommended_actions: if verdict == "suspicious" {
+            vec![
+                "Keep the earlier snapshot; do not delete or roll over it",
+                "Check whether compression, guest-side encryption, a backup or a media ingest explains the change",
+                "Verify the data by mounting a clone of the later snapshot",
+            ]
+        } else {
+            vec![]
+        },
+        note: if sample.complete {
+            "Entropy cannot tell encryption from compression."
+        } else {
+            "Partial: unexamined changes may contain anything. Entropy cannot tell encryption from compression."
+        },
+        sample,
+        can_execute: false,
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct BlockQuery {
+    from: String,
+    to: String,
+    max_bytes: Option<u64>,
+    max_read_bytes: Option<u64>,
+    max_secs: Option<u64>,
+}
+
+/// `GET /volumes/{id}/ransomware/block?from=&to=` — assess what changed between two RBD snapshots.
+/// Read-only, but it reads volume data, so admin only.
+pub(crate) async fn volume_block_ransomware(
+    State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
+    Path(id): Path<String>,
+    Query(q): Query<BlockQuery>,
+) -> AppResult<Json<BlockAssessment>> {
+    crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_ADMIN)?;
+    let vol = atlas_inventory::get_volume(&s.pool, &id)
+        .await?
+        .ok_or_else(|| AppError::NotFound(format!("volume {id}")))?;
+    let tenant = atlas_inventory::volume_tenant(&s.pool, &id).await?;
+    crate::auth::require_tenant(
+        s.config.auth_required,
+        &actor,
+        &tenant,
+        format!("volume {id}"),
+    )?;
+    let unsupported =
+        || AppError::Validation("block assessment needs a Ceph RBD volume".to_string());
+    let native = vol
+        .backend_native_id
+        .as_deref()
+        .filter(|n| n.starts_with("rbd:"))
+        .ok_or_else(unsupported)?;
+    let cluster_id = vol.cluster_id.as_deref().ok_or_else(unsupported)?;
+    let cluster = atlas_inventory::get_cluster(&s.pool, cluster_id)
+        .await?
+        .ok_or_else(|| AppError::NotFound(format!("cluster {cluster_id}")))?;
+    let driver = s.drivers.get(&cluster.backend_id).ok_or_else(|| {
+        AppError::Unavailable(format!("no driver for backend {}", cluster.backend_id))
+    })?;
+    let d = BlockChangeOptions::default();
+    let opts = BlockChangeOptions {
+        max_bytes: q
+            .max_bytes
+            .unwrap_or(d.max_bytes)
+            .clamp(4096, MAX_EXAMINE_BYTES),
+        max_read_bytes: q
+            .max_read_bytes
+            .unwrap_or(d.max_read_bytes)
+            .clamp(4096, MAX_READ_BYTES),
+        max_secs: q.max_secs.unwrap_or(d.max_secs).clamp(1, MAX_SCAN_SECS),
+    };
+    let sample = driver
+        .sample_block_changes(native, &q.from, &q.to, opts)
+        .await
+        .map_err(|e| match e {
+            atlas_driver_core::DriverError::NotImplemented(_) => unsupported(),
+            e => super::volumes::driver_error(e),
+        })?;
+    let size = u64::try_from(vol.size_bytes).unwrap_or(0);
+    Ok(Json(assess_block(id, sample, size)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -477,6 +659,94 @@ mod tests {
         (0..10)
             .map(|i| sample(20.0 + f64::from(i % 3), 1.0, 1.0, 0.05))
             .collect()
+    }
+
+    /// Varied plain text: words picked pseudo-randomly from a small vocabulary.
+    fn text(len: usize) -> Vec<u8> {
+        const WORDS: [&str; 16] = [
+            "invoice", "total", "customer", "order", "shipped", "pending", "amount", "date",
+            "account", "report", "the", "of", "and", "paid", "region", "quarter",
+        ];
+        let mut x = 0x2545_F491_4F6C_DD1Du64;
+        let mut out = Vec::with_capacity(len + 16);
+        while out.len() < len {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            out.extend_from_slice(WORDS[(x >> 32) as usize % WORDS.len()].as_bytes());
+            out.push(b' ');
+        }
+        out.truncate(len);
+        out
+    }
+
+    /// Put `data` in an export-diff stream, sample it as the driver does, and assess it.
+    async fn judge(data: &[u8], max_bytes: u64) -> BlockAssessment {
+        let mut stream = b"rbd diff v1\nw".to_vec();
+        stream.extend_from_slice(&0u64.to_le_bytes());
+        stream.extend_from_slice(&(data.len() as u64).to_le_bytes());
+        stream.extend_from_slice(data);
+        stream.push(b'e');
+        let mut sample = BlockChangeSample {
+            changed_bytes: Some(data.len() as u64),
+            ..Default::default()
+        };
+        let opts = BlockChangeOptions {
+            max_bytes,
+            ..Default::default()
+        };
+        atlas_driver_ceph::changes::sample_export_diff(&mut stream.as_slice(), &mut sample, opts)
+            .await
+            .unwrap();
+        assess_block("v".into(), sample, 1 << 30)
+    }
+
+    #[tokio::test]
+    async fn really_encrypted_data_is_suspicious() {
+        use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, CHACHA20_POLY1305};
+
+        let mut data = text(4 << 20);
+        let before = judge(&data, 1 << 30).await;
+        assert_eq!((before.verdict, before.status), ("normal", "complete"));
+
+        let key = LessSafeKey::new(UnboundKey::new(&CHACHA20_POLY1305, &[7u8; 32]).unwrap());
+        key.seal_in_place_append_tag(
+            Nonce::assume_unique_for_key([1u8; 12]),
+            Aad::empty(),
+            &mut data,
+        )
+        .unwrap();
+        let after = judge(&data, 1 << 30).await;
+        assert_eq!(after.verdict, "suspicious", "{after:?}");
+        assert!(!after.can_execute);
+
+        let partial = judge(&data, 2 << 20).await;
+        assert_eq!((partial.verdict, partial.status), ("suspicious", "partial"));
+    }
+
+    /// A known false positive: compression alone, no encryption, reads the same way.
+    #[tokio::test]
+    async fn compressed_data_is_a_false_positive() {
+        use std::io::Write;
+
+        let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        enc.write_all(&text(16 << 20)).unwrap();
+        let data = enc.finish().unwrap();
+        let a = judge(&data, 1 << 30).await;
+        assert_eq!(a.verdict, "suspicious", "{a:?}");
+    }
+
+    #[test]
+    fn a_partial_sample_that_saw_nothing_odd_is_not_called_normal() {
+        let sample = BlockChangeSample {
+            changed_bytes: Some(1 << 30),
+            read_bytes: 4 << 20,
+            examined_bytes: 4 << 20,
+            scored_bytes: 4 << 20,
+            ..Default::default()
+        };
+        let a = assess_block("v".into(), sample, 1 << 30);
+        assert_eq!((a.verdict, a.status), ("insufficient_data", "partial"));
     }
 
     #[test]

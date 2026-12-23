@@ -20,7 +20,7 @@ kind: ClusterRole
 metadata:
   name: atlas-gateway-readonly   # name kept for compatibility; now includes the write path
 rules:
-  - apiGroups: ["storage.k8s.io"]
+  - apiGroups: ["snapshot.storage.k8s.io"]
     resources: ["volumesnapshotclasses"]
     verbs: ["get", "list", "watch"]
   # Rook pool/filesystem/object-store lifecycle jobs also create/delete the paired StorageClass.

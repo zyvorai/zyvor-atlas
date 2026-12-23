@@ -1,0 +1,1 @@
+../../atlas/templates/_snapshot-hook.tpl

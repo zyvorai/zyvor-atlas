@@ -169,6 +169,10 @@ impl StorageDriver for FakeCephDriver {
         Ok(())
     }
 
+    async fn ceph_pool_mirror_info(&self, _pool: &str) -> Result<serde_json::Value, DriverError> {
+        Ok(serde_json::json!({ "mode": "image", "peers": [{ "site_name": "lab-peer" }] }))
+    }
+
     async fn estimate_dedup(
         &self,
         pool: &str,
@@ -213,6 +217,59 @@ impl StorageDriver for FakeCephDriver {
             &scan,
             Some(total),
         ))
+    }
+
+    /// Fixture diff run through the real parser. The `to` snapshot's name picks the data: one
+    /// containing `encrypted` changed to random-looking bytes, anything else to plain text.
+    async fn sample_block_changes(
+        &self,
+        native_volume_id: &str,
+        from_snap: &str,
+        to_snap: &str,
+        opts: atlas_api_types::BlockChangeOptions,
+    ) -> Result<atlas_api_types::BlockChangeSample, DriverError> {
+        let (pool, image) = crate::cmd::parse_rbd_native_id(native_volume_id)?;
+        crate::changes::check_snaps(from_snap, to_snap)?;
+        if !self
+            .list_volumes(&pool)
+            .await?
+            .iter()
+            .any(|v| v.name == image)
+        {
+            return Err(DriverError::Backend(format!(
+                "not found: rbd image {pool}/{image}"
+            )));
+        }
+        let len = 4usize << 20;
+        let data: Vec<u8> = if to_snap.contains("encrypted") {
+            let mut x = 0x9E37_79B9_7F4A_7C15u64;
+            (0..len)
+                .map(|_| {
+                    x ^= x << 13;
+                    x ^= x >> 7;
+                    x ^= x << 17;
+                    (x >> 24) as u8
+                })
+                .collect()
+        } else {
+            b"2026-10-26 INFO request served in 3ms\n"
+                .iter()
+                .cycle()
+                .take(len)
+                .copied()
+                .collect()
+        };
+        let mut stream = b"rbd diff v1\nw".to_vec();
+        stream.extend_from_slice(&0u64.to_le_bytes());
+        stream.extend_from_slice(&(len as u64).to_le_bytes());
+        stream.extend_from_slice(&data);
+        stream.push(b'e');
+        let mut sample = atlas_api_types::BlockChangeSample {
+            changed_bytes: Some(len as u64),
+            ..Default::default()
+        };
+        crate::changes::sample_export_diff(&mut stream.as_slice(), &mut sample, opts).await?;
+        Ok(sample)
     }
 
     fn is_fixture(&self) -> bool {

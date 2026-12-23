@@ -587,3 +587,59 @@ mod mcp {
         }
     }
 }
+
+/// A write made after submit is in neither the review nor the published filesystem.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_submission_is_frozen_at_submit() {
+    let node = Node::start();
+    let addr = spawn(node.driver().await).await;
+    let api = Api::new(addr);
+    let admin = token("root", "admin", "global");
+    let a = token("agent-a", "operator", "tenant-a");
+    let reviewer = token("alice", "operator", "tenant-a");
+
+    let source = api
+        .volume(&admin, "tenant-a", "a-files", "filesystem")
+        .await;
+    node.create(&source, "input.txt", b"input").await;
+    let (ws, vol) = api.workspace(&a, &source).await;
+    node.create(&vol, "before-submit", b"kept").await;
+    let (st, sub) = api
+        .send(
+            &a,
+            Method::POST,
+            &format!("/workspaces/{ws}/submit"),
+            Some(json!({ "summary": "done" })),
+        )
+        .await;
+    assert_eq!(st, 201, "{sub}");
+    let sid = sub["id"].as_str().unwrap().to_string();
+    node.create(&vol, "after-submit", b"not reviewed").await;
+
+    let (st, v) = api.get(&a, &format!("/submissions/{sid}/changes")).await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(changes(&v), ["created /before-submit"]);
+    assert_eq!(v["total"], 1);
+    assert_eq!(v["workspace_id"], ws.as_str());
+    assert_eq!(v["next_cursor"], Value::Null);
+
+    for (action, body) in [("approve", json!({})), ("publish", json!({ "name": "v2" }))] {
+        let (st, v) = api
+            .send(
+                &reviewer,
+                Method::POST,
+                &format!("/submissions/{sid}/{action}"),
+                Some(body),
+            )
+            .await;
+        assert!(st == 200 || st == 201, "{action}: {st} {v}");
+    }
+    let (_, done) = api.get(&a, &format!("/submissions/{sid}")).await;
+    let published = done["published_volume_id"].as_str().unwrap();
+    let entries = |fs: &str| format!("/v1/fs/{}/inodes/1/entries", native_fs(fs));
+    let out = node.call(Method::GET, &entries(published), b"").await;
+    assert!(out.to_string().contains("before-submit"), "{out}");
+    assert!(!out.to_string().contains("after-submit"), "{out}");
+    let src = node.call(Method::GET, &entries(&source), b"").await;
+    assert!(!src.to_string().contains("before-submit"), "{src}");
+}

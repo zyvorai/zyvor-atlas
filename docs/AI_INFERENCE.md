@@ -54,6 +54,10 @@ addressing, and what the filesystem adapter does to the directory), see [AI_STOR
 
 ## Smoke test
 
+With LMCache installed, `deploy/native/lmcache-smoke.py` drives LMCache's own `fs` or `s3` adapter against the same
+path or bucket ([AI_STORAGE_RECIPES.md](AI_STORAGE_RECIPES.md#smoke-test-with-lmcaches-own-benchmark)). It has not yet
+been run against a real LMCache. The engine-independent test below needs no LMCache.
+
 `deploy/native/kvcache-smoke.sh <dir>` exercises the I/O pattern of a KV-cache tier against any directory, and
 optionally the S3 gateway:
 

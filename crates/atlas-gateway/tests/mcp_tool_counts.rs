@@ -8,10 +8,10 @@
 //!
 //! | gate                                     | tools | made of                                   |
 //! |------------------------------------------|-------|-------------------------------------------|
-//! | default (read-only)                      | 57    | `mcp.rs` 23 + `mcp/ops.rs` 31 + 3 workspace reads |
-//! | `ATLAS_MCP_WRITE_ENABLE`                 | 63    | + 3 guarded writes + 3 workspace writes   |
-//! | `ATLAS_DATA_URL`                         | 64    | default + 7 `atlas_data` reads            |
-//! | both                                     | 74    | write + 7 reads + 4 `atlas_data` writes   |
+//! | default (read-only)                      | 58    | `mcp.rs` 23 + `mcp/ops.rs` 31 + 4 workspace reads |
+//! | `ATLAS_MCP_WRITE_ENABLE`                 | 65    | + 3 guarded writes + 4 workspace writes   |
+//! | `ATLAS_DATA_URL`                         | 65    | default + 7 `atlas_data` reads            |
+//! | both                                     | 76    | write + 7 reads + 4 `atlas_data` writes   |
 #![cfg(feature = "mcp")]
 
 use std::collections::HashSet;
@@ -20,10 +20,10 @@ mod common;
 mod mcp_data_support;
 use mcp_data_support::*;
 
-const COUNT_READ_ONLY: usize = 57;
-const COUNT_WITH_WRITES: usize = 63;
-const COUNT_WITH_DATA: usize = 64;
-const COUNT_WITH_BOTH: usize = 74;
+const COUNT_READ_ONLY: usize = 58;
+const COUNT_WITH_WRITES: usize = 65;
+const COUNT_WITH_DATA: usize = 65;
+const COUNT_WITH_BOTH: usize = 76;
 
 fn tool_attrs(src: &str) -> usize {
     src.matches("#[tool(").count()
@@ -37,13 +37,13 @@ fn source_attribute_counts_match_the_documented_breakdown() {
     let ws = tool_attrs(include_str!("../src/mcp/workspaces.rs"));
     let write = tool_attrs(include_str!("../src/mcp/write.rs"));
     let data = tool_attrs(include_str!("../src/mcp/data.rs"));
-    assert_eq!((core, ops, ws, write, data), (23, 31, 6, 3, 11));
+    assert_eq!((core, ops, ws, write, data), (23, 31, 8, 3, 11));
     assert_eq!(
-        core + ops + 3,
+        core + ops + 4,
         COUNT_READ_ONLY,
-        "3 of the 6 workspace tools are reads"
+        "4 of the 8 workspace tools are reads"
     );
-    assert_eq!(COUNT_READ_ONLY + write + 3, COUNT_WITH_WRITES);
+    assert_eq!(COUNT_READ_ONLY + write + 4, COUNT_WITH_WRITES);
     assert_eq!(COUNT_READ_ONLY + 7, COUNT_WITH_DATA);
     assert_eq!(COUNT_WITH_WRITES + data, COUNT_WITH_BOTH);
 }
@@ -73,6 +73,7 @@ async fn listed_tools_follow_the_write_and_data_gates() {
         "create_snapshot",
         "ack_alert",
         "create_workspace",
+        "submit_workspace",
         "reset_workspace",
         "discard_workspace",
     ] {
@@ -83,7 +84,7 @@ async fn listed_tools_follow_the_write_and_data_gates() {
     }
     assert!(!base.iter().any(|n| n.starts_with("data_")));
 
-    // Writes on: three guarded writes and three workspace writes.
+    // Writes on: three guarded writes and four workspace writes.
     std::env::set_var("ATLAS_MCP_WRITE_ENABLE", "1");
     let writes = listed(addr, &token).await;
     assert_eq!(writes.len(), COUNT_WITH_WRITES, "{writes:?}");
@@ -93,7 +94,7 @@ async fn listed_tools_follow_the_write_and_data_gates() {
         "write mode only adds tools"
     );
     let added: Vec<_> = writes.iter().filter(|n| !base.contains(n)).collect();
-    assert_eq!(added.len(), 6, "{added:?}");
+    assert_eq!(added.len(), 7, "{added:?}");
 
     // atlas_data configured, writes off: seven read tools.
     std::env::remove_var("ATLAS_MCP_WRITE_ENABLE");
