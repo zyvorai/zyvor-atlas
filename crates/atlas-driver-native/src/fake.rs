@@ -349,6 +349,35 @@ impl NativeApi for FakeApi {
         ))
     }
 
+    /// Fixture: as [`Self::fs_changes`], after the same check of the snapshot as a node makes.
+    async fn fs_changes_between(
+        &self,
+        fs_id: &str,
+        snapshot_id: &str,
+        _cursor: Option<&str>,
+        _limit: u32,
+    ) -> Result<FsChangesPage, DriverError> {
+        let s = lock(&self.state)?;
+        if !s.filesystems.contains_key(fs_id) {
+            return Err(DriverError::Backend(format!(
+                "not found: filesystem {fs_id}"
+            )));
+        }
+        let Some(snapshot) = s.fs_snapshots.get(snapshot_id) else {
+            return Err(DriverError::Backend(format!(
+                "not found: filesystem snapshot {snapshot_id}"
+            )));
+        };
+        if snapshot.id != fs_id {
+            return Err(DriverError::Backend(format!(
+                "invalid: snapshot {snapshot_id} is not a snapshot of filesystem {fs_id}"
+            )));
+        }
+        Err(DriverError::NotImplemented(
+            "filesystem_changes_between: the fixture driver stores no file tree",
+        ))
+    }
+
     /// Fixture: the fake stores no data, so there is nothing to reduce; all zeros.
     async fn reduction(&self) -> Result<serde_json::Value, DriverError> {
         Ok(serde_json::json!({

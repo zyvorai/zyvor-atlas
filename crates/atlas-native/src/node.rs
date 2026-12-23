@@ -173,8 +173,8 @@ pub struct MetadataRole {
     /// effect on the node that leads a group.
     #[serde(default)]
     pub atomic_truncate: Option<bool>,
-    /// Spread new data over all data nodes ([`EngineConfig::spread_placement`]). Unset takes
-    /// the engine default, which is off.
+    /// Spread new data over all data nodes ([`EngineConfig::spread_placement`]). Unset is on
+    /// for a node, though off in the engine's own default.
     #[serde(default)]
     pub spread_placement: Option<bool>,
     /// Commit writes with at least this many copies and add the rest later
@@ -532,6 +532,25 @@ impl NodeConfig {
     }
 }
 
+/// The near-full and full limits of the data nodes ([`EngineConfig::nearfull_percent`],
+/// [`EngineConfig::full_percent`]). They act on a group's leader.
+const NEARFULL_ENV: &str = "ATLAS_NATIVE_NEARFULL_PERCENT";
+const FULL_ENV: &str = "ATLAS_NATIVE_FULL_PERCENT";
+
+/// A percentage from the environment; unset or empty is none.
+fn percent_env(name: &str) -> Result<Option<u32>, NativeError> {
+    let value = std::env::var_os(name).unwrap_or_default();
+    let value = value.to_string_lossy();
+    let value = value.trim();
+    if value.is_empty() {
+        return Ok(None);
+    }
+    value
+        .parse()
+        .map(Some)
+        .map_err(|_| NativeError::Invalid(format!("{name} must be a whole number from 1 to 100")))
+}
+
 fn valid_host_port(addr: &str) -> bool {
     addr.rsplit_once(':')
         .is_some_and(|(host, port)| !host.is_empty() && port.parse::<u16>().is_ok())
@@ -835,9 +854,9 @@ impl NativeNode {
                     if let Some(on) = m.atomic_truncate {
                         ecfg.atomic_truncate = on;
                     }
-                    if let Some(on) = m.spread_placement {
-                        ecfg.spread_placement = on;
-                    }
+                    ecfg.spread_placement = m.spread_placement.unwrap_or(true);
+                    ecfg.nearfull_percent = percent_env(NEARFULL_ENV)?;
+                    ecfg.full_percent = percent_env(FULL_ENV)?;
                     ecfg.min_replicas = m.min_replicas;
                     ecfg.drain_nodes = m.drain_nodes.iter().cloned().collect();
                     ecfg.rebalance_threshold_percent = m.rebalance_threshold_percent;
@@ -2397,7 +2416,7 @@ mod tests {
     }
 
     #[test]
-    fn spread_placement_is_configured_per_node_and_off_unless_asked_for() {
+    fn spread_placement_is_configured_per_node() {
         let cfg = |value: Option<bool>| {
             let mut metadata = serde_json::json!({
                 "listen": "127.0.0.1:0",

@@ -31,6 +31,15 @@ The tables below describe `9c2aba1e`. Later work on the same branch:
 - **A3 (stale block reads):** block data reads now run a read barrier, and the read lease is granted only from a confirmed ReadIndex. Tested in process, not on a real multi-host partition.
 - **A6 (S3 features), in part:** object tagging, and conditional writes (`If-None-Match: *`, `If-Match` on put, copy and multipart completion) that are atomic across gateway replicas ([NATIVE_S3](NATIVE_S3.md#conditional-writes)). Tested on one host. Versioning, lifecycle, policies, ACLs, bucket tagging, conditional deletes, SSE, notifications and multisite are still missing.
 
+- **P1, P3 (placement and capacity), in part, not built or tested:** spread placement is on for
+  nodes by default and weighs them by the room they report; opt-in near-full and full limits exist
+  ([NATIVE_METADATA](NATIVE_METADATA.md#near-full-and-full-limits-opt-in)). Failure domains are
+  still not taken from Kubernetes (P4).
+- **P2, F1, in part:** opt-in drain, rebalance and degraded writes exist
+  ([NATIVE_METADATA](NATIVE_METADATA.md#drain-and-rebalance-opt-in)), tested in process. Changing
+  the set of data nodes still needs a restart; see the
+  [lifecycle design](NATIVE_NODE_LIFECYCLE.md) (not implemented).
+
 ## Top blockers
 
 1. New data keeps landing on the same nodes (*inferred* from code); no live add, drain or rebalance

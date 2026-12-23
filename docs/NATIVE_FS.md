@@ -301,7 +301,9 @@ or erasure-coded shard it needs: the free space of their devices' filesystems, p
 the device files that deletes have freed. It is up to 5 seconds old, shared by all filesystems of
 the cluster, and does not count on compression or deduplication. It is absent, and `df` shows a
 large headroom instead, if a data node that takes writes cannot tell: an older build, or a device
-other than the `file` backend. Data nodes sharing one filesystem each count its free space.
+other than the `file` backend. Data nodes sharing one filesystem each count its free space. With a
+full limit set ([Near-full and full limits](NATIVE_METADATA.md#near-full-and-full-limits-opt-in)),
+what it keeps back is not counted.
 
 A write that fails because data nodes have no room is retried like one that finds too few nodes,
 since space may be freed meanwhile, but only for a short grace (`--full-grace-secs`, 3 by default)
@@ -675,7 +677,9 @@ block source), `state`, `used_bytes`, `over_cap` and `remaining_secs`.
   `workspace.discard`, `workspace.expire`).
 
 The same operations are MCP tools for agents (`list_workspaces`, `get_workspace`, and the guarded
-two-phase `create_workspace`, `reset_workspace`, `discard_workspace`); see [MCP.md](MCP.md). The only
+two-phase `create_workspace`, `submit_workspace`, `reset_workspace`, `discard_workspace`); see [MCP.md](MCP.md). A filesystem
+workspace can also be submitted, approved by someone else and published as a new filesystem; while it is under review it is not reset
+and its review deadline replaces its TTL ([API.md](API.md#agent-workspace-review-and-publish)). The only
 `atlasctl` command for workspaces is `workspace-changes` (below).
 
 Tested over the fixture driver through the gateway (`crates/atlas-gateway/tests/workspaces.rs`,

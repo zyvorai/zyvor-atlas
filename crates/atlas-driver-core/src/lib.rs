@@ -108,6 +108,19 @@ pub trait StorageDriver: Send + Sync {
     ) -> Result<FsChangesPage, DriverError> {
         Err(DriverError::NotImplemented("filesystem_changes"))
     }
+    /// [`Self::filesystem_changes`] with a later snapshot of the same volume as the newer side:
+    /// what changed from the snapshot the volume was cloned from to `target_snapshot_id` (an id
+    /// [`Self::create_snapshot`] returned for this volume). Later writes do not appear. A snapshot
+    /// of another filesystem is refused. Cursors are not interchangeable with the live listing's.
+    async fn filesystem_changes_between(
+        &self,
+        _native_volume_id: &str,
+        _target_snapshot_id: &str,
+        _cursor: Option<&str>,
+        _limit: u32,
+    ) -> Result<FsChangesPage, DriverError> {
+        Err(DriverError::NotImplemented("filesystem_changes_between"))
+    }
     /// Compression and sharing savings of the whole backend, as the JSON the node reports
     /// (`extents`, `compressed_extents`, `shared_extents`, `logical_bytes`, `referenced_bytes`,
     /// `stored_bytes`). Cluster-wide, not per volume.

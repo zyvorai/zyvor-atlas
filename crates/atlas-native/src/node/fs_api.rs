@@ -222,6 +222,22 @@ fn fs_route(
                 &json!(e.fs_changes(fs, cursor, limit)?),
             ))
         }
+        // The same up to a later snapshot of the filesystem instead of its live tree. A path of its
+        // own, so a node without it answers 404 rather than the live listing.
+        ("GET", ["v1", "fs", fs, "snapshots", id, "changes"]) => {
+            let limit = match req.query.get("limit") {
+                Some(l) => l.parse().map_err(|_| {
+                    NativeError::Invalid("query parameter limit must be an integer".into())
+                })?,
+                None => DEFAULT_CHANGES_LIMIT,
+            };
+            e.ensure_leader()?;
+            let cursor = req.query.get("cursor").map(String::as_str);
+            Ok(Response::json(
+                200,
+                &json!(e.fs_changes_between(fs, id, cursor, limit)?),
+            ))
+        }
         ("GET", ["v1", "fs", fs, "statfs"]) => Ok(Response::json(200, &json!(e.fs_statfs(fs)?))),
         ("GET", ["v1", "fs", fs, "quota"]) => Ok(Response::json(
             200,

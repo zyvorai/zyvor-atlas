@@ -251,6 +251,85 @@ fn only_a_clone_with_its_snapshot_can_be_listed() {
 }
 
 #[test]
+fn a_sealed_listing_shows_what_was_there_at_the_seal() {
+    let _turn = alone();
+    let root = root("sealed");
+    let e = open(config(&root));
+    let (dir, file) = forked(&e, "q");
+    e.write_file("q", file, 100, b"before").unwrap();
+    mk(&e, "q", dir, "new", NodeType::File);
+    e.fs_unlink("q", ROOT_INO, "f3").unwrap();
+    e.snapshot_fs_as("seal".into(), "q", "seal").unwrap();
+    let at_seal = e.fs_changes("q", None, 100).unwrap().changes;
+
+    // Writes after the seal are in the live listing only.
+    e.write_file("q", file, 4 * GRID as u64, b"after").unwrap();
+    mk(&e, "q", ROOT_INO, "late", NodeType::File);
+    e.fs_unlink("q", ROOT_INO, "f4").unwrap();
+    let sealed = e.fs_changes_between("q", "seal", None, 100).unwrap();
+    assert_eq!(
+        lines(&sealed.changes),
+        [
+            (ChangeKind::Modified, "/dir/file"),
+            (ChangeKind::Created, "/dir/new"),
+            (ChangeKind::Deleted, "/f3"),
+        ]
+    );
+    assert_eq!(sealed.changes, at_seal);
+    assert_eq!(sealed.changes[0].size, Some(3 * GRID as u64));
+    assert_eq!(
+        (sealed.fs.as_str(), sealed.base_snapshot.as_str()),
+        ("q", "s")
+    );
+    assert_eq!((sealed.total, sealed.next.as_deref()), (3, None));
+    assert_eq!(e.fs_changes("q", None, 100).unwrap().total, 5);
+
+    // A cursor belongs to the live tree or to one seal.
+    e.snapshot_fs_as("seal2".into(), "q", "seal2").unwrap();
+    let first = e.fs_changes_between("q", "seal", None, 1).unwrap();
+    let cursor = first.next.clone().unwrap();
+    let live = e.fs_changes("q", None, 1).unwrap().next.unwrap();
+    unsupported(e.fs_changes("q", Some(&cursor), 1), "cursor");
+    unsupported(
+        e.fs_changes_between("q", "seal2", Some(&cursor), 1),
+        "cursor",
+    );
+    unsupported(e.fs_changes_between("q", "seal", Some(&live), 1), "cursor");
+    let rest = e
+        .fs_changes_between("q", "seal", Some(&cursor), 10)
+        .unwrap();
+    let paged: Vec<FsChange> = first.changes.into_iter().chain(rest.changes).collect();
+    assert_eq!(paged, sealed.changes);
+
+    // Only a snapshot of this filesystem: not its base, not another clone's.
+    e.clone_fs_as("q2".into(), "s", "q2").unwrap();
+    e.snapshot_fs_as("other".into(), "q2", "other").unwrap();
+    for target in ["s", "other"] {
+        unsupported(
+            e.fs_changes_between("q", target, None, 10),
+            "not a snapshot of",
+        );
+    }
+    assert!(matches!(
+        e.fs_changes_between("q", "nope", None, 10),
+        Err(NativeError::Metadata(MetaError::NotFound(_)))
+    ));
+    unsupported(e.fs_changes_between("src", "s", None, 10), "not cloned");
+
+    // Reopened, the answer is the same; a deleted seal has no new listing.
+    drop(e);
+    let e = open(config(&root));
+    let again = e.fs_changes_between("q", "seal", None, 100).unwrap();
+    assert_eq!(again.changes, sealed.changes);
+    e.delete_fs_snapshot("seal").unwrap();
+    assert!(matches!(
+        e.fs_changes_between("q", "seal", None, 10),
+        Err(NativeError::Metadata(MetaError::NotFound(_)))
+    ));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
 fn small_overwrites_held_as_deltas_are_content_changes() {
     let _turn = alone();
     let root = root("deltas");

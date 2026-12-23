@@ -33,6 +33,7 @@ mod rbd;
 pub mod reduction;
 pub(crate) mod reports;
 mod rook;
+pub mod submissions;
 pub(crate) mod util;
 pub(crate) mod volume_groups;
 pub(crate) mod volumes;
@@ -330,6 +331,32 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/workspaces/{id}/changes",
             get(workspaces::workspace_changes),
+        )
+        .route(
+            "/workspaces/{id}/submit",
+            post(submissions::submit_workspace),
+        )
+        .route(
+            "/workspaces/{id}/submissions",
+            get(submissions::list_workspace_submissions),
+        )
+        .route("/submissions", get(submissions::list_submissions))
+        .route("/submissions/{id}", get(submissions::get_submission))
+        .route(
+            "/submissions/{id}/changes",
+            get(submissions::submission_changes),
+        )
+        .route(
+            "/submissions/{id}/approve",
+            post(submissions::approve_submission),
+        )
+        .route(
+            "/submissions/{id}/reject",
+            post(submissions::reject_submission),
+        )
+        .route(
+            "/submissions/{id}/publish",
+            post(submissions::publish_submission),
         )
         .route("/snapshots", get(list_snapshots))
         .route("/snapshots/{id}", axum::routing::delete(delete_snapshot))

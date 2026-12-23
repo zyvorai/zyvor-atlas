@@ -540,17 +540,24 @@ its old range (across reopen), reporting an extent with no good copy, and `Repla
 validation. `tests/data_node.rs` also repairs a lost replica on a Raft leader and checks every
 replica's engine reads through the new copy.
 
-### Spread placement (opt-in)
+### Spread placement
 
 A new extent's replicas (or shards) go to the nodes preferred by the placement order, within the
 host and rack rules. By default that order is `free_bytes`, most first, then node id. `free_bytes`
 is the configured value (1 TiB unless set) and nothing updates it, so nodes configured alike are
 always preferred in the same order: only as many of them as there are replicas receive data.
 
-With `metadata.spread_placement` on, each extent gets its own order by weighted rendezvous hashing:
-every eligible node can be picked, in proportion to its configured `free_bytes`. Set `free_bytes`
-to each node's capacity if capacities differ. The rules and failover are unchanged; rebuild, scrub
-repairs and direct writes use the same order, so rebuilt data also spreads over the survivors.
+`metadata.spread_placement` is on for a node unless set to `false` (the engine's own default, for
+code embedding `NativeEngine`, stays off). With it, each extent gets its own order by weighted
+rendezvous hashing: every eligible node can be picked. The rules and failover are unchanged;
+rebuild, scrub repairs and direct writes use the same order, so rebuilt data also spreads over the
+survivors.
+
+The weight is the room each node reports (free filesystem space plus freed ranges inside its device
+files, asked at most every 5 seconds by a placement). The configured `free_bytes` is used instead
+when any eligible node cannot tell (an older build, or a device other than the `file` backend), and
+when `rebalance_threshold_percent` is set, so that new data and the balancer aim at the same shares.
+In the second case set `free_bytes` to each node's capacity if capacities differ.
 
 It is a decision of the leader alone. No log record or catalog format changes, so it can be turned
 on or off at any time; set it on every metadata node so a leader change does not change it.
@@ -559,14 +566,42 @@ Limits:
 
 - **Spreading itself moves no existing data**, when it is turned on or when a node is added. Moving
   it is [Drain and rebalance](#drain-and-rebalance-opt-in).
-- The weight is the configured capacity, not the space in use: a node that is already fuller than
-  the others is not avoided, and no full threshold exists.
+- Nodes sharing one filesystem each report all of its free space.
+- A write that finds the report stale asks the nodes before it places, so a node that is slow to
+  answer can delay it.
 - With rack or host rules, or when a node's weight is large next to the others', shares are not
   exactly proportional: a node holds at most one replica of an extent.
 - A node added to the configuration needs every metadata node restarted.
 
-Tested in process (`tests/spread.rs`, the `placement` unit tests). Not run on a cluster of
-separate hosts, and no performance was measured.
+Spreading by configured `free_bytes` is tested in process (`tests/spread.rs`, the `placement` unit
+tests). Weighing by reported room and on-by-default have not been built or tested. Not run on a
+cluster of separate hosts, and no performance was measured.
+
+### Near-full and full limits (opt-in)
+
+Set on every metadata node, as environment variables (they act on a group's leader):
+
+| Variable | Effect on a data node whose filesystems are at least that percentage used |
+|---|---|
+| `ATLAS_NATIVE_NEARFULL_PERCENT` | Offered new data only after every node below it |
+| `ATLAS_NATIVE_FULL_PERCENT` | Offered none. A write that cannot be placed without it fails for lack of space (`no_space`) |
+
+Both are 1 to 100, near-full not above full; unset means no limit. Ceph's defaults are 85 and 95.
+Used space is what the filesystem reports, less freed ranges inside the node's device files, so
+deleting data lets a full node take writes again once garbage collection has run. `statfs` leaves
+out what the full limit keeps back. With limits set, `atlas_native_node_nearfull` and
+`atlas_native_node_full` show each node as of the last placement.
+
+Limits:
+
+- A node that cannot report its size (an older build, or a device other than the `file` backend)
+  has no limit. Upgrade data nodes first.
+- They choose where new extents and replacement copies go. Writes into existing extents, such as
+  delta records, are not refused by them.
+- The report is up to 5 seconds old, so a node can pass a limit by what is written meanwhile.
+- A near-full node is passed over even when that puts an extent on fewer racks.
+
+Added with `tests/fill_limits.rs`; neither the code nor the tests have been built or run.
 
 ### Degraded writes (opt-in)
 
