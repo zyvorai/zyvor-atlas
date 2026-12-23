@@ -12,7 +12,8 @@ import type {
   SnapshotSchedule, StorageBucket, StorageCluster, StoragePool, StorageSnapshot, StorageVolume,
   TenantPolicy, TenantQuota, VolumeProtectionStatus, ZfsBlockDevice,
   MigrationSource, MigrationPlan, EdgeDbCluster, CdcStream, ValidationRun, ObjectMigration,
-  IoAiReport, IoHeatmapReport, NvmeReport, ObjectStoreReport, SizingReport
+  IoAiReport, IoHeatmapReport, NvmeReport, ObjectStoreReport, SizingReport,
+  ChangeList, Submission
 } from "./types";
 
 const g = async <T,>(path: string): Promise<T> => (await http.get<T>(path)).data;
@@ -143,6 +144,26 @@ export const useSnapshotsPage = (page: PageReq) =>
 export const useJobsPage = (page: PageReq) =>
   usePagedQuery<JobRecord>(["jobs", "page"], "/jobs", new URLSearchParams(), page, 4000);
 export const useSnapshots = () => useApiQuery<StorageSnapshot[]>(["snapshots"], "/snapshots", 6000);
+export const useSubmissions = (state?: string) =>
+  useApiQuery<Submission[]>(["submissions", state], `/submissions${state ? "?state=" + state : ""}`, 8000);
+export const useSubmission = (id: string) =>
+  useApiQuery<Submission>(["submission", id], `/submissions/${encodeURIComponent(id)}`, 6000);
+/**
+ * One cursor page of a submission's changes. The sealed snapshot never changes, so nothing polls or
+ * refetches: a cursor expires on the gateway, and re-reading an old page would fail.
+ */
+export function useSubmissionChanges(id: string, limit: number, cursor?: string) {
+  const qs = new URLSearchParams({ limit: String(limit) });
+  if (cursor) qs.set("cursor", cursor);
+  return useQuery<ChangeList>({
+    queryKey: ["submission-changes", id, limit, cursor ?? ""],
+    queryFn: () => g<ChangeList>(`/submissions/${encodeURIComponent(id)}/changes?${qs}`),
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+    // Keep the last page on screen while the next loads, but never another submission's.
+    placeholderData: (prev, prevQuery) => (prevQuery?.queryKey[1] === id ? prev : undefined),
+  });
+}
 export const useSchedules = (volumeId?: string) =>
   useApiQuery<SnapshotSchedule[]>(["schedules", volumeId], `/schedules${volumeId ? "?volume_id=" + volumeId : ""}`, 8000);
 export const useBackups = (volumeId?: string) =>

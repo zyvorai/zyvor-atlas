@@ -837,6 +837,13 @@ pub(crate) async fn delete_snapshot(
         format!("snapshot {id}"),
     )?;
 
+    // What a reviewer sees and publishes must stay; discard the workspace to get rid of it.
+    if atlas_inventory::submissions::seals_pending(&s.pool, &id).await? {
+        return Err(AppError::Conflict(format!(
+            "snapshot {id} is the sealed snapshot of a workspace submission that is still open"
+        )));
+    }
+
     // Safe-by-default: refuse to delete a snapshot that still has clones/restores derived from it.
     let deps = atlas_inventory::count_snapshot_dependents(&s.pool, &id).await?;
     if deps > 0 && !q.force {

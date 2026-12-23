@@ -5,6 +5,9 @@
 //! relative to the snapshot it was cloned from ([`NativeEngine::fs_changes`]). Read-only, metadata
 //! only: file data, symlink targets and extended attribute names or values are never returned.
 //!
+//! The newer side is the live tree, or a later snapshot of the same filesystem
+//! ([`NativeEngine::fs_changes_between`]), which lists what was there when it was taken.
+//!
 //! A clone keeps its snapshot's inode numbers and numbers are never reused, so an inode number in
 //! both trees is the same file object. That is what makes a rename recognisable: one object that
 //! lost exactly one name and gained exactly one. With several names lost or gained (hard links) the
@@ -31,7 +34,7 @@ use super::{NativeEngine, NativeError};
 use crate::{
     inodes::InodeTable,
     metadata::MetaError,
-    namespace::{node_type, Inode, InodeKind, NodeType, ROOT_INO},
+    namespace::{node_type, FsMeta, Inode, InodeKind, NodeType, ROOT_INO},
 };
 
 /// Changes one page returns unless the request says otherwise.
@@ -384,7 +387,7 @@ impl Paths {
 }
 
 /// Every change from the snapshot tree `base` (all its inodes, in inode order, entries in memory)
-/// to the live table `live`, sorted by path.
+/// to the newer table `live` (the filesystem's, or a later snapshot's), sorted by path.
 pub(crate) fn compute(
     base: &[Arc<Inode>],
     live: &InodeTable,
@@ -662,6 +665,8 @@ pub(crate) fn compute(
 /// A finished listing.
 struct Listing {
     fs: String,
+    /// The snapshot listed against the base; `None`: the live tree.
+    target: Option<String>,
     base_snapshot: String,
     as_of_index: u64,
     computed_unix_ms: u64,
@@ -720,12 +725,13 @@ fn keep(listing: Arc<Listing>) -> String {
     id
 }
 
-fn kept_listing(id: &str, fs: &str) -> Option<Arc<Listing>> {
+/// The kept listing `id`, if it is of this filesystem and the same newer side.
+fn kept_listing(id: &str, fs: &str, target: Option<&str>) -> Option<Arc<Listing>> {
     let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
     cache.retain(|c| c.at.elapsed() < CACHE_TTL);
     cache
         .iter()
-        .find(|c| c.id == id && c.listing.fs == fs)
+        .find(|c| c.id == id && c.listing.fs == fs && c.listing.target.as_deref() == target)
         .map(|c| c.listing.clone())
 }
 
@@ -771,6 +777,30 @@ impl NativeEngine {
         limit: usize,
         limits: ChangeLimits,
     ) -> Result<FsChangesPage, NativeError> {
+        self.changes_page(fs, None, cursor, limit, limits)
+    }
+
+    /// [`Self::fs_changes`] with snapshot `target` of `fs` as the newer side instead of the live
+    /// tree: the changes from the snapshot `fs` was cloned from to `target`. Later writes to `fs`
+    /// do not appear. Cursors belong to one `target` and are not those of the live listing.
+    pub fn fs_changes_between(
+        &self,
+        fs: &str,
+        target: &str,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<FsChangesPage, NativeError> {
+        self.changes_page(fs, Some(target), cursor, limit, ChangeLimits::default())
+    }
+
+    fn changes_page(
+        &self,
+        fs: &str,
+        target: Option<&str>,
+        cursor: Option<&str>,
+        limit: usize,
+        limits: ChangeLimits,
+    ) -> Result<FsChangesPage, NativeError> {
         if fs.contains('@') {
             return Err(NativeError::Invalid(
                 "changes are listed for a filesystem, not for a snapshot of one".into(),
@@ -783,7 +813,7 @@ impl NativeEngine {
                 .and_then(|(id, o)| Some((id, o.parse::<usize>().ok()?)))
                 .ok_or_else(|| NativeError::Invalid(format!("malformed cursor {cursor:?}")))?;
             self.with_catalog(|c| c.filesystem(fs).map(|_| ()))??;
-            let listing = kept_listing(id, fs).ok_or_else(|| {
+            let listing = kept_listing(id, fs, target).ok_or_else(|| {
                 refused(
                     "the cursor has expired or belongs to another listing; \
                      start again without a cursor",
@@ -793,9 +823,9 @@ impl NativeEngine {
         }
         let _running = Running::start()?;
         let started = Instant::now();
-        // One look at the catalog fixes the live tree: the table's clone shares its inodes and
+        // One look at the catalog fixes the newer tree: the table's clone shares its inodes and
         // reads the rest from the store as of the same checkpoint.
-        let (base, created_ns, live, as_of_index) =
+        let (base, created_ns, newer, as_of_index) =
             self.with_catalog(|c| -> Result<_, MetaError> {
                 let f = c.filesystem(fs)?;
                 let base = f.source_snapshot.clone().ok_or_else(|| {
@@ -810,18 +840,36 @@ impl NativeEngine {
                      the changes since it cannot be listed"
                 ))
                 })?;
-                if s.tree.next_ino > f.next_ino {
+                let newer: &FsMeta = match target {
+                    None => f,
+                    Some(id) => {
+                        let t = c.fs_snapshots.get(id).ok_or_else(|| {
+                            MetaError::NotFound(format!("filesystem snapshot {id}"))
+                        })?;
+                        // The last two: a filesystem created again under a deleted one's id.
+                        if t.fs_id != fs
+                            || t.tree.source_snapshot != f.source_snapshot
+                            || t.tree.next_ino > f.next_ino
+                        {
+                            return Err(MetaError::Unsupported(format!(
+                                "snapshot {id} is not a snapshot of filesystem {fs}"
+                            )));
+                        }
+                        &t.tree
+                    }
+                };
+                if s.tree.next_ino > newer.next_ino {
                     return Err(MetaError::Unsupported(format!(
                         "snapshot {base} is not the one filesystem {fs} was cloned from"
                     )));
                 }
-                if f.inodes.len().max(s.tree.inodes.len()) > limits.max_inodes {
+                if newer.inodes.len().max(s.tree.inodes.len()) > limits.max_inodes {
                     return Err(MetaError::TooBig(format!(
                         "the filesystem has more than {} inodes; refused",
                         limits.max_inodes
                     )));
                 }
-                Ok((base, s.created_ns, f.inodes.clone(), c.applied_index))
+                Ok((base, s.created_ns, newer.inodes.clone(), c.applied_index))
             })??;
         // A snapshot never changes, so it can be read a batch per lock.
         let mut frozen: Vec<Arc<Inode>> = Vec::new();
@@ -852,7 +900,7 @@ impl NativeEngine {
             deadline: limits.deadline.saturating_sub(started.elapsed()),
             ..limits
         };
-        let changes = compute(&frozen, &live, remaining)?;
+        let changes = compute(&frozen, &newer, remaining)?;
         let mut summary = ChangeSummary::default();
         for c in &changes {
             match c.change {
@@ -864,6 +912,7 @@ impl NativeEngine {
         }
         let listing = Arc::new(Listing {
             fs: fs.into(),
+            target: target.map(Into::into),
             base_snapshot: base,
             as_of_index,
             computed_unix_ms: SystemTime::now()
