@@ -1,0 +1,38 @@
+# Copyright (c) 2026 ZyvorAI Labs Private Limited.
+# SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
+# Optional: application recovery points (docs/APPLICATION_RECOVERY.md) for the plain manifests.
+# Apply on top of atlas-gateway.yaml / atlas-gateway-ceph.yaml. It lets the gateway create
+# workloads in any namespace, so it is not part of the default role. Helm: appRecovery.enabled.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: atlas-gateway-app-recovery
+rules:
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get", "create"]
+  - apiGroups: [""]
+    resources: ["configmaps", "services", "serviceaccounts"]
+    verbs: ["get", "list", "create"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "statefulsets"]
+    verbs: ["get", "list", "create"]
+  - apiGroups: ["snapshot.storage.k8s.io"]
+    resources: ["volumesnapshotcontents"]
+    verbs: ["get", "create", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: atlas-gateway-app-recovery
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: atlas-gateway-app-recovery
+subjects:
+  - kind: ServiceAccount
+    name: atlas-gateway
+    namespace: zyvor-system
+  - kind: ServiceAccount
+    name: atlas-gateway
+    namespace: rook-ceph

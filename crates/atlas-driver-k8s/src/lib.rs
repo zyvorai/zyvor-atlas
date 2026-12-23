@@ -21,6 +21,7 @@ use kube::core::{ApiResource, DynamicObject, GroupVersionKind};
 use kube::{Api, Client};
 use std::collections::BTreeMap;
 
+pub mod app_recovery;
 pub mod node_disks;
 pub mod rook;
 
