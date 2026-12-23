@@ -3,13 +3,14 @@
 //! Agent workspace tools: an instant, isolated, disposable copy of an atlas-native volume or
 //! filesystem for one agent run (docs/NATIVE_FS.md#agent-workspaces).
 //!
-//! `list_workspaces`, `get_workspace` and `workspace_changes` are read-only. `create_workspace`,
-//! `reset_workspace` and `discard_workspace` are guarded writes: listed only with
+//! `list_workspaces`, `get_workspace`, `workspace_changes` and `get_submission` are read-only.
+//! `create_workspace`, `submit_workspace`, `reset_workspace` and `discard_workspace` are guarded writes: listed only with
 //! `ATLAS_MCP_WRITE_ENABLE=1`, two-phase with a single-use token bound to the caller and the exact
 //! arguments (see `write.rs`), and executed through the REST handlers so role, tenant and quota
 //! checks are theirs. Reset and discard only ever touch a workspace's own clone (and the snapshot
 //! Atlas took for it), never the source volume, and a non-admin may only reset or discard a
-//! workspace they created themselves.
+//! workspace they created themselves (the same holds for submitting). There is deliberately no tool that
+//! approves, rejects or publishes a submission (docs/AGENT_SANDBOX.md).
 
 use axum::extract::{Path, Query, State};
 use axum::{Extension, Json};
@@ -25,12 +26,14 @@ use serde_json::{json, Value};
 
 use super::write::{audit, gate, write_guard, Gate, TOKEN_TTL_SECS};
 use super::{actor_from, internal_error, rest, AtlasMcp};
-use crate::auth::{require_tenant, Actor, ROLE_ADMIN};
+use crate::auth::{require_tenant, Actor, ResourceKind, ROLE_ADMIN};
+use crate::routes::submissions::{self, SubmitBody};
 use crate::routes::workspaces::{self, ChangesQuery, CreateWorkspaceBody};
 
 const CREATE_WORKSPACE: &str = "create_workspace";
 const RESET_WORKSPACE: &str = "reset_workspace";
 const DISCARD_WORKSPACE: &str = "discard_workspace";
+const SUBMIT_WORKSPACE: &str = "submit_workspace";
 /// A smaller page than REST's, by default and at most, so one answer fits an agent's context.
 const DEFAULT_MCP_CHANGES: u32 = 200;
 const MAX_MCP_CHANGES: u32 = 1000;
@@ -39,6 +42,23 @@ const MAX_MCP_CHANGES: u32 = 1000;
 struct WorkspaceIdArgs {
     /// Workspace id, as returned by `create_workspace` or `list_workspaces`.
     workspace_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct SubmissionIdArgs {
+    /// Submission id, as returned by `submit_workspace`.
+    submission_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct SubmitWorkspaceArgs {
+    /// Workspace id, as returned by `create_workspace` or `list_workspaces`.
+    workspace_id: String,
+    /// What was done, for the person who reviews it (1 to 2000 characters).
+    summary: String,
+    /// Omit to get a plan and a token; pass the token (with identical arguments) to execute.
+    #[serde(default)]
+    confirmation_token: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -168,6 +188,39 @@ impl AtlasMcp {
                     cursor: args.cursor,
                     limit: Some(limit),
                 }),
+            )
+            .await,
+        )
+    }
+
+    #[tool(
+        description = "Get one workspace submission by id: its state (submitted, approved, rejected \
+                        or published), who decided it and why, and the published volume id. \
+                        Read-only. The caller's tenant must own it."
+    )]
+    async fn get_submission(
+        &self,
+        Parameters(args): Parameters<SubmissionIdArgs>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ToolJson<Value>, McpError> {
+        let actor = actor_from(&context)?;
+        // The call names no workspace, so the resource scope is checked here, on the one found.
+        if let Some(scope) = &actor.scope {
+            let sub = submissions::load(&self.state, &actor, &args.submission_id)
+                .await
+                .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+            if !scope.allows(ResourceKind::Workspace, &sub.workspace_id) {
+                return Err(McpError::invalid_request(
+                    "this token's scope does not allow the workspace of this submission",
+                    None,
+                ));
+            }
+        }
+        rest(
+            submissions::get_submission(
+                State(self.state.clone()),
+                Extension(actor),
+                Path(args.submission_id),
             )
             .await,
         )
@@ -336,6 +389,119 @@ impl AtlasMcp {
     }
 
     #[tool(
+        description = "Submit a filesystem workspace for review when the work in it is done. Atlas \
+                        snapshots it, and a person reviews what changed up to that moment; later \
+                        writes are not part of the submission, so close your files first. You cannot \
+                        approve or publish it. Two-phase: call without confirmation_token to receive \
+                        the plan and a 5-minute single-use token, then call again with the same \
+                        arguments plus that token to execute. Requires an operator-or-higher token; \
+                        only the workspace's creator (or an admin) may submit it."
+    )]
+    async fn submit_workspace(
+        &self,
+        Parameters(args): Parameters<SubmitWorkspaceArgs>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ToolJson<Value>, McpError> {
+        let actor = actor_from(&context)?;
+        let s = &self.state;
+        write_guard(s, &actor)?;
+        let id = args.workspace_id.as_str();
+        let ws = self.owned_workspace(&actor, id).await?;
+        let summary = submissions::check_summary(&args.summary)
+            .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+        let params = json!({ "workspace_id": id, "summary": summary }).to_string();
+        match gate(
+            s,
+            &actor.id,
+            SUBMIT_WORKSPACE,
+            &params,
+            args.confirmation_token.as_deref(),
+        )
+        .await
+        {
+            Ok(Gate::Propose(token)) => {
+                let preflight = submissions::preflight_submit(s, &ws).await;
+                audit(
+                    s,
+                    &actor,
+                    SUBMIT_WORKSPACE,
+                    "workspace",
+                    id,
+                    "proposed",
+                    json!({ "via": "mcp", "confirmed": false }),
+                )
+                .await;
+                return Ok(ToolJson(json!({
+                    "executed": false,
+                    "plan": {
+                        "action": SUBMIT_WORKSPACE,
+                        "workspace_id": ws.id,
+                        "name": ws.name,
+                        "state": ws.state,
+                        "summary": summary,
+                        "writes_to_source": false,
+                        "would_be_refused": preflight.err().map(|e| e.to_string()),
+                    },
+                    "confirmation_token": token,
+                    "expires_in_secs": TOKEN_TTL_SECS,
+                    "next": "call submit_workspace again with the same arguments plus confirmation_token",
+                })));
+            }
+            Ok(Gate::Execute) => {}
+            Err(why) => {
+                audit(
+                    s,
+                    &actor,
+                    SUBMIT_WORKSPACE,
+                    "workspace",
+                    id,
+                    "rejected",
+                    json!({ "via": "mcp", "reason": why }),
+                )
+                .await;
+                return Err(McpError::invalid_params(why, None));
+            }
+        }
+
+        let result = submissions::submit_workspace(
+            State(s.clone()),
+            Extension(actor.clone()),
+            Path(id.to_string()),
+            Json(SubmitBody { summary }),
+        )
+        .await
+        .map(|(_, j)| j);
+        match &result {
+            Ok(Json(v)) => {
+                audit(
+                    s,
+                    &actor,
+                    SUBMIT_WORKSPACE,
+                    "workspace",
+                    id,
+                    "success",
+                    json!({ "via": "mcp", "confirmed": true, "result": v }),
+                )
+                .await
+            }
+            Err(e) => {
+                audit(
+                    s,
+                    &actor,
+                    SUBMIT_WORKSPACE,
+                    "workspace",
+                    id,
+                    "failure",
+                    json!({ "via": "mcp", "confirmed": true, "error": e.to_string() }),
+                )
+                .await
+            }
+        }
+        let out = rest(result)?;
+        Ok(ToolJson(json!({ "executed": true, "result": out.0 })))
+    }
+
+    #[tool(
         description = "Roll an agent workspace back to the state it was created from: everything \
                         written to it is deleted and a fresh clone of the same base snapshot takes its \
                         place (the volume id changes, the expiry does not). The source volume is not \
@@ -371,6 +537,28 @@ impl AtlasMcp {
 }
 
 impl AtlasMcp {
+    /// A workspace in the caller's tenant that the caller may change (its creator, or an admin).
+    async fn owned_workspace(
+        &self,
+        actor: &Actor,
+        id: &str,
+    ) -> Result<atlas_inventory::workspaces::Workspace, McpError> {
+        let s = &self.state;
+        let ws = atlas_inventory::workspaces::get(&s.pool, id)
+            .await
+            .map_err(internal_error)?
+            .ok_or_else(|| McpError::invalid_params(format!("unknown workspace {id}"), None))?;
+        require_tenant(
+            s.config.auth_required,
+            actor,
+            &ws.tenant_id,
+            format!("workspace {id}"),
+        )
+        .map_err(|e| McpError::invalid_request(e.to_string(), None))?;
+        require_owner(s.config.auth_required, actor, &ws.owner, id)?;
+        Ok(ws)
+    }
+
     /// Shared body of `reset_workspace` and `discard_workspace`.
     async fn workspace_action(
         &self,
@@ -382,18 +570,7 @@ impl AtlasMcp {
         let s = &self.state;
         write_guard(s, &actor)?;
         let id = args.workspace_id.as_str();
-        let ws = atlas_inventory::workspaces::get(&s.pool, id)
-            .await
-            .map_err(internal_error)?
-            .ok_or_else(|| McpError::invalid_params(format!("unknown workspace {id}"), None))?;
-        require_tenant(
-            s.config.auth_required,
-            &actor,
-            &ws.tenant_id,
-            format!("workspace {id}"),
-        )
-        .map_err(|e| McpError::invalid_request(e.to_string(), None))?;
-        require_owner(s.config.auth_required, &actor, &ws.owner, id)?;
+        let ws = self.owned_workspace(&actor, id).await?;
 
         let params = json!({ "workspace_id": id }).to_string();
         match gate(

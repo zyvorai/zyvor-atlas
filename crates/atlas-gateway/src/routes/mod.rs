@@ -33,6 +33,7 @@ mod rbd;
 pub mod reduction;
 pub(crate) mod reports;
 mod rook;
+pub mod submissions;
 pub(crate) mod util;
 pub(crate) mod volume_groups;
 pub(crate) mod volumes;
@@ -99,6 +100,7 @@ pub fn router(state: AppState) -> Router {
         .route("/io/ai", get(get_io_ai))
         .route("/io/gpu", get(get_io_gpu))
         .route("/io/heatmap", get(get_io_heatmap))
+        .route("/doctor", get(doctor_full))
         .route("/backends", get(list_backends).post(create_backend))
         .route("/backends/summary", get(backends_summary))
         .route("/backends/{id}", delete(delete_backend))
@@ -307,6 +309,10 @@ pub fn router(state: AppState) -> Router {
             "/volumes/{id}/ransomware/protect",
             post(ransomware::protect_volume),
         )
+        .route(
+            "/volumes/{id}/ransomware/block",
+            get(ransomware::volume_block_ransomware),
+        )
         .route("/native/reduction", get(reduction::native_reduction))
         .route("/native/health", get(native_health::native_health))
         .route(
@@ -325,6 +331,32 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/workspaces/{id}/changes",
             get(workspaces::workspace_changes),
+        )
+        .route(
+            "/workspaces/{id}/submit",
+            post(submissions::submit_workspace),
+        )
+        .route(
+            "/workspaces/{id}/submissions",
+            get(submissions::list_workspace_submissions),
+        )
+        .route("/submissions", get(submissions::list_submissions))
+        .route("/submissions/{id}", get(submissions::get_submission))
+        .route(
+            "/submissions/{id}/changes",
+            get(submissions::submission_changes),
+        )
+        .route(
+            "/submissions/{id}/approve",
+            post(submissions::approve_submission),
+        )
+        .route(
+            "/submissions/{id}/reject",
+            post(submissions::reject_submission),
+        )
+        .route(
+            "/submissions/{id}/publish",
+            post(submissions::publish_submission),
         )
         .route("/snapshots", get(list_snapshots))
         .route("/snapshots/{id}", axum::routing::delete(delete_snapshot))

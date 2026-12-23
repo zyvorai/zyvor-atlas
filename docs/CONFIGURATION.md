@@ -396,6 +396,7 @@ Agent workspaces on native filesystems ([NATIVE_FS.md](NATIVE_FS.md), [MCP.md](M
 | `ATLAS_WORKSPACE_MAX_PER_TENANT` | int | `10` | no | Workspaces per tenant; `0` removes the limit. |
 | `ATLAS_WORKSPACE_MAX_TTL_SECS` | int | `604800` | no | Longest workspace TTL (minimum 60). |
 | `ATLAS_WORKSPACE_GC_SECS` | int | `60` | no | Expired-workspace GC interval; `0` disables it. |
+| `ATLAS_WORKSPACE_REVIEW_TTL_SECS` | int (minimum 60) | `604800` | no | How long after a submit a submitted or approved workspace is kept past its TTL ([review and publish](API.md#agent-workspace-review-and-publish)). |
 | `ATLAS_IMPORT_ALLOWED_HOSTS` | csv | unset (feature off) | to use image import | Hosts or IP literals an import may fetch from; empty turns the feature off. See [IMAGE_IMPORT.md](IMAGE_IMPORT.md). |
 | `ATLAS_IMPORT_MAX_RETRIES` | int >= 0 | `5` | no | Retries (each resumes) before an import job fails. |
 | `ATLAS_RANSOMWARE_AUTOPROTECT` | bool | off | no | Automatically snapshot and lock for `likely_ransomware` verdicts only. See [WORM.md](WORM.md). |

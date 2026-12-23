@@ -849,6 +849,42 @@ async fn get_print(client: &reqwest::Client, token: Option<&str>, url: &str) -> 
     Ok(())
 }
 
+/// `atlasctl doctor`: with a token, the report with install checks; a token that may not see them
+/// (or an older gateway) falls back to the public `/doctor`.
+async fn doctor_request(client: &reqwest::Client, base: &str, token: Option<&str>) -> Result<()> {
+    let mut resp = None;
+    if let Some(token) = token {
+        let url = format!("{base}/api/atlas/v1/doctor");
+        let full = client
+            .get(&url)
+            .bearer_auth(token)
+            .send()
+            .await
+            .with_context(|| format!("request to {url}"))?;
+        if !matches!(full.status().as_u16(), 401 | 403 | 404) {
+            resp = Some(full);
+        }
+    }
+    let resp = match resp {
+        Some(r) => r,
+        None => {
+            let url = format!("{base}/doctor");
+            client
+                .get(&url)
+                .send()
+                .await
+                .with_context(|| format!("request to {url}"))?
+        }
+    };
+    let status = resp.status();
+    let report: serde_json::Value = resp.json().await.context("doctor response was not JSON")?;
+    println!("{}", serde_json::to_string_pretty(&report)?);
+    if !status.is_success() {
+        anyhow::bail!("request failed: HTTP {status}");
+    }
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     // reqwest is built with `rustls-no-provider` (see Cargo.toml); install ring before any client.
@@ -869,6 +905,10 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
+    if let Command::Doctor = cli.command {
+        return doctor_request(&client, base, cli.token.as_deref()).await;
+    }
+
     if let Command::Io { cmd } = &cli.command {
         return io_request(&client, &cli.io_url, cli.token.as_deref(), cmd).await;
     }
@@ -876,7 +916,7 @@ async fn main() -> Result<()> {
     let (method, path, body): (&str, String, Option<serde_json::Value>) = match &cli.command {
         Command::Health => ("GET", "/health".to_string(), None),
         Command::Ready => ("GET", "/readyz".to_string(), None),
-        Command::Doctor => ("GET", "/doctor".to_string(), None),
+        Command::Doctor => unreachable!("handled above"),
         Command::Version => ("GET", "/version".to_string(), None),
         Command::Backends => ("GET", "/api/atlas/v1/backends".to_string(), None),
         Command::BackendsSummary => ("GET", "/api/atlas/v1/backends/summary".to_string(), None),

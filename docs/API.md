@@ -72,6 +72,21 @@ jobs by state and backend breakdown:
 
 `atlasctl doctor` hits this route.
 
+#### Install checks
+
+The report also carries `checks` (each with `id`, `status` = `ok` | `warn` | `fail` | `skip`, a
+`reason` and, when something needs doing, a `fix`) and `checks_summary` (counts per status):
+`default_rbd_pool`, `rbd_mirroring`, `object_store`, `storage_classes`, `volume_snapshot_classes`
+and `state_backup`. `fail` means a default provisioning path will not work; `warn` means an
+optional feature will not, or the check could not be made. `ok` at the top level still mirrors
+readiness only. The gateway logs the same results once at startup and never fails to start over
+them.
+
+The checks name cluster resources and probe live backends. With authentication on, use
+`GET /api/atlas/v1/doctor` (operator or admin with an unconfined tenant; others get `403`); the
+public `/doctor` then carries only `checks_hint`. With authentication off, `/doctor` includes them.
+`atlasctl doctor --token <token>` calls the authenticated route and falls back to `/doctor`.
+
 ### `GET /version`
 ```json
 { "name": "atlas-gateway", "version": "0.1.0", "api": "v1" }
@@ -474,6 +489,41 @@ right image.
 See also QoS/resize/migrate under "Maintenance & cluster ops" above — those are day-2 operator
 actions on an existing RBD image, not creation.
 
+## Agent workspace review and publish
+
+A filesystem [agent workspace](NATIVE_FS.md#agent-workspaces) can be submitted for review. `submit` takes a **sealed snapshot**;
+later writes to the workspace are not part of the review or of what is published. The source volume is never written.
+
+| Route | Role | Body | Returns |
+|---|---|---|---|
+| `POST /api/atlas/v1/workspaces/{id}/submit` | operator | `{"summary"}` (1 to 2000 characters) | `201` submission |
+| `GET /api/atlas/v1/workspaces/{id}/submissions` | any | | array of submissions |
+| `GET /api/atlas/v1/submissions[?state=]` | any | | array, newest first, not paged |
+| `GET /api/atlas/v1/submissions/{id}` | any | | submission |
+| `GET /api/atlas/v1/submissions/{id}/changes?limit=&cursor=` | any | | same shape as `/workspaces/{id}/changes`: base snapshot against sealed snapshot |
+| `POST /api/atlas/v1/submissions/{id}/approve` | operator | `{"reason"?}` | `200` submission |
+| `POST /api/atlas/v1/submissions/{id}/reject` | operator | `{"reason"?}` | `200` submission; the workspace is `active` again |
+| `POST /api/atlas/v1/submissions/{id}/publish` | operator | `{"name"}` | `201` submission with `published_volume_id` |
+
+A submission is `{id, workspace_id, workspace_name, tenant_id, state, summary, submitted_by, decided_by, decision_reason,
+published_volume_id, created_at, decided_at}`. `state` is `submitted`, `approved`, `rejected` or `published`; unset fields are
+`null`; times are RFC 3339. Everything is tenant-scoped: another tenant's submission is `404`.
+
+- **Who decides.** Approve and reject are refused (`403`) to the submitter and to the workspace owner (names compared without
+  regard to case). Approve, reject and publish are REST only: there is no MCP tool for them, and a scoped agent token is refused.
+  With authentication off every caller is the same actor, so nothing can be approved.
+- **State.** The workspace is `submitted`, then `approved`, then `published`; reject returns it to `active`. Changes of state are
+  compare-and-set (`409` to the loser). Only a filesystem workspace can be submitted (a block volume is `400`). Reset is refused
+  while the workspace is submitted or approved; `DELETE /workspaces/{id}` discards it and closes its open submission as `rejected`.
+- **Deadline.** A submitted or approved workspace is not discarded by its TTL. It is kept until the later of its expiry and
+  `ATLAS_WORKSPACE_REVIEW_TTL_SECS` (default 7 days) after the submit; after that it can no longer be approved or published and
+  the GC discards it. Reject does not extend the TTL.
+- **Sealed snapshot.** `DELETE /snapshots/{id}` refuses it (`409`, also with `force`) while its submission is open. It is deleted
+  with the workspace (or at its next reset); a published filesystem is independent of it. The changes of a submission can be
+  listed only while the sealed snapshot exists.
+- **Publish** clones the sealed snapshot into a new filesystem in the same tenant, under the tenant's quota.
+- Audit: `workspace.submit`, `workspace.approve`, `workspace.reject`, `workspace.publish`.
+
 ## Object storage & backups (RGW) — slice 3
 
 ### `POST /api/atlas/v1/buckets`
@@ -657,6 +707,9 @@ which have no equivalent bound.
    "name": "billing-db-root-29a557037a28", "consistency": "crash", "state": "ready",
    "protected": false, "parent_snapshot_id": null, "created_at": "...", "locked_until": 1793000000 }]
 ```
+`GET /volumes/{id}/ransomware/block?from=&to=` (admin, read-only) samples what changed between two
+RBD snapshots of a Ceph volume; see [WORM.md](WORM.md#block-volumes-ceph-rbd).
+
 `locked_until` (unix seconds) appears only on a snapshot the gateway retention-locked
 (`POST /snapshots/{id}/lock`, ransomware protect); it is the end of the lock, so a value in the past
 means the lock has expired. It is absent for a snapshot the gateway never locked, including one
