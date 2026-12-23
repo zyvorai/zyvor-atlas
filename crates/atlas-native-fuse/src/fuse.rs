@@ -359,7 +359,7 @@ impl Filesystem for AtlasFs {
         Ok(())
     }
 
-    fn destroy(&mut self) {
+    fn destroy(&self) {
         if let Err(e) = self.ops.flush_all() {
             self.lost_at_unmount.store(true, Ordering::SeqCst);
             tracing::error!(errno = e, "buffered writes lost at unmount");

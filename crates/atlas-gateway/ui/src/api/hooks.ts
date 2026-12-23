@@ -261,8 +261,9 @@ export const useCephOsdTree = () => useApiQuery<any>(["ceph-osd-tree"], "/ceph/o
 export const useCephOsdDf = () => useApiQuery<any>(["ceph-osd-df"], "/ceph/osd-df", 12000);
 export const useCephDf = () => useApiQuery<any>(["ceph-df"], "/ceph/df", 12000);
 export const useStorageClasses = () => useApiQuery<any[]>(["scs"], "/storage-classes", 20000);
+/** An empty `pool` lists the gateway's default pool; the reply names it. */
 export const useRbdImages = (pool: string) =>
-  useApiQuery<{ pool: string; images: string[] }>(["rbd", pool], `/rbd-images?pool=${pool}`, 8000);
+  useApiQuery<{ pool: string; images: string[] }>(["rbd", pool], pool ? `/rbd-images?pool=${pool}` : "/rbd-images", 8000);
 
 // ---- DataBridge ----
 export const useSources = () => useApiQuery<MigrationSource[]>(["db-sources"], "/databridge/sources", 6000);

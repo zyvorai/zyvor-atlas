@@ -54,6 +54,9 @@ ceph:
   monEndpointsConfigMap: rook-ceph-mon-endpoints
   monSecretName: rook-ceph-mon
   storageClassName: zyvor-rbd-prod
+  # Pool for block images when a request names none. Empty means `rbd-nvme-prod`; set it if your
+  # cluster has no pool of that name.
+  defaultRbdPool: ""
   prometheusUrl: "http://rook-ceph-mgr.rook-ceph.svc:9283/metrics"
 
 namespace:

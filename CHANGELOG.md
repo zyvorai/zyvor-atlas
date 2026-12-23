@@ -9,6 +9,10 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Fixed (default block pool)
+
+- `ATLAS_CEPH_DEFAULT_RBD_POOL` (Helm: `ceph.defaultRbdPool`) sets the pool used when a request names none, and the console's Block images page opens on it. Before, both assumed `rbd-nvme-prod` and failed on clusters without it.
+
 ### Changed (console navigation)
 
 - Menus are Storage, Protect, Migrate, Monitor, Infrastructure and Admin. Buckets moved to Storage; Schedules and Disaster recovery to Protect; Audit log to Admin.
