@@ -190,3 +190,75 @@ as an end-to-end percentile. Fewer than 20 samples do not infer a queue cause;
 missing queue observations and inconsistent queue counters are explicit. The
 hottest issuer is restricted to the attributed volume when known. These are
 observational hints, not assertions that a particular disk or OSD failed.
+
+## Application recovery points
+
+This is a gateway feature, separate from the `atlas_recovery` tool above: one named backup of a
+Kubernetes namespace (manifests plus a CSI `VolumeSnapshot` of each PVC), restored into a new
+namespace. **It has not yet been run against a cluster.**
+
+**Consistency: crash consistent.** No hooks run. Each volume is also snapshotted separately, so
+there is no single point in time across volumes. An application that spreads state over several
+PVCs may not recover from such a point; quiesce or scale it down yourself before taking one.
+
+```bash
+curl -X POST "$ATLAS/api/atlas/v1/app-recovery-points" -H "Authorization: Bearer $ATLAS_TOKEN" \
+  -H 'Content-Type: application/json' -d '{"name":"shop-before-upgrade","namespace":"shop"}'
+curl -X POST "$ATLAS/api/atlas/v1/app-recovery-points/$ID/restore" -H "Authorization: Bearer $ATLAS_TOKEN" \
+  -H 'Content-Type: application/json' -d '{"target_namespace":"shop-restore"}'
+```
+
+### Setup
+
+- Extra RBAC, off by default because it lets the gateway create workloads in any namespace: Helm
+  `appRecovery.enabled=true`, or `kubectl apply -f deploy/k8s/atlas-app-recovery-rbac.yaml`.
+- The CSI snapshot CRDs and controller, and a `VolumeSnapshotClass` for the PVCs' driver.
+  `snapshot_class` defaults to `zyvor-rbd-snapclass`; one class is used per point, so a namespace
+  with PVCs from different CSI drivers cannot be backed up in one point.
+
+### Who may do what
+
+| Action | Role | Tenant rule |
+| --- | --- | --- |
+| Create, list, get | operator | A tenant sees only its own points, and may back up only namespaces listed for it in `ATLAS_TENANT_NAMESPACES` (no entry means none) |
+| Restore | admin | |
+
+Platform namespaces (`kube-*`, `zyvor-system`, the Rook namespace) are refused. Create and restore
+are audited as `app_recovery.create` and `app_recovery.restore`.
+
+### What is captured
+
+ServiceAccounts, ConfigMaps, Services, Deployments, StatefulSets and PVCs. Objects owned by a
+controller are skipped (and listed in `skipped`).
+
+- **Secrets are never read or stored**, and there is no option to include them. Recreate them in
+  the restored namespace. Credentials written into a ConfigMap or a pod `env` value *are* stored in
+  the Atlas database (API responses show object names only).
+- **Not captured:** everything else, including DaemonSets, Jobs, CronJobs, bare Pods, Ingress and
+  Gateway routes, NetworkPolicies, RBAC, ResourceQuotas, LimitRanges, autoscalers, disruption
+  budgets and custom resources.
+
+### Status and storage
+
+A point is `ready` when every snapshot is. Creation waits about 30 seconds, then returns `pending`;
+`GET /app-recovery-points/{id}` moves it on. A point left in `creating` means the gateway stopped
+mid-request; take another under a new name.
+
+Once a snapshot is ready its `VolumeSnapshotContent` is set to `Retain`, so the point survives
+deletion of the source namespace. It is still a snapshot **on the same storage cluster**, not an
+off-cluster backup, and the manifests live in the Atlas database.
+
+There is no delete endpoint yet, so snapshots accumulate. To remove one by hand, find its contents
+with `kubectl get volumesnapshotcontent -l zyvor.dev/recovery-point=<id>`, set `deletionPolicy` to
+`Delete` on the original ones (`snapcontent-*`, not the `rst-*` imports), then delete their
+`VolumeSnapshot` (or the content, if the namespace is gone). The catalog entry stays.
+
+### Restore
+
+The target namespace is created by the restore and must not exist; nothing is ever replaced.
+Deployments and StatefulSets come back at **zero replicas** (the old count is in the
+`zyvor.dev/original-replicas` annotation) so a copy does not start talking to production
+endpoints; `"start_workloads": true` keeps the captured counts. Cluster IPs, node ports and
+external IPs are not carried over. Each PVC is filled from a pre-provisioned snapshot imported into
+the new namespace. A `201` means the objects were created, not that the PVCs have bound or the
+application works. A failure part way leaves the namespace as it is; retry into another name.
