@@ -9,6 +9,15 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Changed (atlas-native: data spreads over all data nodes) - behaviour change, not built or tested
+
+- `metadata.spread_placement` is now on unless set to `false`, so new data no longer keeps landing on the same nodes. Nodes are weighed by the room they report; configured `free_bytes` is used when one cannot tell or `rebalance_threshold_percent` is set. Existing data does not move.
+
+### Added (atlas-native: near-full and full limits) - not built or tested
+
+- `ATLAS_NATIVE_NEARFULL_PERCENT` and `ATLAS_NATIVE_FULL_PERCENT` on metadata nodes: a near-full data node is used last, a full one gets no new data and a write that needs it fails for lack of space. Off by default. Data nodes now report their size with their free space; upgrade them first. Details: [`NATIVE_METADATA.md`](docs/NATIVE_METADATA.md#near-full-and-full-limits-opt-in).
+- Design only, not implemented: [`NATIVE_NODE_LIFECYCLE.md`](docs/NATIVE_NODE_LIFECYCLE.md) (add, drain and remove data nodes at run time).
+
 ### Fixed (default block pool)
 
 - `ATLAS_CEPH_DEFAULT_RBD_POOL` (Helm: `ceph.defaultRbdPool`) sets the pool used when a request names none, and the console's Block images page opens on it. Before, both assumed `rbd-nvme-prod` and failed on clusters without it.

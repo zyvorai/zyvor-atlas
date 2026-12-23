@@ -61,7 +61,11 @@ impl BlockStore for Device {
     }
     fn space(&self) -> Result<Option<Space>, NativeError> {
         let free = self.free.load(Ordering::SeqCst);
-        Ok((free != u64::MAX).then_some(Space { free, pool: 1 }))
+        Ok((free != u64::MAX).then_some(Space {
+            free,
+            total: 0,
+            pool: 1,
+        }))
     }
 }
 

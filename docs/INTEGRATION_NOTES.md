@@ -366,7 +366,7 @@ upgrade or downgrade, and any measurement.
 ### Spread placement and degraded writes (on top of atomic truncate)
 
 `d2f9bc9f` adds `metadata.spread_placement`, `250e6341` adds `metadata.min_replicas`; both are off
-by default ([`NATIVE_METADATA.md`](NATIVE_METADATA.md#spread-placement-opt-in)). Same host and
+by default ([`NATIVE_METADATA.md`](NATIVE_METADATA.md#spread-placement)). Same host and
 builder image as above; only this subsection was written afterwards.
 
 | Check on `250e6341` | Result |
