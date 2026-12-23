@@ -34,8 +34,8 @@ export default function DR() {
     <DashboardHero
       className="at-stack"
       crumbs={navCrumbs("dr")}
-      eyebrow="Infrastructure"
-      title="Disaster Recovery"
+      eyebrow={null}
+      title="Disaster recovery"
       state={
         status
           ? `${status.peers ?? 0} peer${(status.peers ?? 0) === 1 ? "" : "s"} · ${status.mirrors ?? 0} mirror${(status.mirrors ?? 0) === 1 ? "" : "s"}. Control plane ${status.control_plane_ready ? "ready" : "incomplete"}, data plane ${verified ? "verified" : "unverified (needs a second Ceph site)"}.`

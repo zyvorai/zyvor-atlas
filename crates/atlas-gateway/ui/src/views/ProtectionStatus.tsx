@@ -50,7 +50,7 @@ export default function ProtectionStatus() {
         : `${volumes}. Worst: ${counts[worst]} ${word(worst).toLowerCase()}.`;
 
   return (
-    <ListPage className="at-stack" crumbs={navCrumbs("protection")} eyebrow={null} title="Protection Status" state={stateLine}>
+    <ListPage className="at-stack" crumbs={navCrumbs("protection")} eyebrow={null} title="Protection overview" state={stateLine}>
       {rows && !rows.length ? (
         <div className="at-panel">
           <EmptyState

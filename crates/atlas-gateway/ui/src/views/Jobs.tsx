@@ -42,7 +42,7 @@ export default function Jobs() {
   return (
     <ListPage
       crumbs={navCrumbs("jobs")}
-      eyebrow="Observability"
+      eyebrow={null}
       title="Jobs"
       state={
         live.length

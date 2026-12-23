@@ -53,7 +53,7 @@ export function useNavGroups(actorLevel: number) {
       items: visibleModules.filter(
         (m) =>
           m.section === sec &&
-          (!filterNorm || m.label.toLowerCase().includes(filterNorm) || m.section.toLowerCase().includes(filterNorm)),
+          (!filterNorm || [m.label, m.aka, m.section, SECTION_META[sec].short].join(" ").toLowerCase().includes(filterNorm)),
       ),
     })).filter((g) => g.items.length > 0);
   }, [visibleModules, filterNorm]);

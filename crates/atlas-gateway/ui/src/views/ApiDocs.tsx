@@ -146,8 +146,8 @@ export default function ApiDocs() {
   return (
     <DocsPage
       crumbs={navCrumbs("api-docs")}
-      eyebrow="Reference"
-      title="API docs"
+      eyebrow={null}
+      title="API reference"
       state="The main REST and gRPC endpoints. Full examples are in docs/API.md."
       sections={sections}
     />

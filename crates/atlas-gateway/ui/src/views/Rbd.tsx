@@ -56,7 +56,7 @@ export default function Rbd() {
     <ListPage
       crumbs={navCrumbs("rbd")}
       eyebrow={null}
-      title="RBD Images"
+      title="Block images"
       state={
         !data
           ? isError

@@ -50,7 +50,7 @@ export function Policies() {
   return (
     <ListPage
       crumbs={navCrumbs("policies")}
-      eyebrow="Governance"
+      eyebrow={null}
       title="Policies"
       state={
         n
@@ -103,8 +103,8 @@ export function Backends() {
   return (
     <ListPage
       crumbs={navCrumbs("backends")}
-      eyebrow="Infrastructure"
-      title="Backends"
+      eyebrow={null}
+      title="Storage backends"
       state={
         n
           ? `${n} registered backend${n === 1 ? "" : "s"} — discovery and capacity summary.`
@@ -160,7 +160,7 @@ export function Kubernetes() {
   return (
     <ListPage
       crumbs={navCrumbs("kubernetes")}
-      eyebrow="Infrastructure"
+      eyebrow={null}
       title="Kubernetes"
       state={
         n
@@ -229,8 +229,8 @@ export function Cluster() {
   return (
     <ListPage
       crumbs={navCrumbs("cluster")}
-      eyebrow="Infrastructure"
-      title="Cluster"
+      eyebrow={null}
+      title="Cluster topology"
       state={
         total
           ? `${[
@@ -370,8 +370,8 @@ export function Metrics() {
   return (
     <ListPage
       crumbs={navCrumbs("metrics")}
-      eyebrow="Observability"
-      title="Metrics"
+      eyebrow={null}
+      title="Ceph metrics"
       state={
         n
           ? `${n} Ceph metric sample${n === 1 ? "" : "s"}${avg != null ? ` · OSD avg ${avg.toFixed(1)}%` : ""}.`

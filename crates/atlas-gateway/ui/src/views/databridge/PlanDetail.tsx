@@ -67,8 +67,8 @@ export default function PlanDetail() {
     <DetailPage
       className="at-stack"
       crumbs={[
-        { label: "DataBridge", to: "/databridge/sources" },
-        { label: "Migration Plans", to: "/databridge/plans" },
+        { label: "Migrate", to: "/databridge/sources" },
+        { label: "Migration plans", to: "/databridge/plans" },
         { label: plan.name },
       ]}
       eyebrow="Migration plan"

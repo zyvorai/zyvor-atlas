@@ -276,9 +276,9 @@ export default function Disks({ embedded = false }: { embedded?: boolean }) {
   return (
     <ListPage
       crumbs={navCrumbs("disks")}
-      eyebrow="Infrastructure"
+      eyebrow={null}
       className="at-stack"
-      title="Disks"
+      title="Disk setup"
       state="Format a raw disk as a ZFS pool or a Ceph OSD. This wipes the target device and cannot be undone."
       actions={
         <button type="button" className="at-btn danger" onClick={() => setOpen(true)}>

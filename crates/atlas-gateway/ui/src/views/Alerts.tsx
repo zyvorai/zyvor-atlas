@@ -27,7 +27,7 @@ export default function Alerts() {
   return (
     <ListPage
       crumbs={navCrumbs("alerts")}
-      eyebrow="Observability"
+      eyebrow={null}
       title="Alerts"
       state={
         !data

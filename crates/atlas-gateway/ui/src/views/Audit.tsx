@@ -21,8 +21,8 @@ export default function Audit() {
   return (
     <ListPage
       crumbs={navCrumbs("audit")}
-      eyebrow="Observability"
-      title="Audit"
+      eyebrow={null}
+      title="Audit log"
       state={
         data
           ? n

@@ -24,7 +24,7 @@ export default function Maintenance() {
     <DashboardHero
       className="at-stack"
       crumbs={navCrumbs("maintenance")}
-      eyebrow="Infrastructure"
+      eyebrow={null}
       title="Maintenance"
       state={
         pre

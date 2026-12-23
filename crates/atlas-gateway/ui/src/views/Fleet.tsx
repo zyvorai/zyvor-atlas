@@ -43,8 +43,8 @@ export default function Fleet() {
   return (
     <ListPage
       crumbs={navCrumbs("fleet")}
-      eyebrow="Infrastructure"
-      title="Fleet"
+      eyebrow={null}
+      title="All clusters"
       state={
         !all
           ? isError

@@ -81,8 +81,8 @@ export default function Access() {
     <ListPage
       className="at-stack"
       crumbs={navCrumbs("access")}
-      eyebrow="Users and tokens"
-      title="Access"
+      eyebrow={null}
+      title="Users and tokens"
       state={
         usersErr
           ? "Could not load console users. Retry, or check gateway sign-in."

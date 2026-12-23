@@ -9,6 +9,12 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Changed (console navigation)
+
+- Menus are Storage, Protect, Migrate, Monitor, Infrastructure and Admin. Buckets moved to Storage; Schedules and Disaster recovery to Protect; Audit log to Admin.
+- Renamed pages: Block images, Protection overview, Source databases, Target databases, Live performance, Ceph metrics, Advisor, Cluster topology, Disk setup, Storage backends, All clusters, Users and tokens, API reference. Menu search and the command palette also match the old names. Page addresses are unchanged.
+- Page headings no longer repeat the section name under the breadcrumb.
+
 ## [0.13.7] — 2026-12-17
 
 ### Added (atlasctl: volume-group members)
