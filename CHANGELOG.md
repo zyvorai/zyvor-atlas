@@ -9,6 +9,11 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Added (Terraform provider)
+
+- `clients/terraform`: a Terraform provider with `atlas_volume`, `atlas_snapshot`, `atlas_bucket` and `atlas_snapshot_schedule` resources and an `atlas_pools` data source. It is not published to a registry and has not been run against a live gateway.
+- The Go client (`clients/go`) covers pools, buckets, protection schedules and confirmed volume delete.
+
 ### Fixed (default block pool)
 
 - `ATLAS_CEPH_DEFAULT_RBD_POOL` (Helm: `ceph.defaultRbdPool`) sets the pool used when a request names none, and the console's Block images page opens on it. Before, both assumed `rbd-nvme-prod` and failed on clusters without it.
