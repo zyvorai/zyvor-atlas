@@ -336,6 +336,13 @@ pub struct EngineConfig {
     /// share (in proportion to `free_bytes`) by more than this percentage of the share. `None`,
     /// the default, moves nothing.
     pub rebalance_threshold_percent: Option<u32>,
+    /// A data node whose filesystems are at least this percentage used is offered new data only
+    /// after every node below it (`docs/NATIVE_METADATA.md`, "Near-full and full limits").
+    /// `None`, the default, sets no limit.
+    pub nearfull_percent: Option<u32>,
+    /// A data node at least this percentage used is offered no new data, and a write that
+    /// cannot be placed without it fails for lack of space. `None`, the default, sets no limit.
+    pub full_percent: Option<u32>,
 }
 
 /// See [`NativeEngine::data_reduction`].
@@ -384,6 +391,8 @@ impl EngineConfig {
             min_replicas: None,
             drain_nodes: BTreeSet::new(),
             rebalance_threshold_percent: None,
+            nearfull_percent: None,
+            full_percent: None,
         }
     }
 }
@@ -679,6 +688,16 @@ impl NativeEngine {
         {
             return Err(NativeError::Invalid(
                 "rebalance_threshold_percent must be between 1 and 100".into(),
+            ));
+        }
+        let limits = [cfg.nearfull_percent, cfg.full_percent];
+        if limits.iter().flatten().any(|p| !(1..=100).contains(p))
+            || matches!(limits, [Some(near), Some(full)] if near > full)
+        {
+            return Err(NativeError::Invalid(
+                "nearfull_percent and full_percent must be between 1 and 100, \
+                 nearfull_percent not above full_percent"
+                    .into(),
             ));
         }
         if let Some((n, _)) = nodes.iter().find(|(_, d)| d.is_empty()) {
@@ -2253,6 +2272,28 @@ impl NativeEngine {
                 u8::from(st.up),
             );
         }
+        if self.fill_limits() {
+            // As of the last placement: a scrape asks no data node.
+            let fill = self.last_node_fill();
+            for (name, help, level) in [
+                (
+                    "atlas_native_node_nearfull",
+                    "1 while a node is at or above the near-full limit.",
+                    capacity::Fill::NearFull,
+                ),
+                (
+                    "atlas_native_node_full",
+                    "1 while a node is at or above the full limit and gets no new data.",
+                    capacity::Fill::Full,
+                ),
+            ] {
+                p.family(name, "gauge", help);
+                for (id, room) in &fill {
+                    let at = self.fill_level(Some(room)) == level;
+                    p.sample(name, &[("node", id.as_str())], u8::from(at));
+                }
+            }
+        }
         p.family(
             "atlas_native_node_failures_total",
             "counter",
@@ -2376,7 +2417,8 @@ impl NativeEngine {
 
     /// Every eligible node not excluded by `skip`, in placement preference order (rack spread
     /// first, distinct hosts when the policy requires them). A node is eligible while it is up
-    /// and one of its devices is not backed off. Draining nodes come after all the others.
+    /// and one of its devices is not backed off and it is not at the full limit. Near-full
+    /// nodes come after the others, and draining nodes last.
     fn placement_order(&self, len: u64, skip: impl Fn(&Node) -> bool) -> Vec<String> {
         self.placement(len, skip).order
     }
@@ -2385,19 +2427,39 @@ impl NativeEngine {
     fn placement(&self, len: u64, skip: impl Fn(&Node) -> bool) -> Placement {
         let mut no_room = BTreeSet::new();
         let mut eligible = Vec::new();
+        let mut near_full = BTreeSet::new();
+        let fill = self.node_fill();
         for n in &self.nodes {
             // The node before its devices: a failing write backs the device off first.
             let (up, full) = self.up_and_full(n);
             let (offered, device_full) = self.offered_devices(n);
-            if full || (!offered && device_full) {
+            let level = self.fill_level(fill.get(&n.spec.id));
+            let at_limit = level == capacity::Fill::Full;
+            if full || (!offered && device_full) || at_limit {
                 no_room.insert(n.spec.id.clone());
             }
-            if up && offered && !skip(&n.spec) {
+            if up && offered && !at_limit && !skip(&n.spec) {
+                if level == capacity::Fill::NearFull {
+                    near_full.insert(n.spec.id.clone());
+                }
                 eligible.push(n.spec.clone());
             }
         }
-        let (mut draining, specs): (Vec<Node>, Vec<Node>) =
+        // Weigh by the room the nodes report, if all of them do. Balancing goes by the
+        // configured `free_bytes`, so with it on new data does too.
+        if self.cfg.spread_placement
+            && self.cfg.rebalance_threshold_percent.is_none()
+            && eligible.iter().all(|n| fill.contains_key(&n.id))
+        {
+            for n in &mut eligible {
+                // Never below `len`: a node out of room is for the write itself to find.
+                n.free_bytes = fill[&n.id].free.max(len);
+            }
+        }
+        let (draining, rest): (Vec<Node>, Vec<Node>) =
             eligible.into_iter().partition(|n| self.draining(&n.id));
+        let (near, specs): (Vec<Node>, Vec<Node>) =
+            rest.into_iter().partition(|n| near_full.contains(&n.id));
         // A key of its own for every extent placed.
         let key = Uuid::new_v4();
         let ordered = |specs: &[Node]| {
@@ -2412,15 +2474,19 @@ impl NativeEngine {
             }
         };
         let mut order = ordered(&specs);
-        if !draining.is_empty() {
+        for mut later in [near, draining] {
+            if later.is_empty() {
+                continue;
+            }
             if self.cfg.placement.require_distinct_hosts {
-                draining.retain(|d| {
-                    !specs.iter().any(|n| {
-                        order.contains(&n.id) && n.failure_domain.host == d.failure_domain.host
+                later.retain(|d| {
+                    !self.nodes.iter().any(|n| {
+                        order.contains(&n.spec.id)
+                            && n.spec.failure_domain.host == d.failure_domain.host
                     })
                 });
             }
-            order.extend(ordered(&draining));
+            order.extend(ordered(&later));
         }
         Placement { order, no_room }
     }

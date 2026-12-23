@@ -1,10 +1,12 @@
 // Copyright (c) 2026 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
-//! How much new data the data nodes have room for: what `statfs` reports as free.
+//! How much room the data nodes report: what `statfs` shows as free, what spread placement
+//! weighs nodes by, and what the near-full and full limits are judged against
+//! ([`super::EngineConfig::nearfull_percent`], [`super::EngineConfig::full_percent`]).
 
 use std::{
     collections::BTreeMap,
-    sync::{Mutex, PoisonError},
+    sync::{Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -14,11 +16,36 @@ use super::{NativeEngine, NodeRuntime};
 const FRESH_FOR: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Default)]
-pub(super) struct Capacity(Mutex<Option<(Instant, Option<u64>)>>);
+pub(super) struct Capacity {
+    /// The last answer to [`NativeEngine::available_bytes`].
+    available: Mutex<Option<(Instant, Option<u64>)>>,
+    /// When the nodes were last asked for placement; held while they are being asked.
+    asked: Mutex<Option<Instant>>,
+    /// What each node that could tell answered then.
+    fill: Mutex<BTreeMap<String, Room>>,
+}
+
+/// The room on one node's filesystems.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Room {
+    /// Including freed ranges inside its devices.
+    pub free: u64,
+    /// 0 if the node cannot tell.
+    pub total: u64,
+}
+
+/// How full a node is against the configured limits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Fill {
+    /// Below the limits, or nothing is known.
+    Normal,
+    NearFull,
+    Full,
+}
 
 /// What one node answered.
-enum Room {
-    Bytes(u64),
+enum Answer {
+    Room(Room),
     /// It cannot take writes now, so it adds none.
     Unusable,
     /// It cannot tell (an older build, or a raw device), so nothing can be said of the whole.
@@ -32,7 +59,7 @@ impl NativeEngine {
     pub(super) fn available_bytes(&self) -> Option<u64> {
         let mut cached = self
             .capacity
-            .0
+            .available
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         if let Some((at, answer)) = *cached {
@@ -46,30 +73,21 @@ impl NativeEngine {
     }
 
     fn ask_for_room(&self) -> Option<u64> {
-        // Space inside the devices' data that appends need not find on the filesystem.
-        let mut ranges = self.with_catalog(|c| c.free.ranges().to_vec()).ok()?;
-        ranges.extend(self.recycled());
-        let mut freed = BTreeMap::<(String, usize), u64>::new();
-        for r in ranges {
-            *freed.entry((r.node_id, r.device_index)).or_default() += r.len;
-        }
-        let rooms: Vec<Room> = std::thread::scope(|s| {
-            let asked: Vec<_> = self
-                .nodes
-                .iter()
-                .map(|n| s.spawn(|| self.node_room(n, &freed)))
-                .collect();
-            asked
-                .into_iter()
-                .map(|h| h.join().unwrap_or(Room::Unknown))
-                .collect()
-        });
-        let mut free = Vec::with_capacity(rooms.len());
-        for room in rooms {
-            match room {
-                Room::Bytes(b) => free.push(b),
-                Room::Unusable => {}
-                Room::Unknown => return None,
+        let answers = self.ask_nodes()?;
+        let mut free = Vec::with_capacity(answers.len());
+        for (_, answer) in answers {
+            match answer {
+                // What the full limit keeps back is not room for new data.
+                Answer::Room(room) => free.push(match self.cfg.full_percent {
+                    Some(percent) => {
+                        let kept =
+                            u128::from(room.total) * u128::from(100 - percent.min(100)) / 100;
+                        room.free.saturating_sub(kept as u64)
+                    }
+                    None => room.free,
+                }),
+                Answer::Unusable => {}
+                Answer::Unknown => return None,
             }
         }
         // Each byte of data takes one byte on each of `parts` nodes, `per_part` times over.
@@ -80,10 +98,92 @@ impl NativeEngine {
         Some(placeable(free, parts).saturating_mul(per_part as u64))
     }
 
-    fn node_room(&self, node: &NodeRuntime, freed: &BTreeMap<(String, usize), u64>) -> Room {
+    /// What every data node answers, asked in parallel. `None` if the catalog cannot be read.
+    fn ask_nodes(&self) -> Option<Vec<(String, Answer)>> {
+        // Space inside the devices' data that appends need not find on the filesystem.
+        let mut ranges = self.with_catalog(|c| c.free.ranges().to_vec()).ok()?;
+        ranges.extend(self.recycled());
+        let mut freed = BTreeMap::<(String, usize), u64>::new();
+        for r in ranges {
+            *freed.entry((r.node_id, r.device_index)).or_default() += r.len;
+        }
+        Some(std::thread::scope(|s| {
+            let asked: Vec<_> = self
+                .nodes
+                .iter()
+                .map(|n| (n.spec.id.clone(), s.spawn(|| self.node_room(n, &freed))))
+                .collect();
+            asked
+                .into_iter()
+                .map(|(id, h)| (id, h.join().unwrap_or(Answer::Unknown)))
+                .collect()
+        }))
+    }
+
+    /// The room of each node that can tell, up to [`FRESH_FOR`] old, for placement. Empty
+    /// unless spread placement or a fill limit needs it. One caller at a time asks the nodes;
+    /// the others go on with the last answer.
+    pub(super) fn node_fill(&self) -> BTreeMap<String, Room> {
+        let needed = self.cfg.spread_placement || self.fill_limits();
+        if !needed {
+            return BTreeMap::new();
+        }
+        if let Ok(mut asked) = self.capacity.asked.try_lock() {
+            if asked.is_none_or(|at| at.elapsed() >= FRESH_FOR) {
+                if let Some(answers) = self.ask_nodes() {
+                    let rooms: BTreeMap<String, Room> = answers
+                        .into_iter()
+                        .filter_map(|(id, answer)| match answer {
+                            Answer::Room(room) => Some((id, room)),
+                            Answer::Unusable | Answer::Unknown => None,
+                        })
+                        .collect();
+                    *self.last_fill() = rooms;
+                }
+                *asked = Some(Instant::now());
+            }
+        }
+        self.last_fill().clone()
+    }
+
+    /// What the nodes last answered for placement, without asking them.
+    pub(super) fn last_node_fill(&self) -> BTreeMap<String, Room> {
+        self.last_fill().clone()
+    }
+
+    fn last_fill(&self) -> MutexGuard<'_, BTreeMap<String, Room>> {
+        self.capacity
+            .fill
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn fill_limits(&self) -> bool {
+        self.cfg.nearfull_percent.is_some() || self.cfg.full_percent.is_some()
+    }
+
+    /// How full a node that answered `room` is.
+    pub(super) fn fill_level(&self, room: Option<&Room>) -> Fill {
+        let Some(room) = room.filter(|r| r.total > 0) else {
+            return Fill::Normal;
+        };
+        let used = u128::from(room.total.saturating_sub(room.free));
+        let at = |percent: Option<u32>| {
+            percent.is_some_and(|p| used * 100 >= u128::from(room.total) * u128::from(p))
+        };
+        if at(self.cfg.full_percent) {
+            Fill::Full
+        } else if at(self.cfg.nearfull_percent) {
+            Fill::NearFull
+        } else {
+            Fill::Normal
+        }
+    }
+
+    fn node_room(&self, node: &NodeRuntime, freed: &BTreeMap<(String, usize), u64>) -> Answer {
         // A node backed off for being full still has the room it says it has.
         if !self.is_up(node) && !node.health.is_full() {
-            return Room::Unusable;
+            return Answer::Unusable;
         }
         // Devices sharing a filesystem share its room.
         let mut pools = BTreeMap::new();
@@ -91,19 +191,25 @@ impl NativeEngine {
         for (i, device) in node.devices.iter().enumerate() {
             match device.space() {
                 Ok(Some(space)) => {
-                    pools.insert(space.pool, space.free);
+                    pools.insert(space.pool, (space.free, space.total));
                     inside += freed.get(&(node.spec.id.clone(), i)).copied().unwrap_or(0);
                 }
                 Ok(None) if device.failure().is_some() => {}
                 Ok(None) => match device.probe() {
                     // A failed device reports no room.
                     Ok(Some(_)) => {}
-                    _ => return Room::Unknown,
+                    _ => return Answer::Unknown,
                 },
-                Err(_) => return Room::Unusable,
+                Err(_) => return Answer::Unusable,
             }
         }
-        Room::Bytes(pools.values().sum::<u64>() + inside)
+        let free = pools.values().map(|p| p.0).sum::<u64>() + inside;
+        let total: u64 = if pools.values().all(|p| p.1 > 0) {
+            pools.values().map(|p| p.1).sum()
+        } else {
+            0
+        };
+        Answer::Room(Room { free, total })
     }
 }
 

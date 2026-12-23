@@ -9,11 +9,22 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+
+### Changed (atlas-native: data spreads over all data nodes) - behaviour change, not built or tested
+
+- `metadata.spread_placement` is now on unless set to `false`, so new data no longer keeps landing on the same nodes. Nodes are weighed by the room they report; configured `free_bytes` is used when one cannot tell or `rebalance_threshold_percent` is set. Existing data does not move.
+
+### Added (atlas-native: near-full and full limits) - not built or tested
+
+- `ATLAS_NATIVE_NEARFULL_PERCENT` and `ATLAS_NATIVE_FULL_PERCENT` on metadata nodes: a near-full data node is used last, a full one gets no new data and a write that needs it fails for lack of space. Off by default. Data nodes now report their size with their free space; upgrade them first. Details: [`NATIVE_METADATA.md`](docs/NATIVE_METADATA.md#near-full-and-full-limits-opt-in).
+- Design only, not implemented: [`NATIVE_NODE_LIFECYCLE.md`](docs/NATIVE_NODE_LIFECYCLE.md) (add, drain and remove data nodes at run time).
+
 ### Added (agent workspaces: review and publish)
 
 - A filesystem workspace can be submitted (`POST /workspaces/{id}/submit`, MCP `submit_workspace`), which seals it with a snapshot. Someone who is neither the submitter nor the owner approves or rejects it, and publish clones the approved snapshot into a new filesystem; the source is never written. New routes under `/submissions` and the MCP read tool `get_submission`; there is no MCP approve, reject or publish.
 - A submitted or approved workspace is not reset and is kept until a review deadline (`ATLAS_WORKSPACE_REVIEW_TTL_SECS`, default 7 days). Migration `0046`: back up the database before upgrading.
 - The gateway now lists 58 read-only tools.
+
 
 ### Fixed (default block pool)
 
