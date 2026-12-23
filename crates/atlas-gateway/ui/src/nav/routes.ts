@@ -13,6 +13,7 @@ import {
   BookOpen,
   Boxes,
   Camera,
+  ClipboardCheck,
   Clock,
   Cloud,
   Combine,
@@ -48,6 +49,8 @@ import Overview from "../views/Overview";
 import Volumes from "../views/Volumes";
 import Rbd from "../views/Rbd";
 import Snapshots from "../views/Snapshots";
+import Reviews from "../views/Reviews";
+import ReviewDetail from "../views/ReviewDetail";
 import Schedules from "../views/Schedules";
 import Backups from "../views/Backups";
 import VolumeGroups from "../views/VolumeGroups";
@@ -138,6 +141,7 @@ export const MODULES: NavModule[] = [
   { id: "rbd", codename: "hephaestus", label: "Block images", aka: "RBD images", path: "/rbd", icon: Layers, section: "STORAGE", minRole: "operator", element: Rbd },
   { id: "buckets", codename: "poseidon", label: "Buckets", path: "/buckets", icon: Cloud, section: "STORAGE", minRole: "operator", element: Buckets },
   { id: "snapshots", codename: "mnemosyne", label: "Snapshots", path: "/snapshots", icon: Camera, section: "STORAGE", minRole: "operator", element: Snapshots },
+  { id: "reviews", codename: "minos", label: "Reviews", aka: "Agent workspace submissions", path: "/reviews", icon: ClipboardCheck, section: "STORAGE", element: Reviews },
 
   { id: "protection", codename: "asclepius", label: "Protection overview", aka: "Protection status", path: "/protection", icon: HeartPulse, section: "DATA PROTECTION", minRole: "operator", element: ProtectionStatus },
   { id: "backups", codename: "hades", label: "Backups", path: "/backups", icon: Archive, section: "DATA PROTECTION", minRole: "operator", element: Backups },
@@ -176,6 +180,7 @@ export const MODULES: NavModule[] = [
   { id: "api-docs", codename: "hermes-docs", label: "API reference", aka: "API docs", path: "/api-docs", icon: BookOpen, section: "GOVERNANCE", element: ApiDocs },
 
   { id: "pool-detail", codename: "pool", label: "Pool", path: "/pools/:id", icon: Database, section: "STORAGE", minRole: "operator", hiddenFromNav: true, element: PoolDetail },
+  { id: "review-detail", codename: "review", label: "Review", path: "/reviews/:id", icon: ClipboardCheck, section: "STORAGE", hiddenFromNav: true, element: ReviewDetail },
   { id: "plan-detail", codename: "plan", label: "Plan", path: "/databridge/plans/:id", icon: RouteIcon, section: "DATABRIDGE", minRole: "operator", hiddenFromNav: true, element: PlanDetail },
 ];
 

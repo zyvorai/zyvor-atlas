@@ -1,7 +1,8 @@
 // Copyright (c) 2026 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! Agent workspaces over REST on the atlas-native backend (fixture driver, no infra): create, write,
-//! reset, discard, TTL expiry GC, quota and size-cap refusals, tenant isolation and roles.
+//! reset, discard, TTL expiry GC, quota and size-cap refusals, tenant isolation and roles, and the
+//! review and publish of a submitted workspace.
 //! The native engine's own snapshot/clone behaviour is tested against live nodes in
 //! `atlas-driver-native`; the fixture driver here keeps written bytes through snapshot and clone.
 
@@ -911,6 +912,7 @@ async fn a_creating_row_counts_toward_the_budget_and_a_stale_one_is_reaped() {
         last_error: None,
         created_at_unix: t,
         expires_at_unix: t + 3600,
+        review_deadline_unix: 0,
     };
     atlas_inventory::workspaces::insert(&state.pool, &w)
         .await
@@ -987,6 +989,7 @@ async fn another_owners_reservation_does_not_count_and_a_refusal_leaves_no_row()
         last_error: None,
         created_at_unix: t,
         expires_at_unix: t + 3600,
+        review_deadline_unix: 0,
     };
     atlas_inventory::workspaces::insert(&state.pool, &mk("ws_other_owner", "someone-else"))
         .await
@@ -1062,4 +1065,339 @@ async fn a_snapshot_of_a_workspace_is_not_lost_with_it() {
     assert_eq!(st, 200, "{body}");
     let (st, out) = api.delete(&op, &format!("/workspaces/{wid}")).await;
     assert_eq!(st, 200, "{out}");
+}
+
+// --- review and publish (docs/API.md#agent-workspace-review-and-publish) ---
+
+/// A native filesystem owned by `tenant`.
+async fn filesystem(api: &Api, admin: &str, tenant: &str, name: &str) -> String {
+    let (st, v) = api
+        .post(
+            admin,
+            "/volumes",
+            json!({
+                "tenant_id": tenant, "name": name, "size_bytes": 8 * MIB, "kind": "filesystem",
+                "kubernetes": { "backend_id": NATIVE_BACKEND_ID }
+            }),
+        )
+        .await;
+    assert_eq!(st, 201, "{v}");
+    v["volume_id"].as_str().unwrap().to_string()
+}
+
+/// A workspace of `source` made by `tok`.
+async fn workspace_of(api: &Api, tok: &str, source: &str) -> String {
+    let (st, w) = api
+        .post(
+            tok,
+            "/workspaces",
+            json!({ "source_volume_id": source, "ttl_secs": 60 }),
+        )
+        .await;
+    assert_eq!(st, 201, "{w}");
+    w["id"].as_str().unwrap().to_string()
+}
+
+async fn submit(api: &Api, tok: &str, workspace: &str) -> Value {
+    let (st, v) = api
+        .post(
+            tok,
+            &format!("/workspaces/{workspace}/submit"),
+            json!({ "summary": "cleaned the data" }),
+        )
+        .await;
+    assert_eq!(st, 201, "{v}");
+    v
+}
+
+async fn workspace_state(api: &Api, tok: &str, workspace: &str) -> String {
+    let (st, v) = api.get(tok, &format!("/workspaces/{workspace}")).await;
+    assert_eq!(st, 200, "{v}");
+    v["state"].as_str().unwrap().to_string()
+}
+
+#[tokio::test]
+async fn a_submission_is_decided_by_someone_else_and_published_to_a_new_filesystem() {
+    let (addr, state) = spawn().await;
+    let api = Api::new(addr);
+    let admin = token("root", "admin", "global");
+    let owner = token("agent-1", "operator", "acme");
+    // The same names with the admin role: the separation is by identity, not by role.
+    let owner_admin = token("agent-1", "admin", "acme");
+    let helper = token("agent-2", "operator", "acme");
+    let helper_caps = token("Agent-2", "admin", "acme");
+    let reviewer = token("alice", "operator", "acme");
+    let viewer = token("watcher", "viewer", "acme");
+    let src = filesystem(&api, &admin, "acme", "dataset").await;
+    let wid = workspace_of(&api, &owner, &src).await;
+    let source_before = api.get(&admin, &format!("/volumes/{src}")).await.1;
+
+    // Someone other than the owner submits, so both identities are refused below.
+    let sub = submit(&api, &helper, &wid).await;
+    let sid = sub["id"].as_str().unwrap().to_string();
+    assert_eq!(sub["state"], "submitted");
+    assert_eq!(sub["workspace_id"], wid.as_str());
+    assert_eq!(sub["submitted_by"], "agent-2");
+    assert_eq!(sub["tenant_id"], "acme");
+    for k in [
+        "decided_by",
+        "decision_reason",
+        "published_volume_id",
+        "decided_at",
+    ] {
+        assert!(sub[k].is_null(), "{k}: {sub}");
+    }
+    assert_eq!(workspace_state(&api, &owner, &wid).await, "submitted");
+
+    let path = |action: &str| format!("/submissions/{sid}/{action}");
+    for tok in [&owner, &owner_admin, &helper, &helper_caps, &viewer] {
+        for action in ["approve", "reject"] {
+            let (st, v) = api
+                .post(tok, &path(action), json!({ "reason": "ok" }))
+                .await;
+            assert_eq!(st, 403, "{action}: {v}");
+        }
+    }
+    // A scoped agent token is refused on REST whatever it lists.
+    let scoped = atlas_gateway::auth::mint_scoped_token(
+        SECRET,
+        "bot",
+        "admin",
+        "acme",
+        3600,
+        &["submit_workspace".to_string()],
+    )
+    .unwrap()
+    .0;
+    for action in ["approve", "reject", "publish"] {
+        let (st, v) = api
+            .post(&scoped, &path(action), json!({ "name": "stolen" }))
+            .await;
+        assert_eq!(st, 403, "{action}: {v}");
+    }
+
+    // While it is pending: no reset, no second submit, no publish, and the sealed snapshot stays.
+    let (st, v) = api
+        .post(&owner, &format!("/workspaces/{wid}/reset"), json!({}))
+        .await;
+    assert_eq!(st, 409, "{v}");
+    let (st, v) = api
+        .post(
+            &owner,
+            &format!("/workspaces/{wid}/submit"),
+            json!({ "summary": "again" }),
+        )
+        .await;
+    assert_eq!(st, 409, "{v}");
+    let (st, v) = api
+        .post(&reviewer, &path("publish"), json!({ "name": "early" }))
+        .await;
+    assert_eq!(st, 409, "{v}");
+    let row = atlas_inventory::submissions::get(&state.pool, &sid)
+        .await
+        .unwrap()
+        .unwrap();
+    for q in ["", "?force=true"] {
+        let (st, v) = api
+            .delete(&admin, &format!("/snapshots/{}{q}", row.sealed_snapshot_id))
+            .await;
+        assert_eq!(st, 409, "{v}");
+    }
+    // The fixture stores no file tree and says so.
+    let (st, v) = api.get(&viewer, &path("changes")).await;
+    assert_eq!(st, 409, "{v}");
+    assert!(v.get("changes").is_none(), "{v}");
+
+    let (st, list) = api.get(&viewer, "/submissions?state=submitted").await;
+    assert_eq!(st, 200, "{list}");
+    assert_eq!(list.as_array().unwrap().len(), 1, "{list}");
+    assert_eq!(api.get(&viewer, "/submissions?state=nope").await.0, 400);
+
+    // Two approvals at once: exactly one wins.
+    let bob = token("bob", "operator", "acme");
+    let (approve, body) = (path("approve"), json!({ "reason": "looks right" }));
+    let (a, b) = tokio::join!(
+        api.post(&reviewer, &approve, body.clone()),
+        api.post(&bob, &approve, body.clone())
+    );
+    let mut codes = [a.0, b.0];
+    codes.sort_unstable();
+    assert_eq!(codes, [200, 409], "{a:?} {b:?}");
+    let (_, got) = api.get(&owner, &format!("/submissions/{sid}")).await;
+    assert_eq!(got["state"], "approved");
+    assert!(["alice", "bob"].contains(&got["decided_by"].as_str().unwrap()));
+    assert_eq!(got["decision_reason"], "looks right");
+    assert!(got["decided_at"].is_string(), "{got}");
+    assert_eq!(workspace_state(&api, &owner, &wid).await, "approved");
+    assert_eq!(api.post(&reviewer, &path("reject"), json!({})).await.0, 409);
+    assert_eq!(
+        api.post(&owner, &format!("/workspaces/{wid}/reset"), json!({}))
+            .await
+            .0,
+        409
+    );
+
+    assert_eq!(
+        api.post(&reviewer, &path("publish"), json!({ "name": " " }))
+            .await
+            .0,
+        400
+    );
+    let (st, done) = api
+        .post(&reviewer, &path("publish"), json!({ "name": "dataset-v2" }))
+        .await;
+    assert_eq!(st, 201, "{done}");
+    assert_eq!(done["state"], "published");
+    let published = done["published_volume_id"].as_str().unwrap().to_string();
+    assert_ne!(published, src);
+    assert_eq!(
+        api.post(&reviewer, &path("publish"), json!({ "name": "twice" }))
+            .await
+            .0,
+        409
+    );
+    assert_eq!(
+        api.get(&admin, &format!("/volumes/{src}")).await.1,
+        source_before,
+        "the source is not written"
+    );
+
+    // Discarding the workspace takes the sealed snapshot with it and leaves the published copy.
+    let (st, v) = api.delete(&owner, &format!("/workspaces/{wid}")).await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(
+        api.get(&admin, &format!("/volumes/{published}")).await.0,
+        200
+    );
+    assert_eq!(snapshot_count(&api, &admin).await, 0);
+    assert_eq!(
+        api.get(&owner, &format!("/submissions/{sid}")).await.1["state"],
+        "published",
+        "the record outlives the workspace"
+    );
+
+    for action in ["workspace.submit", "workspace.approve", "workspace.publish"] {
+        let rows = atlas_inventory::audit::list(&state.pool, None, Some(action), None, None, 10)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1, "{action}: {rows:?}");
+    }
+}
+
+#[tokio::test]
+async fn rejecting_returns_the_workspace_and_other_tenants_see_nothing() {
+    let (addr, state) = spawn().await;
+    let api = Api::new(addr);
+    let admin = token("root", "admin", "global");
+    let owner = token("agent-1", "operator", "acme");
+    let reviewer = token("alice", "operator", "acme");
+    let intruder = token("mallory", "operator", "globex");
+    let src = filesystem(&api, &admin, "acme", "dataset").await;
+    let wid = workspace_of(&api, &owner, &src).await;
+    let sid = submit(&api, &owner, &wid).await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    for p in [
+        format!("/submissions/{sid}"),
+        format!("/submissions/{sid}/changes"),
+        format!("/workspaces/{wid}/submissions"),
+    ] {
+        assert_eq!(api.get(&intruder, &p).await.0, 404, "{p}");
+    }
+    for action in ["approve", "reject", "publish"] {
+        let (st, v) = api
+            .post(
+                &intruder,
+                &format!("/submissions/{sid}/{action}"),
+                json!({ "name": "x" }),
+            )
+            .await;
+        assert_eq!(st, 404, "{action}: {v}");
+    }
+    let (st, v) = api
+        .post(
+            &intruder,
+            &format!("/workspaces/{wid}/submit"),
+            json!({ "summary": "mine" }),
+        )
+        .await;
+    assert_eq!(st, 404, "{v}");
+    let (_, list) = api.get(&intruder, "/submissions").await;
+    assert_eq!(list, json!([]));
+
+    let (st, v) = api
+        .post(
+            &reviewer,
+            &format!("/submissions/{sid}/reject"),
+            json!({ "reason": "wrong files" }),
+        )
+        .await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["state"], "rejected");
+    assert_eq!(v["decision_reason"], "wrong files");
+    assert_eq!(workspace_state(&api, &owner, &wid).await, "active");
+
+    // Active again: it can be reset, which drops the sealed snapshot, and submitted again.
+    let (st, v) = api
+        .post(&owner, &format!("/workspaces/{wid}/reset"), json!({}))
+        .await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(snapshot_count(&api, &admin).await, 1, "only the base one");
+    submit(&api, &owner, &wid).await;
+    let (_, list) = api
+        .get(&owner, &format!("/workspaces/{wid}/submissions"))
+        .await;
+    assert_eq!(list.as_array().unwrap().len(), 2, "{list}");
+
+    // A block volume has no paths to review.
+    let block = api.volume(&admin, "globex", "disk", 8 * MIB).await;
+    let wblock = workspace_of(&api, &intruder, &block).await;
+    let (st, v) = api
+        .post(
+            &intruder,
+            &format!("/workspaces/{wblock}/submit"),
+            json!({ "summary": "s" }),
+        )
+        .await;
+    assert_eq!(st, 400, "{v}");
+    assert_eq!(workspace_state(&api, &intruder, &wblock).await, "active");
+    assert!(
+        atlas_inventory::submissions::list(&state.pool, Some("globex"), None, None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn a_submitted_workspace_outlives_its_ttl_until_the_review_deadline() {
+    let (addr, state) = spawn().await;
+    let api = Api::new(addr);
+    let admin = token("root", "admin", "global");
+    let owner = token("agent-1", "operator", "acme");
+    let src = filesystem(&api, &admin, "acme", "dataset").await;
+    let wid = workspace_of(&api, &owner, &src).await;
+    let sid = submit(&api, &owner, &wid).await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Far past the 60 s TTL, short of the default 7 days.
+    let r = routes::workspaces::gc_once(&state, now() + 3600)
+        .await
+        .unwrap();
+    assert_eq!((r.discarded, r.failed), (0, 0));
+    assert_eq!(workspace_state(&api, &owner, &wid).await, "submitted");
+
+    let r = routes::workspaces::gc_once(&state, now() + 7 * 24 * 3600 + 60)
+        .await
+        .unwrap();
+    assert_eq!((r.discarded, r.failed), (1, 0));
+    assert_eq!(api.get(&owner, &format!("/workspaces/{wid}")).await.0, 404);
+    assert_eq!(snapshot_count(&api, &admin).await, 0);
+    let (_, sub) = api.get(&owner, &format!("/submissions/{sid}")).await;
+    assert_eq!(sub["state"], "rejected", "{sub}");
+    assert_eq!(sub["decided_by"], "system:workspace-gc");
 }

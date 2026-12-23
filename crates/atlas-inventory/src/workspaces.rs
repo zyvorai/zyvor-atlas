@@ -24,6 +24,16 @@ pub const RESETTING: &str = "resetting";
 pub const RESET_FAILED: &str = "reset_failed";
 /// Being torn down (or a teardown that failed part-way and is retried by the GC).
 pub const DISCARDING: &str = "discarding";
+/// A submit is sealing the workspace (docs/AGENT_SANDBOX.md).
+pub const SUBMITTING: &str = "submitting";
+/// Waiting for review: not reset, and kept until `review_deadline_unix`.
+pub const SUBMITTED: &str = "submitted";
+/// Approved and not yet published: held like [`SUBMITTED`].
+pub const APPROVED: &str = "approved";
+/// A publish of the approved snapshot is running.
+pub const PUBLISHING: &str = "publishing";
+/// Published. The workspace then lives out its TTL like an active one.
+pub const PUBLISHED: &str = "published";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Workspace {
@@ -41,11 +51,15 @@ pub struct Workspace {
     pub last_error: Option<String>,
     pub created_at_unix: i64,
     pub expires_at_unix: i64,
+    /// Until when a submitted or approved workspace is kept whatever its TTL says; 0 before the
+    /// first submit.
+    pub review_deadline_unix: i64,
 }
 
 const COLS: &str = "id, tenant_id, owner, name, source_volume_id, base_snapshot_id, \
                     owns_base_snapshot, volume_id, max_bytes, state, reset_count, last_error, \
-                    created_at_unix, expires_at_unix";
+                    created_at_unix, expires_at_unix, \
+                    review_deadline_unix";
 
 fn row(r: AnyRow) -> Workspace {
     Workspace {
@@ -63,6 +77,7 @@ fn row(r: AnyRow) -> Workspace {
         last_error: r.get("last_error"),
         created_at_unix: r.get("created_at_unix"),
         expires_at_unix: r.get("expires_at_unix"),
+        review_deadline_unix: r.get("review_deadline_unix"),
     }
 }
 
@@ -116,14 +131,16 @@ pub async fn list(pool: &AnyPool, tenant: Option<&str>) -> Result<Vec<Workspace>
     Ok(rows.into_iter().map(row).collect())
 }
 
-/// Workspaces the GC should act on at `now`: active ones past their expiry, plus any teardown that
-/// was left half-done, plus `creating` rows whose creator is long gone ([`CREATING_STALE_SECS`]).
+/// Workspaces the GC should act on at `now`: ones past their expiry (those under review instead past
+/// their review deadline), plus any teardown that was left half-done, plus `creating` rows whose
+/// creator is long gone ([`CREATING_STALE_SECS`]).
 pub async fn due_for_gc(pool: &AnyPool, now_unix: i64) -> Result<Vec<Workspace>> {
     // Const column list; the state names and the times are binds.
     let q = sqlx::AssertSqlSafe(format!(
         "SELECT {COLS} FROM agent_workspaces
-         WHERE state = $1 OR (state IN ($2, $3, $4) AND expires_at_unix <= $5)
-            OR (state = $6 AND created_at_unix <= $7)
+         WHERE state = $1 OR (state IN ($2, $3, $4, $5, $6) AND expires_at_unix <= $7)
+            OR (state IN ($8, $9, $10) AND review_deadline_unix <= $11)
+            OR (state = $12 AND created_at_unix <= $13)
          ORDER BY expires_at_unix, id"
     ));
     let rows = sqlx::query(q)
@@ -131,6 +148,12 @@ pub async fn due_for_gc(pool: &AnyPool, now_unix: i64) -> Result<Vec<Workspace>>
         .bind(ACTIVE)
         .bind(RESET_FAILED)
         .bind(RESETTING)
+        .bind(SUBMITTING)
+        .bind(PUBLISHED)
+        .bind(now_unix)
+        .bind(SUBMITTED)
+        .bind(APPROVED)
+        .bind(PUBLISHING)
         .bind(now_unix)
         .bind(CREATING)
         .bind(now_unix.saturating_sub(CREATING_STALE_SECS))

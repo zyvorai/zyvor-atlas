@@ -20,6 +20,7 @@ use serde_json::{json, Value};
 use atlas_common::{AppError, AppResult};
 use atlas_driver_core::{DriverError, StorageDriver};
 use atlas_driver_native::{native_snapshot_ref, native_volume_ref, NativeRef};
+use atlas_inventory::submissions;
 use atlas_inventory::workspaces::{self as store, Workspace};
 
 use super::volumes::{self, audit, driver_error, native_driver_for_volume, refuse_if_snapshots};
@@ -31,12 +32,12 @@ const DEFAULT_TTL_SECS: i64 = 3600;
 const MIN_TTL_SECS: i64 = 60;
 const DEFAULT_MAX_TTL_SECS: i64 = 7 * 24 * 3600;
 const DEFAULT_MAX_PER_TENANT: i64 = 10;
-const DEFAULT_CHANGES: u32 = 1000;
-const MAX_CHANGES: u32 = 10_000;
+pub(super) const DEFAULT_CHANGES: u32 = 1000;
+pub(super) const MAX_CHANGES: u32 = 10_000;
 /// Default seconds between GC passes (`ATLAS_WORKSPACE_GC_SECS`; 0 turns the worker off).
 const DEFAULT_GC_SECS: u64 = 60;
 
-fn env_i64(name: &str, default: i64) -> i64 {
+pub(super) fn env_i64(name: &str, default: i64) -> i64 {
     std::env::var(name)
         .ok()
         .and_then(|v| v.trim().parse::<i64>().ok())
@@ -44,7 +45,7 @@ fn env_i64(name: &str, default: i64) -> i64 {
         .unwrap_or(default)
 }
 
-fn now_unix() -> i64 {
+pub(super) fn now_unix() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -70,6 +71,14 @@ pub(crate) struct CreateWorkspaceBody {
     pub(crate) max_bytes: Option<i64>,
 }
 
+/// True while the workspace is held for review, when the review deadline replaces the TTL.
+fn under_review(state: &str) -> bool {
+    matches!(
+        state,
+        store::SUBMITTED | store::APPROVED | store::PUBLISHING
+    )
+}
+
 /// The workspace as the API shows it: the row plus what it uses now and how long it has left.
 async fn view(s: &AppState, w: &Workspace) -> AppResult<Value> {
     let used = if w.volume_id.is_empty() {
@@ -82,11 +91,16 @@ async fn view(s: &AppState, w: &Workspace) -> AppResult<Value> {
     let mut v = serde_json::to_value(w).map_err(|e| AppError::Internal(e.to_string()))?;
     v["used_bytes"] = json!(used);
     v["over_cap"] = json!(w.max_bytes > 0 && used > w.max_bytes);
-    v["remaining_secs"] = json!((w.expires_at_unix - now_unix()).max(0));
+    let until = if under_review(&w.state) {
+        w.review_deadline_unix
+    } else {
+        w.expires_at_unix
+    };
+    v["remaining_secs"] = json!((until - now_unix()).max(0));
     Ok(v)
 }
 
-async fn load(s: &AppState, actor: &Actor, id: &str) -> AppResult<Workspace> {
+pub(super) async fn load(s: &AppState, actor: &Actor, id: &str) -> AppResult<Workspace> {
     let w = store::get(&s.pool, id)
         .await?
         .ok_or_else(|| AppError::NotFound(format!("workspace {id}")))?;
@@ -99,14 +113,14 @@ async fn load(s: &AppState, actor: &Actor, id: &str) -> AppResult<Workspace> {
     Ok(w)
 }
 
-fn native_driver(s: &AppState) -> AppResult<std::sync::Arc<dyn StorageDriver>> {
+pub(super) fn native_driver(s: &AppState) -> AppResult<std::sync::Arc<dyn StorageDriver>> {
     s.drivers
         .get(NATIVE_BACKEND_ID)
         .ok_or_else(|| AppError::Unavailable("the atlas-native driver is not enabled".into()))
 }
 
 /// Delete a clone at the backend and in the inventory; already gone counts as done.
-async fn delete_clone(s: &AppState, volume_id: &str) -> AppResult<()> {
+pub(super) async fn delete_clone(s: &AppState, volume_id: &str) -> AppResult<()> {
     if volume_id.is_empty() {
         return Ok(());
     }
@@ -140,10 +154,16 @@ async fn delete_base_snapshot(s: &AppState, snapshot_id: &str) -> AppResult<Opti
     if atlas_inventory::count_snapshot_dependents(&s.pool, snapshot_id).await? > 0 {
         return Ok(Some("other volumes were cloned from it"));
     }
+    destroy_snapshot(s, &snap).await?;
+    Ok(None)
+}
+
+/// Delete a native snapshot at the backend and in the inventory; already gone counts as done.
+async fn destroy_snapshot(s: &AppState, snap: &atlas_api_types::StorageSnapshot) -> AppResult<()> {
     let native = snap
         .backend_native_id
         .clone()
-        .unwrap_or_else(|| snapshot_id.to_string());
+        .unwrap_or_else(|| snap.id.clone());
     match native_driver(s)?
         .delete_snapshot(atlas_api_types::DeleteSnapshotRequest {
             snapshot_id: native,
@@ -154,12 +174,43 @@ async fn delete_base_snapshot(s: &AppState, snapshot_id: &str) -> AppResult<Opti
         Ok(()) | Err(AppError::NotFound(_)) => {}
         Err(e) => return Err(e),
     }
-    atlas_inventory::snapshots::delete_snapshot_row(&s.pool, snapshot_id).await?;
-    Ok(None)
+    atlas_inventory::snapshots::delete_snapshot_row(&s.pool, &snap.id).await?;
+    Ok(())
+}
+
+/// The name of the sealed snapshot of a submission, by which a crashed submit is still found.
+pub(super) fn sealed_name(submission_id: &str) -> String {
+    format!("{submission_id}-sealed")
+}
+
+/// Delete one sealed snapshot by inventory id, if it is still there.
+pub(super) async fn delete_sealed_snapshot(s: &AppState, snapshot_id: &str) -> AppResult<()> {
+    if let Some(snap) = atlas_inventory::snapshots::get_snapshot(&s.pool, snapshot_id).await? {
+        destroy_snapshot(s, &snap).await?;
+    }
+    Ok(())
+}
+
+/// Delete the sealed snapshots of every submission of a workspace, which must happen before its clone
+/// can be deleted. They go even when a volume was published from one: a native clone does not depend
+/// on its snapshot.
+async fn delete_sealed_snapshots(s: &AppState, w: &Workspace) -> AppResult<()> {
+    for sub in submissions::for_workspace(&s.pool, &w.id).await? {
+        let snap = if sub.sealed_snapshot_id.is_empty() {
+            atlas_inventory::snapshots::find_by_name(&s.pool, &w.volume_id, &sealed_name(&sub.id))
+                .await?
+        } else {
+            atlas_inventory::snapshots::get_snapshot(&s.pool, &sub.sealed_snapshot_id).await?
+        };
+        if let Some(snap) = snap {
+            destroy_snapshot(s, &snap).await?;
+        }
+    }
+    Ok(())
 }
 
 /// Clone `snapshot_id` as a new volume through the regular clone handler (tenant quota applies).
-async fn clone_base(
+pub(super) async fn clone_base(
     s: &AppState,
     actor: &Actor,
     snapshot_id: &str,
@@ -374,6 +425,7 @@ pub(crate) async fn create_workspace(
         last_error: None,
         created_at_unix: now,
         expires_at_unix: now + ttl,
+        review_deadline_unix: 0,
     };
 
     // Reserve first, check second (see `admit`): the row goes in as `creating`, which counts toward
@@ -509,7 +561,16 @@ pub(crate) async fn workspace_changes(
             "limit must be between 1 and {MAX_CHANGES}"
         )));
     }
-    if w.state != store::ACTIVE {
+    // The clone stays readable and writable while its sealed snapshot is reviewed.
+    if !matches!(
+        w.state.as_str(),
+        store::ACTIVE
+            | store::SUBMITTING
+            | store::SUBMITTED
+            | store::APPROVED
+            | store::PUBLISHING
+            | store::PUBLISHED
+    ) {
         return Err(AppError::Conflict(format!(
             "workspace {id} is {}; only an active workspace has changes to list",
             w.state
@@ -534,10 +595,6 @@ pub(crate) async fn workspace_changes(
                 "the base snapshot of workspace {id} has been deleted; its changes cannot be listed"
             ))
         })?;
-    let base_native = base
-        .backend_native_id
-        .clone()
-        .unwrap_or_else(|| base.id.clone());
     let page = native_driver(&s)?
         .filesystem_changes(&native, q.cursor.as_deref(), limit)
         .await
@@ -547,25 +604,40 @@ pub(crate) async fn workspace_changes(
             }
             e => driver_error(e),
         })?;
-    // The listing must be of this workspace against the snapshot it records, nothing else.
+    changes_body(page, &w.id, &w.volume_id, &native_fs, &base).map(Json)
+}
+
+/// The response of a change listing, once it is known to be of filesystem `native_fs` against the
+/// snapshot the workspace records as its base, and nothing else.
+pub(super) fn changes_body(
+    page: atlas_api_types::FsChangesPage,
+    workspace_id: &str,
+    volume_id: &str,
+    native_fs: &str,
+    base: &atlas_api_types::StorageSnapshot,
+) -> AppResult<Value> {
+    let base_native = base
+        .backend_native_id
+        .clone()
+        .unwrap_or_else(|| base.id.clone());
     if page.fs != native_fs
         || native_snapshot_ref(&base_native) != NativeRef::Filesystem(&page.base_snapshot)
     {
         return Err(AppError::Conflict(format!(
-            "the backend compared workspace {id} with something other than its base snapshot"
+            "the backend compared workspace {workspace_id} with something other than its base snapshot"
         )));
     }
-    Ok(Json(json!({
-        "workspace_id": w.id,
-        "volume_id": w.volume_id,
-        "base_snapshot_id": w.base_snapshot_id,
+    Ok(json!({
+        "workspace_id": workspace_id,
+        "volume_id": volume_id,
+        "base_snapshot_id": base.id,
         "as_of_index": page.as_of_index,
         "computed_unix_ms": page.computed_unix_ms,
         "total": page.total,
         "summary": page.summary,
         "changes": page.changes,
         "next_cursor": page.next,
-    })))
+    }))
 }
 
 /// `POST /workspaces/{id}/reset` — roll the workspace back to its base snapshot: the current clone
@@ -596,7 +668,11 @@ pub(crate) async fn reset_workspace(
                 .map_or("gone".into(), |w| w.state)
         )));
     }
-    if let Err(e) = delete_clone(&s, &w.volume_id).await {
+    let removed = match delete_sealed_snapshots(&s, &w).await {
+        Ok(()) => delete_clone(&s, &w.volume_id).await,
+        Err(e) => Err(e),
+    };
+    if let Err(e) = removed {
         // The old clone is still there: put the workspace back as it was.
         let _ = store::transition(&s.pool, &id, &[store::RESETTING], &w.state).await;
         let _ = store::set_error(&s.pool, &id, &e.to_string()).await;
@@ -636,7 +712,19 @@ pub(crate) async fn reset_workspace(
 
 /// Tear a workspace down: clone, then the snapshot Atlas took, then the row. The caller has already
 /// moved it to `discarding`. Safe to run twice (the GC retries a half-done teardown).
-async fn teardown(s: &AppState, w: &Workspace) -> AppResult<Option<&'static str>> {
+async fn teardown(
+    s: &AppState,
+    w: &Workspace,
+    actor: &Actor,
+    action: &str,
+) -> AppResult<Option<&'static str>> {
+    let why = if action == "workspace.expire" {
+        "the workspace expired"
+    } else {
+        "the workspace was discarded"
+    };
+    submissions::close_pending(&s.pool, &w.id, &actor.id, why, now_unix()).await?;
+    delete_sealed_snapshots(s, w).await?;
     delete_clone(s, &w.volume_id).await?;
     let kept = if w.owns_base_snapshot {
         delete_base_snapshot(s, &w.base_snapshot_id).await?
@@ -648,7 +736,7 @@ async fn teardown(s: &AppState, w: &Workspace) -> AppResult<Option<&'static str>
 }
 
 async fn discard(s: &AppState, actor: &Actor, w: &Workspace, action: &str) -> AppResult<Value> {
-    match teardown(s, w).await {
+    match teardown(s, w, actor, action).await {
         Ok(kept) => {
             audit(
                 s,
@@ -680,14 +768,20 @@ pub(crate) async fn discard_workspace(
     if !store::transition(
         &s.pool,
         &id,
-        &[store::ACTIVE, store::RESET_FAILED],
+        &[
+            store::ACTIVE,
+            store::RESET_FAILED,
+            store::SUBMITTED,
+            store::APPROVED,
+            store::PUBLISHED,
+        ],
         store::DISCARDING,
     )
     .await?
         && w.state != store::DISCARDING
     {
         return Err(AppError::Conflict(format!(
-            "workspace {id} is {}; try again when the reset or creation has finished",
+            "workspace {id} is {}; try again when the reset, creation, submit or publish has finished",
             w.state
         )));
     }
@@ -701,7 +795,7 @@ pub struct GcReport {
     pub failed: usize,
 }
 
-/// Discard every workspace past its expiry at `now_unix`, and finish any teardown left half-done.
+/// Discard every workspace past its expiry (or, under review, its review deadline) at `now_unix`, and finish any teardown left half-done.
 /// Several replicas may run this at once: the state change is compare-and-set and every step is
 /// idempotent.
 pub async fn gc_once(s: &AppState, now_unix: i64) -> anyhow::Result<GcReport> {
@@ -716,19 +810,11 @@ pub async fn gc_once(s: &AppState, now_unix: i64) -> anyhow::Result<GcReport> {
     };
     let mut report = GcReport::default();
     for w in store::due_for_gc(&s.pool, now_unix).await? {
-        let claimed = store::transition(
-            &s.pool,
-            &w.id,
-            &[
-                store::ACTIVE,
-                store::RESET_FAILED,
-                store::RESETTING,
-                store::CREATING,
-            ],
-            store::DISCARDING,
-        )
-        .await?;
-        if !claimed && w.state != store::DISCARDING {
+        // Claimed only from the state it was judged due in: a submit that happened since would
+        // otherwise be torn down before its review deadline.
+        if w.state != store::DISCARDING
+            && !store::transition(&s.pool, &w.id, &[w.state.as_str()], store::DISCARDING).await?
+        {
             continue; // another replica (or a user) got there first
         }
         match discard(s, &actor, &w, "workspace.expire").await {

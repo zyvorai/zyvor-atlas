@@ -224,8 +224,10 @@ async fn workspace_tools_are_guarded_two_phase_scoped_and_tenant_isolated() {
         "list_workspaces",
         "get_workspace",
         "create_workspace",
+        "submit_workspace",
         "reset_workspace",
         "discard_workspace",
+        "get_submission",
     ] {
         assert!(
             names.contains(&want.to_string()),
@@ -408,7 +410,12 @@ async fn workspace_tools_are_guarded_two_phase_scoped_and_tenant_isolated() {
         .map(|t| t.name.to_string())
         .collect();
     assert_eq!(visible, vec!["list_workspaces".to_string()]);
-    for tool in ["create_workspace", "reset_workspace", "discard_workspace"] {
+    for tool in [
+        "create_workspace",
+        "submit_workspace",
+        "reset_workspace",
+        "discard_workspace",
+    ] {
         let r = call(
             &scoped,
             tool,
@@ -508,5 +515,88 @@ async fn workspace_tools_are_guarded_two_phase_scoped_and_tenant_isolated() {
         for w in want {
             assert!(statuses.contains(&w), "{tool} audit statuses: {statuses:?}");
         }
+    }
+}
+
+#[tokio::test]
+async fn an_agent_can_submit_and_follow_a_submission_but_not_decide_it() {
+    std::env::set_var("ATLAS_MCP_WRITE_ENABLE", "1");
+    let (addr, state) = spawn().await;
+    let admin = mint("root", "admin", "global", &[]);
+    let made = rest(
+        addr,
+        &admin,
+        reqwest::Method::POST,
+        "/volumes",
+        Some(json!({
+            "tenant_id": "tenant-a", "name": "a-files", "size_bytes": 8 * MIB, "kind": "filesystem",
+            "kubernetes": { "backend_id": NATIVE_BACKEND_ID }
+        })),
+    )
+    .await;
+    let src = made["volume_id"].as_str().unwrap().to_string();
+
+    let agent = connect(addr, &mint("agent-a", "operator", "tenant-a", &[])).await;
+    let names: Vec<_> = agent
+        .list_tools(Default::default())
+        .await
+        .unwrap()
+        .tools
+        .iter()
+        .map(|t| t.name.to_string())
+        .collect();
+    assert!(
+        !names
+            .iter()
+            .any(|n| n.contains("approve") || n.contains("reject") || n.contains("publish")),
+        "{names:?}"
+    );
+    let ws = confirmed(
+        &agent,
+        "create_workspace",
+        json!({ "source_volume_id": src }),
+    )
+    .await
+    .unwrap();
+    let wid = ws["result"]["id"].as_str().unwrap().to_string();
+
+    let args = json!({ "workspace_id": wid, "summary": "done" });
+    let mate = connect(addr, &mint("agent-a2", "operator", "tenant-a", &[])).await;
+    let denied = call(&mate, "submit_workspace", args.clone())
+        .await
+        .unwrap_err();
+    assert!(denied.contains("created by another caller"), "{denied}");
+    let done = confirmed(&agent, "submit_workspace", args).await.unwrap();
+    assert_eq!(done["result"]["state"], "submitted", "{done}");
+    let sid = done["result"]["id"].as_str().unwrap().to_string();
+    let got = call(&agent, "get_submission", json!({ "submission_id": sid }))
+        .await
+        .unwrap();
+    assert_eq!(got["state"], "submitted");
+
+    let intruder = connect(addr, &mint("agent-b", "operator", "tenant-b", &[])).await;
+    assert!(
+        call(&intruder, "get_submission", json!({ "submission_id": sid }))
+            .await
+            .is_err()
+    );
+    // The agent's own REST reach does not let it decide its own work either.
+    let r = reqwest::Client::new()
+        .post(format!(
+            "http://{addr}/api/atlas/v1/submissions/{sid}/approve"
+        ))
+        .bearer_auth(mint("agent-a", "operator", "tenant-a", &[]))
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 403);
+    let row = atlas_inventory::submissions::get(&state.pool, &sid)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.state, "submitted");
+    for c in [agent, mate, intruder] {
+        c.cancel().await.unwrap();
     }
 }
