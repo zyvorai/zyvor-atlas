@@ -366,6 +366,15 @@ Run the alert rules on demand (also runs every `ATLAS_MONITOR_INTERVAL_SECS`).
   crash-consistent group snapshots. `POST .../snapshots/{snap}/rollback` `{ confirm: true }` is a job (admin).
   Group snapshots are local to one cluster: rbd-mirror does not replicate them (see DR.md).
 
+### Application recovery points
+
+Namespace manifests plus a CSI snapshot of each PVC. Crash consistent, Secrets never captured; see
+[APPLICATION_RECOVERY.md](APPLICATION_RECOVERY.md#application-recovery-points).
+
+- `POST /api/atlas/v1/app-recovery-points` `{ name, namespace, snapshot_class?, tenant_id? }` (operator) — 201 ready, 202 pending.
+- `GET /api/atlas/v1/app-recovery-points` · `GET .../{id}` (operator; `GET .../{id}` finishes a pending point).
+- `POST /api/atlas/v1/app-recovery-points/{id}/restore` `{ target_namespace, start_workloads? }` (admin) — new namespaces only.
+
 ## Write path (async jobs) — slice 2
 
 All write operations enqueue a job and return **`202 Accepted`** with a `job_id`; poll

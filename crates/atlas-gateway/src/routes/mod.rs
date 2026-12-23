@@ -6,6 +6,7 @@
 // pub(crate): `ai::compute_advisor`/`ai::AdvisorMode` are reused by the `ops_advisor` MCP tool
 // (crates/atlas-gateway/src/mcp.rs), gated behind the `mcp` feature.
 pub(crate) mod ai;
+mod app_recovery;
 pub(crate) mod backends;
 mod ceph_devices;
 pub(crate) mod ceph_nvme;
@@ -51,6 +52,7 @@ use crate::auth::auth_middleware;
 use crate::state::AppState;
 
 use ai::*;
+use app_recovery::*;
 use backends::*;
 use databridge::*;
 use day2::*;
@@ -149,6 +151,15 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/volume-groups/{id}/snapshots/{snap}/rollback",
             post(rollback_group_snapshot),
+        )
+        .route(
+            "/app-recovery-points",
+            get(list_app_recovery_points).post(create_app_recovery_point),
+        )
+        .route("/app-recovery-points/{id}", get(get_app_recovery_point))
+        .route(
+            "/app-recovery-points/{id}/restore",
+            post(restore_app_recovery_point),
         )
         .route("/protection-status", get(list_protection_status))
         .route(

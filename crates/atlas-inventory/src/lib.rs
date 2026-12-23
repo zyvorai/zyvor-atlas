@@ -21,6 +21,7 @@ use sqlx::{AnyPool, AssertSqlSafe, Row, SqlSafeStr};
 pub mod advisor;
 pub mod alert_notifications;
 pub mod alerts;
+pub mod app_recovery;
 pub mod audit;
 pub mod backups;
 pub mod buckets;
