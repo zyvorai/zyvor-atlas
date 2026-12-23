@@ -59,6 +59,9 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 - A filesystem workspace can be submitted (`POST /workspaces/{id}/submit`, MCP `submit_workspace`), which seals it with a snapshot. Someone who is neither the submitter nor the owner approves or rejects it, and publish clones the approved snapshot into a new filesystem; the source is never written. New routes under `/submissions` and the MCP read tool `get_submission`; there is no MCP approve, reject or publish.
 - A submitted or approved workspace is not reset and is kept until a review deadline (`ATLAS_WORKSPACE_REVIEW_TTL_SECS`, default 7 days). Migration `0046`: back up the database before upgrading.
 - The gateway now lists 58 read-only tools.
+### Added (application recovery points)
+
+- `POST /app-recovery-points` backs up a Kubernetes namespace (ServiceAccounts, ConfigMaps, Services, Deployments, StatefulSets, PVCs) with a CSI VolumeSnapshot of each PVC under one name; `GET /app-recovery-points[/{id}]` lists them; `POST /app-recovery-points/{id}/restore` (admin) restores into a namespace that does not exist yet, with workloads scaled to zero unless `start_workloads`. Secrets are never captured. Crash consistent only: no hooks, and volumes are snapshotted one by one. Tenant operators need the namespace listed in `ATLAS_TENANT_NAMESPACES`. Audited. Migration `0047`. Needs extra RBAC, off by default: Helm `appRecovery.enabled` or `deploy/k8s/atlas-app-recovery-rbac.yaml`. Not yet run against a cluster. No UI, `atlasctl`, MCP or delete endpoint.
 
 
 

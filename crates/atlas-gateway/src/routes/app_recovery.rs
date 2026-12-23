@@ -1,0 +1,600 @@
+// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
+//! Application recovery points: a namespace's manifests plus one CSI VolumeSnapshot per PVC, and a
+//! restore into a namespace that does not exist yet (docs/APPLICATION_RECOVERY.md). No hooks run, so
+//! every point is crash consistent. Secrets are never captured.
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use axum::{
+    extract::{Path, State},
+    http::StatusCode,
+    Extension, Json,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use atlas_api_types::tenancy::{listed_namespaces, RESERVED_NAMESPACES, TENANT_NAMESPACES_ENV};
+use atlas_common::{AppError, AppResult};
+use atlas_driver_k8s::app_recovery::{SnapshotContent, SnapshotProgress};
+use atlas_driver_k8s::{K8sDriver, K8sError};
+use atlas_inventory::app_recovery::{self as catalog, RecoveryPoint};
+
+use super::util::{check_pvc_namespace, confined_tenant, validate_k8s_name};
+use crate::auth::Actor;
+use crate::state::AppState;
+
+const DEFAULT_SNAPSHOT_CLASS: &str = "zyvor-rbd-snapclass";
+const MAX_PVCS: usize = 64;
+const MAX_OBJECTS: usize = 500;
+const MAX_MANIFEST_BYTES: usize = 4 * 1024 * 1024;
+/// How long a create request waits for the snapshots before returning the point as `pending`.
+const READY_POLLS: u32 = 15;
+const READY_POLL_INTERVAL: Duration = Duration::from_secs(2);
+
+const CONSISTENCY_NOTE: &str = "crash consistent: no application hooks run, and each volume is \
+     snapshotted separately, so there is no single point in time across volumes";
+
+#[derive(Debug, Serialize, Deserialize, Default)]
+struct Manifests {
+    objects: Vec<Value>,
+    pvcs: Vec<Value>,
+    namespace_labels: BTreeMap<String, String>,
+    skipped: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Volume {
+    pvc: String,
+    snapshot: String,
+    /// Set once the snapshot is ready and its content retained.
+    content_name: Option<String>,
+    driver: Option<String>,
+    snapshot_handle: Option<String>,
+    source_volume_mode: Option<String>,
+}
+
+impl Volume {
+    fn content(&self) -> Option<SnapshotContent> {
+        Some(SnapshotContent {
+            content_name: self.content_name.clone()?,
+            driver: self.driver.clone()?,
+            snapshot_handle: self.snapshot_handle.clone()?,
+            source_volume_mode: self.source_volume_mode.clone(),
+        })
+    }
+}
+
+fn internal(e: impl std::fmt::Display) -> AppError {
+    AppError::Internal(e.to_string())
+}
+
+fn kube_error(e: K8sError) -> AppError {
+    match e {
+        K8sError::NotFound(what) => AppError::NotFound(what),
+        e => AppError::Driver(e.to_string()),
+    }
+}
+
+fn kube(s: &AppState) -> AppResult<&K8sDriver> {
+    s.k8s
+        .as_deref()
+        .ok_or_else(|| AppError::Unavailable("no Kubernetes cluster is attached".into()))
+}
+
+fn refuse_reserved(s: &AppState, namespace: &str) -> AppResult<()> {
+    if namespace == s.config.rook_namespace || RESERVED_NAMESPACES.contains(&namespace) {
+        return Err(AppError::Forbidden(format!(
+            "namespace '{namespace}' belongs to the platform"
+        )));
+    }
+    Ok(())
+}
+
+/// Reading a whole namespace needs more than provisioning a PVC does: a tenant must be listed for
+/// it in `ATLAS_TENANT_NAMESPACES`, not merely be absent from the list.
+fn tenant_owns_namespace(tenant: &str, namespace: &str, allowed: Option<&str>) -> bool {
+    tenant == "global" || listed_namespaces(tenant, allowed).is_some_and(|l| l.contains(&namespace))
+}
+
+async fn audit(
+    s: &AppState,
+    tenant: &str,
+    actor: &str,
+    action: &str,
+    id: &str,
+    status: &str,
+    detail: Value,
+) {
+    if let Err(e) = atlas_inventory::audit::record(
+        &s.pool,
+        Some(tenant),
+        actor,
+        action,
+        "app_recovery_point",
+        id,
+        status,
+        Some(detail),
+        None,
+    )
+    .await
+    {
+        tracing::warn!("audit {action} {id}: {e}");
+    }
+}
+
+fn view(p: &RecoveryPoint) -> Value {
+    let manifests: Manifests = serde_json::from_str(&p.manifests).unwrap_or_default();
+    let volumes: Vec<Volume> = serde_json::from_str(&p.volumes).unwrap_or_default();
+    // Names only: manifest bodies can hold credentials in env values or ConfigMaps.
+    let objects: Vec<Value> = manifests
+        .objects
+        .iter()
+        .map(|o| json!({ "kind": o["kind"], "name": o["metadata"]["name"] }))
+        .collect();
+    let volumes: Vec<Value> = volumes
+        .iter()
+        .map(|v| json!({ "pvc": v.pvc, "snapshot": v.snapshot, "ready": v.content_name.is_some() }))
+        .collect();
+    json!({
+        "id": p.id, "name": p.name, "tenant_id": p.tenant_id, "namespace": p.namespace,
+        "status": p.status, "consistency": "crash", "consistency_note": CONSISTENCY_NOTE,
+        "secrets_included": false, "objects": objects, "volumes": volumes,
+        "skipped": manifests.skipped, "error": p.error,
+        "created_by": p.created_by, "created_at": p.created_at,
+    })
+}
+
+/// The point, or 404 when it does not exist or belongs to a tenant the actor may not see.
+async fn visible_point(s: &AppState, actor: &Actor, id: &str) -> AppResult<RecoveryPoint> {
+    let point = catalog::get(&s.pool, id).await?;
+    match point {
+        Some(p) if confined_tenant(s, actor).is_none_or(|t| t == p.tenant_id) => Ok(p),
+        _ => Err(AppError::NotFound(format!("recovery point {id}"))),
+    }
+}
+
+/// Move a `pending` point forward: retain each ready snapshot's content, and mark the point
+/// `ready` once all are.
+async fn refresh(s: &AppState, k8s: &K8sDriver, mut p: RecoveryPoint) -> AppResult<RecoveryPoint> {
+    if p.status != "pending" {
+        return Ok(p);
+    }
+    let mut volumes: Vec<Volume> = serde_json::from_str(&p.volumes).map_err(internal)?;
+    let mut status = "pending";
+    let mut error = None;
+    for v in volumes.iter_mut().filter(|v| v.content_name.is_none()) {
+        match k8s
+            .snapshot_progress(&p.namespace, &v.snapshot)
+            .await
+            .map_err(kube_error)?
+        {
+            SnapshotProgress::Ready(c) => {
+                k8s.retain_snapshot_content(&c.content_name, &p.id)
+                    .await
+                    .map_err(kube_error)?;
+                v.content_name = Some(c.content_name);
+                v.driver = Some(c.driver);
+                v.snapshot_handle = Some(c.snapshot_handle);
+                v.source_volume_mode = c.source_volume_mode;
+            }
+            SnapshotProgress::Waiting(e) => {
+                error = e.map(|e| format!("snapshot of {}: {e}", v.pvc)).or(error);
+            }
+            SnapshotProgress::Missing => {
+                status = "failed";
+                error = Some(format!("VolumeSnapshot {} no longer exists", v.snapshot));
+            }
+        }
+    }
+    if status != "failed" && volumes.iter().all(|v| v.content_name.is_some()) {
+        status = "ready";
+        error = None;
+    }
+    let volumes = serde_json::to_string(&volumes).map_err(internal)?;
+    catalog::update(&s.pool, &p.id, status, &volumes, error.as_deref()).await?;
+    p.status = status.into();
+    p.volumes = volumes;
+    p.error = error;
+    Ok(p)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CreateBody {
+    name: String,
+    namespace: String,
+    snapshot_class: Option<String>,
+    /// Owner of the point; only a platform caller may name another than its own.
+    tenant_id: Option<String>,
+}
+
+/// `POST /app-recovery-points` (operator). `201` when every snapshot is ready, `202` when some are
+/// still pending (`GET /app-recovery-points/{id}` finishes the point).
+pub(crate) async fn create_app_recovery_point(
+    State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
+    Json(body): Json<CreateBody>,
+) -> AppResult<(StatusCode, Json<Value>)> {
+    crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
+    validate_k8s_name(&body.name)?;
+    if body.name.len() > 63 {
+        return Err(AppError::Validation(
+            "name must be at most 63 characters".into(),
+        ));
+    }
+    check_pvc_namespace(&s, None, &body.namespace)?;
+    let tenant = match confined_tenant(&s, &actor) {
+        Some(own) => {
+            if body.tenant_id.as_deref().is_some_and(|t| t != own) {
+                return Err(AppError::Forbidden(
+                    "cannot create a recovery point for another tenant".into(),
+                ));
+            }
+            own.to_string()
+        }
+        None => body.tenant_id.clone().unwrap_or_else(|| "global".into()),
+    };
+    let allowed = std::env::var(TENANT_NAMESPACES_ENV).ok();
+    let permitted = refuse_reserved(&s, &body.namespace).and_then(|()| {
+        if tenant_owns_namespace(&tenant, &body.namespace, allowed.as_deref()) {
+            Ok(())
+        } else {
+            Err(AppError::Forbidden(format!(
+                "tenant '{tenant}' is not listed for namespace '{}' in {TENANT_NAMESPACES_ENV}",
+                body.namespace
+            )))
+        }
+    });
+    if let Err(e) = permitted {
+        audit(
+            &s,
+            &tenant,
+            &actor.id,
+            "app_recovery.create",
+            &body.name,
+            "denied",
+            json!({ "namespace": body.namespace }),
+        )
+        .await;
+        return Err(e);
+    }
+    let conflict = || AppError::Conflict(format!("recovery point {} already exists", body.name));
+    if catalog::name_exists(&s.pool, &tenant, &body.name).await? {
+        return Err(conflict());
+    }
+
+    let capture = kube(&s)?
+        .capture_namespace(&body.namespace)
+        .await
+        .map_err(kube_error)?;
+    let unbound: Vec<&str> = capture
+        .pvcs
+        .iter()
+        .filter(|p| !p.bound)
+        .map(|p| p.name.as_str())
+        .collect();
+    if !unbound.is_empty() {
+        return Err(AppError::Conflict(format!(
+            "PVCs not Bound, so they cannot be snapshotted: {}",
+            unbound.join(", ")
+        )));
+    }
+    if capture.pvcs.len() > MAX_PVCS || capture.objects.len() > MAX_OBJECTS {
+        return Err(AppError::Validation(format!(
+            "a recovery point takes at most {MAX_PVCS} PVCs and {MAX_OBJECTS} other objects"
+        )));
+    }
+
+    let key = uuid::Uuid::new_v4().simple().to_string();
+    let id = format!("arp_{key}");
+    let volumes: Vec<Volume> = capture
+        .pvcs
+        .iter()
+        .enumerate()
+        .map(|(i, pvc)| Volume {
+            pvc: pvc.name.clone(),
+            snapshot: format!("atlas-{key}-{i}"),
+            content_name: None,
+            driver: None,
+            snapshot_handle: None,
+            source_volume_mode: None,
+        })
+        .collect();
+    let manifests = serde_json::to_string(&Manifests {
+        objects: capture.objects,
+        pvcs: capture.pvcs.into_iter().map(|p| p.manifest).collect(),
+        namespace_labels: capture.namespace_labels,
+        skipped: capture.skipped,
+    })
+    .map_err(internal)?;
+    if manifests.len() > MAX_MANIFEST_BYTES {
+        return Err(AppError::Validation(
+            "the namespace's manifests exceed 4 MiB".into(),
+        ));
+    }
+    let point = RecoveryPoint {
+        id: id.clone(),
+        tenant_id: tenant.clone(),
+        name: body.name.clone(),
+        namespace: body.namespace.clone(),
+        status: "creating".into(),
+        manifests,
+        volumes: serde_json::to_string(&volumes).map_err(internal)?,
+        error: None,
+        created_by: actor.id.clone(),
+        created_at: String::new(),
+    };
+    if let Err(e) = catalog::insert(&s.pool, &point).await {
+        // Lost a race on the unique name.
+        if catalog::name_exists(&s.pool, &tenant, &body.name).await? {
+            return Err(conflict());
+        }
+        return Err(e.into());
+    }
+    audit(
+        &s,
+        &tenant,
+        &actor.id,
+        "app_recovery.create",
+        &id,
+        "accepted",
+        json!({ "name": body.name, "namespace": body.namespace }),
+    )
+    .await;
+
+    let class = body
+        .snapshot_class
+        .unwrap_or_else(|| DEFAULT_SNAPSHOT_CLASS.into());
+    // On its own task, so a client that disconnects does not leave the point half created.
+    let task = tokio::spawn(take_snapshots(s.clone(), point, volumes, class));
+    let point = task.await.map_err(internal)??;
+    let code = if point.status == "ready" {
+        StatusCode::CREATED
+    } else {
+        StatusCode::ACCEPTED
+    };
+    Ok((code, Json(view(&point))))
+}
+
+async fn take_snapshots(
+    s: AppState,
+    mut point: RecoveryPoint,
+    volumes: Vec<Volume>,
+    class: String,
+) -> AppResult<RecoveryPoint> {
+    let k8s = kube(&s)?;
+    for (i, v) in volumes.iter().enumerate() {
+        if let Err(e) = k8s
+            .create_volume_snapshot(&point.namespace, &v.snapshot, &v.pvc, &class, &point.id)
+            .await
+        {
+            // Only the snapshots this request made.
+            for made in &volumes[..i] {
+                if let Err(e) = k8s
+                    .delete_volume_snapshot(&point.namespace, &made.snapshot)
+                    .await
+                {
+                    tracing::warn!("cleanup of VolumeSnapshot {}: {e}", made.snapshot);
+                }
+            }
+            let message = format!("snapshot of {}: {e}", v.pvc);
+            catalog::update(&s.pool, &point.id, "failed", &point.volumes, Some(&message)).await?;
+            audit(
+                &s,
+                &point.tenant_id,
+                &point.created_by,
+                "app_recovery.create",
+                &point.id,
+                "failed",
+                json!({ "error": message }),
+            )
+            .await;
+            return Err(AppError::Driver(message));
+        }
+    }
+    catalog::update(&s.pool, &point.id, "pending", &point.volumes, None).await?;
+    point.status = "pending".into();
+    for poll in 0..READY_POLLS {
+        if poll > 0 {
+            tokio::time::sleep(READY_POLL_INTERVAL).await;
+        }
+        point = refresh(&s, k8s, point).await?;
+        if point.status != "pending" {
+            break;
+        }
+    }
+    Ok(point)
+}
+
+/// `GET /app-recovery-points` (operator): the stored state, newest first.
+pub(crate) async fn list_app_recovery_points(
+    State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
+) -> AppResult<Json<Value>> {
+    crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
+    let points = catalog::list(&s.pool, confined_tenant(&s, &actor)).await?;
+    Ok(Json(json!(points.iter().map(view).collect::<Vec<_>>())))
+}
+
+/// `GET /app-recovery-points/{id}` (operator): also finishes a `pending` point.
+pub(crate) async fn get_app_recovery_point(
+    State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
+    Path(id): Path<String>,
+) -> AppResult<Json<Value>> {
+    crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
+    let mut point = visible_point(&s, &actor, &id).await?;
+    if let Some(k8s) = s.k8s.as_deref() {
+        point = refresh(&s, k8s, point).await?;
+    }
+    Ok(Json(view(&point)))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RestoreBody {
+    target_namespace: String,
+    /// Restore Deployments and StatefulSets at their captured replica counts instead of zero.
+    #[serde(default)]
+    start_workloads: bool,
+}
+
+/// `POST /app-recovery-points/{id}/restore` (admin): into a namespace that does not exist. A
+/// failure part way leaves what was created; nothing is deleted or overwritten.
+pub(crate) async fn restore_app_recovery_point(
+    State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
+    Path(id): Path<String>,
+    Json(body): Json<RestoreBody>,
+) -> AppResult<(StatusCode, Json<Value>)> {
+    // Admin only: this creates workloads with the gateway's service account.
+    crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_ADMIN)?;
+    let point = visible_point(&s, &actor, &id).await?;
+    check_pvc_namespace(&s, None, &body.target_namespace)?;
+    refuse_reserved(&s, &body.target_namespace)?;
+    let point = refresh(&s, kube(&s)?, point).await?;
+    if point.status != "ready" {
+        return Err(AppError::Conflict(format!(
+            "recovery point {id} is {}, not ready",
+            point.status
+        )));
+    }
+    audit(
+        &s,
+        &point.tenant_id,
+        &actor.id,
+        "app_recovery.restore",
+        &id,
+        "accepted",
+        json!({ "target_namespace": body.target_namespace,
+                "start_workloads": body.start_workloads }),
+    )
+    .await;
+
+    let task = tokio::spawn(async move {
+        let result = restore(&s, &point, &body).await;
+        let (status, detail) = match &result {
+            Ok(()) => (
+                "succeeded",
+                json!({ "target_namespace": body.target_namespace }),
+            ),
+            Err(e) => (
+                "failed",
+                json!({ "target_namespace": body.target_namespace, "error": e.to_string() }),
+            ),
+        };
+        audit(
+            &s,
+            &point.tenant_id,
+            &actor.id,
+            "app_recovery.restore",
+            &point.id,
+            status,
+            detail,
+        )
+        .await;
+        result.map(|()| {
+            json!({
+                "recovery_point_id": point.id,
+                "target_namespace": body.target_namespace,
+                "workloads_started": body.start_workloads,
+                "consistency": "crash", "consistency_note": CONSISTENCY_NOTE,
+                "secrets_included": false,
+                "note": "objects were created; check that the PVCs bind. Secrets must be \
+                         recreated by hand",
+            })
+        })
+    });
+    let restored = task.await.map_err(internal)??;
+    Ok((StatusCode::CREATED, Json(restored)))
+}
+
+fn partial(target: &str, what: &str, e: K8sError) -> AppError {
+    AppError::Driver(format!(
+        "{what}: {e}. Namespace '{target}' is partly restored and was left in place"
+    ))
+}
+
+async fn apply(
+    k8s: &K8sDriver,
+    point: &RecoveryPoint,
+    body: &RestoreBody,
+    manifest: &Value,
+    data_snapshot: Option<&str>,
+) -> AppResult<()> {
+    let target = body.target_namespace.as_str();
+    k8s.restore_manifest(
+        target,
+        manifest,
+        data_snapshot,
+        body.start_workloads,
+        &point.id,
+    )
+    .await
+    .map_err(|e| {
+        let what = format!(
+            "{} {}",
+            manifest["kind"].as_str().unwrap_or_default(),
+            manifest["metadata"]["name"].as_str().unwrap_or_default()
+        );
+        partial(target, &what, e)
+    })
+}
+
+async fn restore(s: &AppState, point: &RecoveryPoint, body: &RestoreBody) -> AppResult<()> {
+    let k8s = kube(s)?;
+    let manifests: Manifests = serde_json::from_str(&point.manifests).map_err(internal)?;
+    let volumes: Vec<Volume> = serde_json::from_str(&point.volumes).map_err(internal)?;
+    let target = body.target_namespace.as_str();
+    let created = k8s
+        .create_restore_namespace(target, &manifests.namespace_labels, &point.id)
+        .await
+        .map_err(kube_error)?;
+    if !created {
+        return Err(AppError::Conflict(format!(
+            "namespace '{target}' already exists; restore only into a new namespace"
+        )));
+    }
+    // Identity and configuration first, then data, then what consumes them.
+    let (before, after): (Vec<&Value>, Vec<&Value>) = manifests
+        .objects
+        .iter()
+        .partition(|m| m["kind"] == "ServiceAccount" || m["kind"] == "ConfigMap");
+    for m in before {
+        apply(k8s, point, body, m, None).await?;
+    }
+    for m in &manifests.pvcs {
+        let volume = volumes
+            .iter()
+            .find(|v| m["metadata"]["name"] == v.pvc.as_str())
+            .ok_or_else(|| internal("a captured PVC has no snapshot"))?;
+        let content = volume
+            .content()
+            .ok_or_else(|| internal("a snapshot has no recorded content"))?;
+        // Content names are cluster wide and outlive the namespace, so each import gets its own.
+        let name = format!("rst-{}", uuid::Uuid::new_v4().simple());
+        k8s.import_snapshot(target, &name, &content, &point.id)
+            .await
+            .map_err(|e| partial(target, &format!("snapshot for {}", volume.pvc), e))?;
+        apply(k8s, point, body, m, Some(&name)).await?;
+    }
+    for m in after {
+        apply(k8s, point, body, m, None).await?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tenant_owns_namespace;
+
+    #[test]
+    fn a_tenant_needs_an_explicit_grant() {
+        assert!(tenant_owns_namespace("global", "shop", None));
+        assert!(!tenant_owns_namespace("t1", "shop", None));
+        assert!(!tenant_owns_namespace("t1", "shop", Some("t2=shop")));
+        assert!(tenant_owns_namespace("t1", "shop", Some("t1=shop,web")));
+    }
+}

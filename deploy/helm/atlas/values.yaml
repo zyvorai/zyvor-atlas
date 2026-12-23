@@ -286,6 +286,12 @@ native:
   tlsSecret: ""
   clientCert: false
 
+# Application recovery points: back up a namespace's manifests and PVC snapshots, restore into a new
+# namespace (docs/APPLICATION_RECOVERY.md). Grants the gateway create on workloads cluster-wide.
+# Tenant operators also need their namespaces listed in ATLAS_TENANT_NAMESPACES.
+appRecovery:
+  enabled: false
+
 # Raw-disk provisioning from the console's Disks page: wipe + `zpool create` / `zpool destroy`
 # (ZFS) and the Ceph-OSD-via-Rook path. Renders a PRIVILEGED gateway pod with hostPath mounts of the
 # node's /dev, /run/udev (read-only) and /proc/1/mountinfo (read-only) — see docs/DISKS.md for why
