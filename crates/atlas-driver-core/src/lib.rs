@@ -7,12 +7,13 @@
 
 use async_trait::async_trait;
 use atlas_api_types::{
-    CloneSnapshotRequest, CreateSnapshotRequest, CreateSnapshotResult, CreateVolumeRequest,
-    CreateVolumeResult, DedupEstimate, DedupEstimateOptions, DeleteSnapshotRequest,
-    DeleteVolumeRequest, DiscoveryResult, ExpandVolumeRequest, FsChangesPage, MetricSample,
-    StorageHealth, StoragePool, StorageVolume,
+    BlockChangeOptions, BlockChangeSample, CloneSnapshotRequest, CreateSnapshotRequest,
+    CreateSnapshotResult, CreateVolumeRequest, CreateVolumeResult, DedupEstimate,
+    DedupEstimateOptions, DeleteSnapshotRequest, DeleteVolumeRequest, DiscoveryResult,
+    ExpandVolumeRequest, FsChangesPage, MetricSample, StorageHealth, StoragePool, StorageVolume,
 };
 
+pub mod block_sample;
 pub mod dedup;
 pub mod registry;
 mod tls;
@@ -141,6 +142,17 @@ pub trait StorageDriver: Send + Sync {
     ) -> Result<DedupEstimate, DriverError> {
         Err(DriverError::NotImplemented("estimate_dedup"))
     }
+    /// Samples the extents that changed between two snapshots of a block volume and measures how
+    /// random they look. Read-only, but it reads data, so `opts` bounds bytes and time.
+    async fn sample_block_changes(
+        &self,
+        _native_volume_id: &str,
+        _from_snap: &str,
+        _to_snap: &str,
+        _opts: BlockChangeOptions,
+    ) -> Result<BlockChangeSample, DriverError> {
+        Err(DriverError::NotImplemented("sample_block_changes"))
+    }
     /// Retention-locks (WORM) a snapshot for `retain_secs` from now and returns the Unix second it
     /// unlocks at. A lock can be extended but never shortened; delete is refused until it expires.
     async fn lock_snapshot(
@@ -175,6 +187,10 @@ pub trait StorageDriver: Send + Sync {
     }
 
     // ---- Ceph-native introspection (read-only; other backends return NotImplemented) ----
+    /// `rbd mirror pool info <pool>` — the pool's mirroring `mode` and `peers`.
+    async fn ceph_pool_mirror_info(&self, _pool: &str) -> Result<serde_json::Value, DriverError> {
+        Err(DriverError::NotImplemented("ceph_pool_mirror_info"))
+    }
     /// `ceph status -f json` — cluster health, mon quorum, mgr, osdmap, pgmap, client I/O.
     async fn ceph_status(&self) -> Result<serde_json::Value, DriverError> {
         Err(DriverError::NotImplemented("ceph_status"))

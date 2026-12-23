@@ -10,6 +10,15 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 ## [Unreleased]
 
 
+### Added (install checks in doctor)
+
+- `doctor` reports a missing default RBD pool, object store, bucket or volume StorageClass or VolumeSnapshotClass, disabled pool mirroring and an unusable state-backup target, each with a status, reason and fix. The gateway logs them at startup without failing it.
+- `GET /api/atlas/v1/doctor` (platform operator) returns the checks when authentication is on; `atlasctl doctor` with a token uses it.
+### Added (block-volume ransomware assessment)
+
+- `GET /volumes/{id}/ransomware/block?from=&to=` (admin, read-only) samples the extents changed between two Ceph RBD snapshots within byte and time limits, and scores entropy and change volume. It reports `partial` when not everything was examined, never takes action, and cannot tell encryption from compression (`docs/WORM.md`). Not yet run against a real cluster.
+
+
 ### Changed (atlas-native: data spreads over all data nodes) - behaviour change, not built or tested
 
 - `metadata.spread_placement` is now on unless set to `false`, so new data no longer keeps landing on the same nodes. Nodes are weighed by the room they report; configured `free_bytes` is used when one cannot tell or `rebalance_threshold_percent` is set. Existing data does not move.
@@ -24,6 +33,7 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 - A filesystem workspace can be submitted (`POST /workspaces/{id}/submit`, MCP `submit_workspace`), which seals it with a snapshot. Someone who is neither the submitter nor the owner approves or rejects it, and publish clones the approved snapshot into a new filesystem; the source is never written. New routes under `/submissions` and the MCP read tool `get_submission`; there is no MCP approve, reject or publish.
 - A submitted or approved workspace is not reset and is kept until a review deadline (`ATLAS_WORKSPACE_REVIEW_TTL_SECS`, default 7 days). Migration `0046`: back up the database before upgrading.
 - The gateway now lists 58 read-only tools.
+
 
 
 ### Fixed (default block pool)

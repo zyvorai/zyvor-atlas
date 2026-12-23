@@ -100,6 +100,7 @@ pub fn router(state: AppState) -> Router {
         .route("/io/ai", get(get_io_ai))
         .route("/io/gpu", get(get_io_gpu))
         .route("/io/heatmap", get(get_io_heatmap))
+        .route("/doctor", get(doctor_full))
         .route("/backends", get(list_backends).post(create_backend))
         .route("/backends/summary", get(backends_summary))
         .route("/backends/{id}", delete(delete_backend))
@@ -307,6 +308,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/volumes/{id}/ransomware/protect",
             post(ransomware::protect_volume),
+        )
+        .route(
+            "/volumes/{id}/ransomware/block",
+            get(ransomware::volume_block_ransomware),
         )
         .route("/native/reduction", get(reduction::native_reduction))
         .route("/native/health", get(native_health::native_health))

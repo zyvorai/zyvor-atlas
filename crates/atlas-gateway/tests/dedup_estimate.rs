@@ -300,3 +300,47 @@ async fn an_unsupported_pool_is_refused_before_it_is_queued() {
         "a refused request must not leave a job behind: {jobs}"
     );
 }
+
+/// The block ransomware route over the fake Ceph driver (`docs/WORM.md`).
+#[tokio::test]
+async fn assesses_the_changes_between_two_rbd_snapshots() {
+    let base = format!("http://{}/api/atlas/v1", spawn().await);
+    let c = reqwest::Client::new();
+    let vols: Value = c
+        .get(format!("{base}/volumes"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let id = vols
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["name"] == "billing-db-01-root")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    for (to, verdict) in [("b-encrypted", "suspicious"), ("b", "normal")] {
+        let r = c
+            .get(format!(
+                "{base}/volumes/{id}/ransomware/block?from=a&to={to}"
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 200);
+        let a: Value = r.json().await.unwrap();
+        assert_eq!(a["verdict"], verdict, "{a}");
+        assert_eq!(a["status"], "complete");
+        assert_eq!(a["can_execute"], false);
+    }
+    let r = c
+        .get(format!("{base}/volumes/{id}/ransomware/block?from=a&to=a"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 400);
+}
