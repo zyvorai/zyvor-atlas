@@ -10,6 +10,14 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 ## [Unreleased]
 
 
+### Added (LMCache storage smoke test)
+
+- `deploy/native/lmcache-smoke.py` checks LMCache's `fs` or `s3` L2 adapter against an Atlas mount or the native S3 gateway by running LMCache's own `lmcache bench l2`, and fails on partial stores, lookups or loads that the tool itself exits 0 for. No GPU or model needed. Tested against a stand-in executable only; not yet run with a real LMCache, and no speed-up is claimed (`docs/AI_STORAGE_RECIPES.md`).
+### Added (hardware benchmark harness, not yet run)
+
+- `scripts/hwbench.py` (`docs/NATIVE_HWBENCH.md`) runs fio, `deploy/native/bench.sh` (file, aligned and io_uring backends), TCP versus RDMA over `atlas-native-mount`, and NVIDIA's `gdsio`, and writes one report. It refuses when hardware is missing and writes to a block device only with `--device`, `--write-device` and a typed confirmation. It has never been run on NVMe, RDMA or GPU hardware; there are no results.
+
+
 ### Fixed (gateway could not list VolumeSnapshotClasses)
 
 - The gateway's ClusterRole (chart and `deploy/k8s/atlas-gateway.yaml`) granted `volumesnapshotclasses` under `storage.k8s.io`; the group is `snapshot.storage.k8s.io`.
@@ -45,6 +53,7 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 - A filesystem workspace can be submitted (`POST /workspaces/{id}/submit`, MCP `submit_workspace`), which seals it with a snapshot. Someone who is neither the submitter nor the owner approves or rejects it, and publish clones the approved snapshot into a new filesystem; the source is never written. New routes under `/submissions` and the MCP read tool `get_submission`; there is no MCP approve, reject or publish.
 - A submitted or approved workspace is not reset and is kept until a review deadline (`ATLAS_WORKSPACE_REVIEW_TTL_SECS`, default 7 days). Migration `0046`: back up the database before upgrading.
 - The gateway now lists 58 read-only tools.
+
 
 
 
