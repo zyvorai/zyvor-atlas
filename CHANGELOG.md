@@ -14,6 +14,29 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 - `/api/atlas/v1/kubernetes/volume-group-snapshots` creates, reads and deletes Kubernetes `VolumeGroupSnapshot`s (one snapshot of every PVC a label selector matches), and `.../volume-group-snapshot-classes` lists the classes. The gateway ClusterRole gains the matching `groupsnapshot.storage.k8s.io` rules.
 - The snapshot setup now vendors external-snapshotter v8.7.0 (was v8.2.0), and creates the VolumeGroupSnapshot CRDs and the classes `zyvor-rbd-groupsnapclass` / `zyvor-cephfs-groupsnapclass` where missing. Existing CRDs and controllers are still not upgraded. The Ceph side needs `snapshotPolicy: volumeGroupSnapshot` in Rook. `snapshots.setup.groupSnapshots=false` turns it off. See `docs/SNAPSHOTS.md`.
 - Tested against stand-ins only; not yet run against a real cluster or Ceph.
+### Added (production profile)
+
+- Helm `values-production.yaml`, with `podAntiAffinity`, `podDisruptionBudget`, `rollingUpdate`, `service.sessionAffinity`, `oidc.tenantClaim` and `deploymentProfile`. The chart now refuses `replicaCount` above 1 with SQLite.
+- `doctor` checks for unsafe production settings, enabled by `ATLAS_DEPLOYMENT_PROFILE=production`.
+- `docs/QUALIFICATION.md` and `scripts/qualify-multinode.sh`. Not run on a real HA Postgres, identity provider or multi-node cluster.
+### Added (KV-cache tier management)
+
+- Register a bucket prefix as a KV-cache location (`/api/atlas/v1/kv-cache`, `atlasctl kv-cache-*`, **Buckets → KV cache**; migration 0050): usage, a size target and retention, and manual cleanup that is a dry run unless asked to apply. Hit rate is read from vLLM's external prefix-cache counters when a platform admin configures them. Unit and integration tested over a fake S3 server; not run against RGW, LMCache or vLLM (`docs/AI_INFERENCE.md`).
+
+### Fixed (object keys decoded twice)
+
+- Bucket listings URL-decoded keys a second time, so a key containing a literal `%XX` was listed under another name, and deleting or pruning it addressed that other name.
+### Fixed (gateway depooled or refused under node load)
+
+- `/readyz` returns 503 only when the database cannot be read. A slow or unreachable backend driver (`ceph status` timing out on a busy node) now answers 200 `"status":"degraded"` instead of removing the only replica from its Service.
+- The gateway (chart and `deploy/k8s`) requests 500m/256Mi (limits 2 CPU/1Gi), has a PriorityClass, a startupProbe and longer probe timeouts.
+
+### Fixed (volume with a Pending claim missing from the Volumes page)
+
+- A claim-backed volume is recorded as `creating` as soon as its PVC exists, is no longer pruned by discovery while unbound, shows the Kubernetes event as its reason, and becomes `bound` when the claim does. The gateway's ClusterRole now also gets and lists `events`.
+### Fixed (Clone and Restore on the Snapshots page)
+
+- The dialogs no longer send the namespace `rook-ceph` by default, which the gateway refused for a claim in any other namespace. The new volume takes the source volume's namespace; a namespace field appears only when the source has none. The dialog says that the source volume is not changed.
 
 
 ### Added (Terraform provider)

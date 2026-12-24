@@ -44,8 +44,9 @@ that way with every listener on loopback
 Liveness probe — process is up (always `200` when the listener accepts).
 
 ### `GET /readyz`
-Readiness deep-check: SQLite open, Ceph/fake driver, optional k8s. Returns `200` when ready,
-`503` with per-check detail when not.
+Readiness deep-check: database, Ceph/fake driver, optional k8s, with per-check detail. Returns
+`503` only when the database cannot be read (`"status":"not_ready"`). An unreachable or slow backend
+driver answers `200` with `"status":"degraded"`, so the console stays reachable while it is down.
 
 ### `GET /doctor`
 Operator one-pager (unauthenticated, like `/readyz`). Always `200`; use `ok` in the body (and
@@ -384,6 +385,19 @@ Namespace manifests plus a CSI snapshot of each PVC. Crash consistent, Secrets n
 - `POST /api/atlas/v1/app-recovery-points` `{ name, namespace, snapshot_class?, tenant_id? }` (operator) — 201 ready, 202 pending.
 - `GET /api/atlas/v1/app-recovery-points` · `GET .../{id}` (operator; `GET .../{id}` finishes a pending point).
 - `POST /api/atlas/v1/app-recovery-points/{id}/restore` `{ target_namespace, start_workloads? }` (admin) — new namespaces only.
+
+## KV-cache locations
+
+A key prefix in a bound bucket that holds an inference engine's cold tier; see
+[AI_INFERENCE.md](AI_INFERENCE.md#managing-a-cache-location).
+
+- `GET /api/atlas/v1/kv-cache` · `GET .../{id}`.
+- `POST /api/atlas/v1/kv-cache` `{ name, bucket_id, prefix, max_bytes?, max_age_secs?, metrics_url? }` (operator; `metrics_url` needs a platform admin).
+- `PUT /api/atlas/v1/kv-cache/{id}` `{ max_bytes?, max_age_secs?, metrics_url? }` (operator).
+- `DELETE /api/atlas/v1/kv-cache/{id}` (operator) — forgets the location, keeps its objects.
+- `GET /api/atlas/v1/kv-cache/{id}/usage` — objects, bytes, what cleanup would evict.
+- `GET /api/atlas/v1/kv-cache/{id}/hit-rate` — from the engine's metrics, or `available: false`.
+- `POST /api/atlas/v1/kv-cache/{id}/cleanup` `{ apply?, max_delete? }` (operator) — dry run unless `apply` is true.
 
 ## Write path (async jobs) — slice 2
 
@@ -728,6 +742,9 @@ which have no equivalent bound.
 ```
 `GET /volumes/{id}/ransomware/block?from=&to=` (admin, read-only) samples what changed between two
 RBD snapshots of a Ceph volume; see [WORM.md](WORM.md#block-volumes-ceph-rbd).
+
+`GET /volumes/{id}/changed-blocks?from=&to=` (admin, read-only) lists the extents that differ between
+two RBD snapshots of a Ceph volume; see [CHANGED_BLOCKS.md](CHANGED_BLOCKS.md).
 
 `locked_until` (unix seconds) appears only on a snapshot the gateway retention-locked
 (`POST /snapshots/{id}/lock`, ransomware protect); it is the end of the lock, so a value in the past

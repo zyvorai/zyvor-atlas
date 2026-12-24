@@ -23,6 +23,15 @@ const SIGN_TTL: Duration = Duration::from_secs(300);
 /// S3 minimum part size (5 MiB). Every multipart part except the last must be at least this.
 pub const MIN_PART_SIZE: usize = 5 * 1024 * 1024;
 
+/// One listed object.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObjectMeta {
+    pub key: String,
+    pub size: u64,
+    /// The server's `LastModified` (RFC 3339), as sent.
+    pub last_modified: String,
+}
+
 /// A handle to one bucket on an S3/RGW endpoint.
 pub struct S3Target {
     bucket: Bucket,
@@ -326,6 +335,17 @@ impl S3Target {
     /// Follows `next_continuation_token` so buckets/prefixes with more than one page (>1000
     /// objects by default) are returned in full rather than silently truncated at page one.
     pub async fn list_objects(&self, prefix: Option<&str>) -> Result<Vec<(String, u64)>> {
+        let (objects, _) = self.list_objects_meta(prefix, usize::MAX).await?;
+        Ok(objects.into_iter().map(|o| (o.key, o.size)).collect())
+    }
+
+    /// [`Self::list_objects`] with modification times, stopping once `max` objects are collected.
+    /// The flag is true when there were more.
+    pub async fn list_objects_meta(
+        &self,
+        prefix: Option<&str>,
+        max: usize,
+    ) -> Result<(Vec<ObjectMeta>, bool)> {
         let mut out = Vec::new();
         let mut continuation_token: Option<String> = None;
         loop {
@@ -347,21 +367,23 @@ impl S3Target {
             }
             let body = resp.text().await?;
             let parsed = ListObjectsV2::parse_response(&body).context("parse list objects")?;
-            // ListObjectsV2 is requested with encoding-type=url, so RGW/S3 return keys
-            // percent-encoded (e.g. "models/x" -> "models%2Fx"). Decode them so callers get the
-            // real key — otherwise any prefixed key 404s on the subsequent GET/PUT.
-            out.extend(parsed.contents.into_iter().map(|c| {
-                let key = percent_encoding::percent_decode_str(&c.key)
-                    .decode_utf8_lossy()
-                    .into_owned();
-                (key, c.size.unwrap_or(0))
+            // Keys arrive decoded: rusty-s3 asks for `encoding-type=url` and undoes it. Decoding
+            // again would turn a literal "%2F" in a key into a different object's name.
+            out.extend(parsed.contents.into_iter().map(|c| ObjectMeta {
+                key: c.key,
+                size: c.size.unwrap_or(0),
+                last_modified: c.last_modified.unwrap_or_default(),
             }));
+            if out.len() > max || (out.len() == max && parsed.next_continuation_token.is_some()) {
+                out.truncate(max);
+                return Ok((out, true));
+            }
             match parsed.next_continuation_token {
                 Some(tok) => continuation_token = Some(tok),
                 None => break,
             }
         }
-        Ok(out)
+        Ok((out, false))
     }
 
     /// DELETE an object. S3 delete is idempotent (deleting a missing key returns success).

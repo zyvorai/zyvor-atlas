@@ -384,6 +384,19 @@ limits: [SNAPSHOTS.md](https://github.com/zyvorai/zyvor-atlas/blob/main/docs/SNA
 - `GET /api/atlas/v1/kubernetes/volume-group-snapshots?namespace=` · `GET .../{namespace}/{name}` (operator).
 - `DELETE /api/atlas/v1/kubernetes/volume-group-snapshots/{namespace}/{name}` (admin) — only ones Atlas created.
 
+## KV-cache locations
+
+A key prefix in a bound bucket that holds an inference engine's cold tier; see
+[AI_INFERENCE.md](../control-plane/ai-inference.md#managing-a-cache-location).
+
+- `GET /api/atlas/v1/kv-cache` · `GET .../{id}`.
+- `POST /api/atlas/v1/kv-cache` `{ name, bucket_id, prefix, max_bytes?, max_age_secs?, metrics_url? }` (operator; `metrics_url` needs a platform admin).
+- `PUT /api/atlas/v1/kv-cache/{id}` `{ max_bytes?, max_age_secs?, metrics_url? }` (operator).
+- `DELETE /api/atlas/v1/kv-cache/{id}` (operator) — forgets the location, keeps its objects.
+- `GET /api/atlas/v1/kv-cache/{id}/usage` — objects, bytes, what cleanup would evict.
+- `GET /api/atlas/v1/kv-cache/{id}/hit-rate` — from the engine's metrics, or `available: false`.
+- `POST /api/atlas/v1/kv-cache/{id}/cleanup` `{ apply?, max_delete? }` (operator) — dry run unless `apply` is true.
+
 ## Write path (async jobs) — slice 2
 
 All write operations enqueue a job and return **`202 Accepted`** with a `job_id`; poll
@@ -690,6 +703,10 @@ which have no equivalent bound.
    "name": "billing-db-root-29a557037a28", "consistency": "crash", "state": "ready",
    "protected": false, "parent_snapshot_id": null, "created_at": "...", "locked_until": 1793000000 }]
 ```
+`GET /volumes/{id}/changed-blocks?from=&to=` (admin, read-only) lists the extents that differ between
+two RBD snapshots of a Ceph volume (`to` alone lists the allocated extents). It does not make Atlas
+backups incremental. Details: `docs/CHANGED_BLOCKS.md` in the repository.
+
 `locked_until` (unix seconds) appears only on a snapshot the gateway retention-locked
 (`POST /snapshots/{id}/lock`, ransomware protect); it is the end of the lock, so a value in the past
 means the lock has expired. It is absent for a snapshot the gateway never locked, including one

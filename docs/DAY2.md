@@ -11,7 +11,8 @@ fake-first tested + CI-green; where a capability needs real infra to fully verif
   (never stuck), `queued`/`pending` jobs re-enqueued. Opt-in bounded retry per job.
 - **Graceful shutdown**: `SIGTERM` drains in-flight REST + gRPC before exit (`terminationGracePeriodSeconds: 30`).
 - **Probes**: `GET /livez` (liveness → restart) vs `GET /readyz` (deep: DB + real driver probe + worker
-  heartbeats → depool). Wire k8s livenessProbe→`/livez`, readinessProbe→`/readyz`.
+  heartbeats). Only an unreadable database fails `/readyz` (503, depool); a failed driver probe
+  answers 200 `"status":"degraded"`, so alert on that field, not on the status code. Wire k8s livenessProbe→`/livez`, readinessProbe→`/readyz`.
 - **Self-state backup**: `ATLAS_STATE_BACKUP_SECS` + `_ENDPOINT`/`_BUCKET`/`_ACCESS_KEY`/`_SECRET_KEY`
   (`_KEEP`, default 24) → `VACUUM INTO` snapshots of the control-plane DB to S3/RGW. Off by default.
 - **HA**: a DB leader lease (`leader_lease`) gates the periodic workers so only one replica schedules.

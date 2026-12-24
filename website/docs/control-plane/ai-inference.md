@@ -61,7 +61,52 @@ none of this has been exercised against a real engine.
 For LMCache's `fs` and `s3` L2 adapters specifically (their configuration keys, the S3 adapter's virtual-hosted-only
 addressing, and what the filesystem adapter does to the directory), see [AI_STORAGE_RECIPES.md](./ai-storage-recipes.md).
 
+## Managing a cache location
+
+A **KV-cache location** is a key prefix inside a bound Atlas bucket (`POST /buckets`) that an engine's S3
+tier writes to. Registering one deletes nothing. This covers S3 buckets only: a filesystem tier (the mount
+path above) is not managed, and neither are buckets the native S3 gateway serves, which are not in Atlas's
+bucket inventory.
+
+```bash
+atlasctl kv-cache-add llama --bucket-id bkt_... --prefix lmcache/ \
+    --max-bytes 500000000000 --max-age-secs 86400
+atlasctl kv-cache-usage kvc_...
+atlasctl kv-cache-cleanup kvc_...            # dry run
+atlasctl kv-cache-cleanup kvc_... --apply    # delete
+```
+
+The console has the same under **Buckets → KV cache**.
+
+- **Eviction** removes objects written longer ago than `max_age_secs`, then the oldest of the rest until the
+  location is within `max_bytes`. S3 records write times, not read times, so this is not LRU.
+- **Cleanup is manual and a dry run by default.** Atlas runs no schedule for it; run it from your own cron if
+  you want one. One call deletes at most 1000 objects; repeat until `remaining_planned` is 0.
+- **The size limit is enforced only by cleanup.** The engine writes straight to S3, so a location can exceed
+  it between runs. For a hard cap use the bucket's `max_size` quota when creating the bucket.
+- **Scope.** Only keys under the registered prefix are deleted. The prefix cannot be empty or overlap another
+  location, keys with `.` or `..` segments or backslashes are skipped (a URL would resolve them elsewhere),
+  and a bucket holding Atlas backups is refused. On a versioned bucket a delete leaves the old version and
+  frees no space.
+- **Large locations.** One call lists at most 500,000 objects; beyond that the report says `truncated`, only
+  the age rule applies and the totals are lower bounds.
+- **The engine keeps its own index.** An evicted object should be a cache miss, but how LMCache or any engine
+  reacts to objects disappearing under it has not been tested.
+
+### Hit rate
+
+Atlas cannot see cache lookups, so the only source is the engine. A platform admin can set `metrics_url` on a
+location (for vLLM, `http://<host>:8000/metrics`); `GET /kv-cache/{id}/hit-rate` then reports
+`vllm:external_prefix_cache_hits_total / vllm:external_prefix_cache_queries_total`. These count tokens since
+the engine started, over everything behind its KV connector (LMCache's CPU tier included), not this location
+alone. Without the URL or the counters the answer is `available: false`, never a number. The metric names were
+read from vLLM's `vllm/v1/metrics/loggers.py`; this has not been run against a live engine.
+
 ## Smoke test
+
+With LMCache installed, `deploy/native/lmcache-smoke.py` drives LMCache's own `fs` or `s3` adapter against the same
+path or bucket ([AI_STORAGE_RECIPES.md](./ai-storage-recipes.md#smoke-test-with-lmcaches-own-benchmark)). It has not yet
+been run against a real LMCache. The engine-independent test below needs no LMCache.
 
 `deploy/native/kvcache-smoke.sh <dir>` exercises the I/O pattern of a KV-cache tier against any directory, and
 optionally the S3 gateway:

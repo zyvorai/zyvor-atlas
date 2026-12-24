@@ -37,11 +37,18 @@ database:
 
 resources:
   requests:
-    cpu: 100m
-    memory: 128Mi
+    cpu: 500m
+    memory: 256Mi
   limits:
-    cpu: 1000m
-    memory: 512Mi
+    cpu: 2000m
+    memory: 1Gi
+
+# Priority of the gateway pod, so it is scheduled first and evicted last on a busy node.
+# create=false with a name uses an existing PriorityClass; create=false and name="" sets none.
+priorityClass:
+  create: true
+  name: ""          # created class defaults to a release-unique name
+  value: 1000000
 
 # Set true to render the real-Ceph deployment shape (rook-ceph namespace, ceph-config
 # initContainer, gRPC/HTTPS ports, NFS/ZFS demo backends). Leave false for the fake/k8s-driver
@@ -70,6 +77,8 @@ namespace:
 
 service:
   type: NodePort
+  # "ClientIP" keeps one client on one pod; empty leaves the Kubernetes default (None).
+  sessionAffinity: ""
   httpPort: 5110
   httpNodePort: 30510
   grpc:
@@ -212,6 +221,8 @@ oidc:
   redirectUrl: ""
   adminGroup: admin
   operatorGroup: operator
+  # ID-token claim holding the tenant id; empty puts every SSO user in tenant "global".
+  tenantClaim: ""
 
 # Native alerting sinks (crates/atlas-monitor/src/notify.rs) — all off by default. Secrets are
 # referenced via existingSecret + key, never inlined here.
@@ -318,3 +329,21 @@ s3:
 nodeSelector: {}
 tolerations: []
 affinity: {}
+
+# "production" (see values-production.yaml) refuses to render without Postgres, an external auth
+# Secret and a pinned image tag, and turns on the gateway's production checks in `atlasctl doctor`.
+deploymentProfile: ""
+
+# Spread gateway pods over nodes. "required" never puts two on one node; "preferred" tries not to.
+podAntiAffinity:
+  enabled: false
+  type: preferred
+  topologyKey: kubernetes.io/hostname
+
+# Limits voluntary disruption (node drains, upgrades). Says nothing about node or pod crashes.
+podDisruptionBudget:
+  enabled: false
+  maxUnavailable: 1
+
+# rollingUpdate settings, used only with database.kind: postgres. Empty = Kubernetes defaults.
+rollingUpdate: {}

@@ -35,6 +35,10 @@ rules:
   - apiGroups: [""]
     resources: ["persistentvolumes"]
     verbs: ["get", "list", "watch"]
+  # Why a PersistentVolumeClaim is still Pending, shown on the Volumes page.
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["get", "list"]
   # Write path: snapshots.
   - apiGroups: ["snapshot.storage.k8s.io"]
     resources: ["volumesnapshots"]
@@ -105,6 +109,16 @@ subjects:
     name: atlas-gateway
     namespace: zyvor-system
 ---
+# Keeps the single gateway replica scheduled, and last to be evicted, when the node is busy.
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: atlas-gateway
+value: 1000000
+globalDefault: false
+preemptionPolicy: PreemptLowerPriority
+description: "Atlas storage control plane gateway"
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -126,6 +140,7 @@ spec:
       labels:
         app: atlas-gateway
     spec:
+      priorityClassName: atlas-gateway
       serviceAccountName: atlas-gateway
       # Give the gateway time to drain in-flight requests on SIGTERM (graceful shutdown).
       terminationGracePeriodSeconds: 30
@@ -161,11 +176,11 @@ spec:
             privileged: true
           resources:
             requests:
-              cpu: 100m
-              memory: 128Mi
+              cpu: 500m
+              memory: 256Mi
             limits:
-              cpu: 1000m
-              memory: 512Mi
+              cpu: 2000m
+              memory: 1Gi
           env:
             - name: ATLAS_BIND_ADDR
               value: "0.0.0.0:5110"
@@ -251,25 +266,29 @@ spec:
               value: "info,atlas_gateway=debug"
           ports:
             - containerPort: 5110
-          # Liveness: process is up (restart on failure). Readiness: dependencies OK — deep-checks the
-          # DB + probes the backend driver, so a wedged gateway is depooled without being killed.
-          # readyz deep-probes the driver; keep timeoutSeconds ≥ the handler's 5s probe budget
-          # so kubelet doesn't flap NotReady on a slow-but-alive gateway.
+          # Timeouts are generous because a loaded node delays even /livez by seconds, and a restart
+          # or an empty Service only makes it worse. startupProbe covers migrations on a slow disk.
+          # /readyz fails only when the database cannot be read (not when Ceph is slow).
+          startupProbe:
+            httpGet:
+              path: /livez
+              port: 5110
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 60
           livenessProbe:
             httpGet:
               path: /livez
               port: 5110
-            initialDelaySeconds: 3
-            periodSeconds: 10
-            timeoutSeconds: 3
-            failureThreshold: 3
+            periodSeconds: 20
+            timeoutSeconds: 10
+            failureThreshold: 6
           readinessProbe:
             httpGet:
               path: /readyz
               port: 5110
-            initialDelaySeconds: 5
             periodSeconds: 10
-            timeoutSeconds: 5
+            timeoutSeconds: 8
             failureThreshold: 6
           volumeMounts:
             - name: data

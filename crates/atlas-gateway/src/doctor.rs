@@ -3,13 +3,16 @@
 //! Install checks behind `GET /doctor`: things a deployment needs that otherwise only show up at
 //! first use (default RBD pool, object store, pool mirroring, StorageClasses,
 //! VolumeSnapshotClasses). Read-only, bounded, and never fatal: startup only logs the result.
+//!
+//! With `ATLAS_DEPLOYMENT_PROFILE=production` it also reports settings that are unsafe in
+//! production (`production_checks`). Passing them does not make an install production-supported.
 
 use std::fmt::Display;
 use std::future::Future;
 use std::time::Duration;
 
 use atlas_api_types::{StorageClassInfo, StoragePool};
-use atlas_common::config::CephDriverMode;
+use atlas_common::config::{CephDriverMode, DriverMode};
 use atlas_driver_k8s::rook::RookCrStatus;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -350,12 +353,336 @@ async fn state_backup_check() -> Check {
     }
 }
 
+/// What [`production_checks`] looks at, gathered once so the rules can be tested without touching
+/// the process environment.
+#[derive(Debug, Default)]
+struct ProductionInput {
+    database_url: String,
+    auth_required: bool,
+    jwt_previous_set: bool,
+    bootstrap_token_set: bool,
+    /// Backends that serve fixture data.
+    fake_backends: Vec<&'static str>,
+    https: bool,
+    oidc: Option<OidcInput>,
+    /// 0 when `ATLAS_REPLICA_COUNT` is not set.
+    replicas: u32,
+    rate_limit_rpm: u32,
+    rate_limit_sync_secs: u64,
+    login_limit_per_min: u32,
+    job_poll_secs: u64,
+    lab_authorization_server: bool,
+    state_backup_on: bool,
+    pg_dump_on_path: bool,
+}
+
+#[derive(Debug, Default)]
+struct OidcInput {
+    issuer_url: String,
+    redirect_url: String,
+    client_secret_set: bool,
+    admin_group_set: bool,
+    /// Discovery succeeded at startup, so SSO login is actually served.
+    discovered: bool,
+}
+
+/// Passwords that are published in this repository's lab manifests or are common defaults.
+const WELL_KNOWN_DB_PASSWORDS: [&str; 4] = ["atlas", "postgres", "password", "changeme"];
+
+fn database_password(url: &str) -> Option<&str> {
+    let (_, rest) = url.split_once("://")?;
+    let authority = rest.split('?').next()?;
+    let (userinfo, _) = authority.rsplit_once('@')?;
+    userinfo.split_once(':').map(|(_, password)| password)
+}
+
+/// `https` to a host that is not this machine.
+fn is_remote_https(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = authority.rsplit('@').next().unwrap_or("");
+    let loopback = host.starts_with("localhost")
+        || host.starts_with("127.")
+        || host.starts_with("[::1]")
+        || host.is_empty();
+    !loopback
+}
+
+fn database_check(input: &ProductionInput) -> Check {
+    const ID: &str = "production_database";
+    if !atlas_inventory::is_postgres_url(&input.database_url) {
+        return check(
+            ID,
+            Status::Fail,
+            "the control-plane database is SQLite: one replica, one volume, no failover",
+        )
+        .fix("Point ATLAS_DATABASE_URL at an HA Postgres (Helm: database.kind=postgres), see docs/HA.md.");
+    }
+    if database_password(&input.database_url).is_some_and(|p| WELL_KNOWN_DB_PASSWORDS.contains(&p))
+    {
+        return check(
+            ID,
+            Status::Fail,
+            "the Postgres password is a published or default value",
+        )
+        .fix("Give the Atlas database role its own random password.");
+    }
+    check(
+        ID,
+        Status::Warn,
+        "the database is Postgres, but this build has no Postgres TLS, so the connection is not encrypted; whether the server is highly available is not checked",
+    )
+    .fix("Keep the database traffic on a trusted or encrypted network (NetworkPolicy, encrypted CNI, or a TLS-originating proxy such as PgBouncer as a sidecar).")
+}
+
+fn auth_check(input: &ProductionInput) -> Check {
+    const ID: &str = "production_auth";
+    if !input.auth_required {
+        check(ID, Status::Fail, "authentication is off").fix(
+            "Set ATLAS_AUTH_REQUIRED=1 with a strong ATLAS_JWT_SECRET and ATLAS_ADMIN_PASSWORD.",
+        )
+    } else if input.bootstrap_token_set {
+        check(ID, Status::Fail, "a bootstrap admin token is still set")
+            .fix("Mint real tokens, then remove ATLAS_BOOTSTRAP_ADMIN_TOKEN and restart.")
+    } else if input.lab_authorization_server {
+        check(
+            ID,
+            Status::Fail,
+            "the lab OAuth authorization server is on; it approves requests without a login",
+        )
+        .fix("Unset ATLAS_MCP_AS_ENABLE and use your identity provider.")
+    } else if input.jwt_previous_set {
+        check(ID, Status::Warn, "a previous JWT secret is still accepted")
+            .fix("Unset ATLAS_JWT_SECRET_PREVIOUS once the old tokens have expired.")
+    } else {
+        check(ID, Status::Ok, "authentication is on")
+    }
+}
+
+fn driver_check(input: &ProductionInput) -> Check {
+    const ID: &str = "production_drivers";
+    if input.fake_backends.is_empty() {
+        return check(ID, Status::Ok, "no backend uses a fake driver");
+    }
+    check(
+        ID,
+        Status::Fail,
+        format!(
+            "fake drivers report fixture data, not your storage: {}",
+            input.fake_backends.join(", ")
+        ),
+    )
+    .fix("Set each listed backend's driver mode to real (Ceph: Helm ceph.enabled=true) or disable it.")
+}
+
+fn https_check(input: &ProductionInput) -> Check {
+    const ID: &str = "production_https";
+    if input.https {
+        check(ID, Status::Ok, "the gateway has an HTTPS listener")
+    } else {
+        check(ID, Status::Warn, "the gateway has no HTTPS listener")
+            .fix("Set ATLAS_HTTPS_ADDR, ATLAS_TLS_CERT and ATLAS_TLS_KEY, or make sure TLS is terminated in front of it.")
+    }
+}
+
+fn oidc_check(input: &ProductionInput) -> Check {
+    const ID: &str = "production_oidc";
+    let Some(oidc) = &input.oidc else {
+        return check(
+            ID,
+            Status::Warn,
+            "no identity provider: only local console accounts",
+        )
+        .fix("Set ATLAS_OIDC_ISSUER_URL, _CLIENT_ID, _CLIENT_SECRET and _REDIRECT_URL (Helm: oidc.*).");
+    };
+    if !is_remote_https(&oidc.issuer_url) || !is_remote_https(&oidc.redirect_url) {
+        return check(
+            ID,
+            Status::Fail,
+            "the OIDC issuer and redirect URL must both be https and not a loopback host",
+        )
+        .fix("Use your identity provider's https issuer and the gateway's https callback URL.");
+    }
+    if !oidc.client_secret_set {
+        return check(ID, Status::Fail, "the OIDC client secret is empty")
+            .fix("Put the client secret in a Secret (Helm: oidc.clientSecretName).");
+    }
+    if !oidc.discovered {
+        return check(
+            ID,
+            Status::Fail,
+            "OIDC discovery failed at startup, so SSO login is not served by this replica",
+        )
+        .fix("Check the issuer URL and that the pod can reach it, then restart.");
+    }
+    if !oidc.admin_group_set {
+        return check(
+            ID,
+            Status::Warn,
+            "no admin group is mapped, so nobody can be an admin through SSO",
+        )
+        .fix("Set ATLAS_OIDC_ADMIN_GROUP (Helm: oidc.adminGroup).");
+    }
+    if input.replicas > 1 {
+        return check(
+            ID,
+            Status::Warn,
+            "an SSO login in progress is held in one replica's memory; the callback fails if it reaches another",
+        )
+        .fix("Keep client affinity to one pod (Helm: service.sessionAffinity=ClientIP, or sticky sessions at the ingress).");
+    }
+    check(ID, Status::Ok, "OIDC is configured")
+}
+
+fn limits_check(input: &ProductionInput) -> Check {
+    const ID: &str = "production_limits";
+    let mut off = Vec::new();
+    if input.rate_limit_rpm == 0 {
+        off.push("the request rate limit is off (ATLAS_RATE_LIMIT_RPM)");
+    }
+    if input.login_limit_per_min == 0 {
+        off.push("the sign-in rate limit is off (ATLAS_LOGIN_RATE_LIMIT_PER_MIN)");
+    }
+    if input.replicas > 1 && input.rate_limit_sync_secs == 0 {
+        off.push("rate limits are counted per replica (ATLAS_RATE_LIMIT_SYNC_SECS=0)");
+    }
+    if input.job_poll_secs == 0 {
+        off.push("the job poller is off, so queued jobs can be lost (ATLAS_JOB_POLL_SECS=0)");
+    }
+    if off.is_empty() {
+        check(ID, Status::Ok, "rate limits and the job poller are on")
+    } else {
+        check(ID, Status::Warn, off.join("; "))
+            .fix("Restore the defaults, see docs/CONFIGURATION.md.")
+    }
+}
+
+fn backup_check(input: &ProductionInput) -> Check {
+    const ID: &str = "production_backup";
+    let postgres = atlas_inventory::is_postgres_url(&input.database_url);
+    if input.state_backup_on && postgres && !input.pg_dump_on_path {
+        check(
+            ID,
+            Status::Fail,
+            "state backup is on but pg_dump is not on PATH, so every backup will fail",
+        )
+        .fix("Turn state backup off and back up Postgres itself, or use an image that has pg_dump.")
+    } else if !input.state_backup_on {
+        check(
+            ID,
+            Status::Warn,
+            "Atlas's own state backup is off; whether the database is backed up is not checked",
+        )
+        .fix("Configure and restore-test backups on the database, see docs/DAY2.md.")
+    } else {
+        check(ID, Status::Ok, "state backup is on")
+    }
+}
+
+fn production_checks(input: &ProductionInput) -> Vec<Check> {
+    vec![
+        database_check(input),
+        auth_check(input),
+        driver_check(input),
+        https_check(input),
+        oidc_check(input),
+        limits_check(input),
+        backup_check(input),
+    ]
+}
+
+fn env_value(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|v| !v.trim().is_empty())
+}
+
+fn env_number<T: std::str::FromStr>(name: &str, default: T) -> T {
+    env_value(name)
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(default)
+}
+
+fn env_on(name: &str) -> bool {
+    env_value(name).is_some_and(|v| matches!(v.as_str(), "1" | "true" | "yes"))
+}
+
+fn production_input(s: &AppState) -> ProductionInput {
+    let c = &s.config;
+    let mut fake_backends = Vec::new();
+    if c.ceph_driver_mode == CephDriverMode::Fake {
+        fake_backends.push("ceph");
+    }
+    for (name, enabled, mode) in [
+        ("nfs", c.nfs_enable, c.nfs_driver_mode),
+        ("zfs", c.zfs_enable, c.zfs_driver_mode),
+        ("san", c.san_enable, c.san_driver_mode),
+        ("cloudblock", c.cloudblock_enable, c.cloudblock_driver_mode),
+    ] {
+        if enabled && mode == DriverMode::Fake {
+            fake_backends.push(name);
+        }
+    }
+    for (name, enable, mode) in [
+        ("native", "ATLAS_NATIVE_ENABLE", "ATLAS_NATIVE_DRIVER_MODE"),
+        ("weka", "ATLAS_WEKA_ENABLE", "ATLAS_WEKA_DRIVER_MODE"),
+    ] {
+        let mode = DriverMode::from_env_str(&env_value(mode).unwrap_or_default());
+        if env_on(enable) && mode == DriverMode::Fake {
+            fake_backends.push(name);
+        }
+    }
+    let pg_dump_on_path = std::env::var_os("PATH")
+        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join("pg_dump").is_file()));
+    ProductionInput {
+        database_url: c.database_url.clone(),
+        auth_required: c.auth_required,
+        jwt_previous_set: c.jwt_secret_previous.is_some(),
+        bootstrap_token_set: c.bootstrap_admin_token.is_some(),
+        fake_backends,
+        https: c.https_addr.is_some() && c.tls_cert_path.is_some() && c.tls_key_path.is_some(),
+        oidc: c.oidc.as_ref().map(|o| OidcInput {
+            issuer_url: o.issuer_url.clone(),
+            redirect_url: o.redirect_url.clone(),
+            client_secret_set: !o.client_secret.is_empty(),
+            admin_group_set: !o.admin_groups.is_empty(),
+            discovered: s.oidc.is_some(),
+        }),
+        replicas: env_number("ATLAS_REPLICA_COUNT", 0),
+        rate_limit_rpm: env_number("ATLAS_RATE_LIMIT_RPM", 0),
+        rate_limit_sync_secs: env_number("ATLAS_RATE_LIMIT_SYNC_SECS", 2),
+        login_limit_per_min: env_number(
+            "ATLAS_LOGIN_RATE_LIMIT_PER_MIN",
+            crate::login_guard::DEFAULT_PER_MIN,
+        ),
+        job_poll_secs: c.job_poll_secs,
+        lab_authorization_server: env_on("ATLAS_MCP_AS_ENABLE"),
+        state_backup_on: env_number::<u64>("ATLAS_STATE_BACKUP_SECS", 0) > 0,
+        pg_dump_on_path,
+    }
+}
+
+/// The production rules apply only to an install that declares itself one; labs would otherwise
+/// fail them by design.
+fn production_profile_checks(s: &AppState) -> Vec<Check> {
+    if env_value("ATLAS_DEPLOYMENT_PROFILE").is_some_and(|v| v.trim() == "production") {
+        production_checks(&production_input(s))
+    } else {
+        vec![check(
+            "production_settings",
+            Status::Skip,
+            "not checked: ATLAS_DEPLOYMENT_PROFILE is not 'production'",
+        )]
+    }
+}
+
 /// Run every check. Probes live backends, so only platform operators may trigger it over HTTP.
 pub async fn run_checks(s: &AppState) -> Vec<Check> {
     let (mut checks, kubernetes, backup) =
         tokio::join!(ceph_checks(s), kubernetes_checks(s), state_backup_check());
     checks.extend(kubernetes);
     checks.push(backup);
+    checks.extend(production_profile_checks(s));
     checks
 }
 
@@ -455,5 +782,103 @@ mod tests {
             snapshot_class_check(&Ok(vec![RBD_SNAPSHOT_CLASS.into()])).status,
             Status::Ok
         );
+    }
+
+    fn production() -> ProductionInput {
+        ProductionInput {
+            database_url: "postgres://atlas:k3Jd9fQ2@db:5432/atlas".into(),
+            auth_required: true,
+            https: true,
+            oidc: Some(OidcInput {
+                issuer_url: "https://idp.example.com/realms/atlas".into(),
+                redirect_url: "https://atlas.example.com/api/atlas/v1/auth/oidc/callback".into(),
+                client_secret_set: true,
+                admin_group_set: true,
+                discovered: true,
+            }),
+            replicas: 1,
+            rate_limit_rpm: 600,
+            rate_limit_sync_secs: 2,
+            login_limit_per_min: 10,
+            job_poll_secs: 2,
+            state_backup_on: true,
+            pg_dump_on_path: true,
+            ..Default::default()
+        }
+    }
+
+    fn of(input: &ProductionInput, id: &str) -> Status {
+        production_checks(input)
+            .into_iter()
+            .find(|c| c.id == id)
+            .unwrap()
+            .status
+    }
+
+    #[test]
+    fn a_good_production_setup_has_no_failures() {
+        // The database stays a warning: there is no Postgres TLS in this build.
+        for c in production_checks(&production()) {
+            let expected = if c.id == "production_database" {
+                Status::Warn
+            } else {
+                Status::Ok
+            };
+            assert_eq!(c.status, expected, "{}: {}", c.id, c.reason);
+        }
+    }
+
+    #[test]
+    fn unsafe_production_settings_fail() {
+        let mut p = production();
+        p.database_url = "sqlite://atlas.db".into();
+        assert_eq!(of(&p, "production_database"), Status::Fail);
+        p.database_url = "postgres://atlas:atlas@db/atlas".into();
+        assert_eq!(of(&p, "production_database"), Status::Fail);
+
+        let mut p = production();
+        p.auth_required = false;
+        assert_eq!(of(&p, "production_auth"), Status::Fail);
+        let mut p = production();
+        p.bootstrap_token_set = true;
+        assert_eq!(of(&p, "production_auth"), Status::Fail);
+        let mut p = production();
+        p.lab_authorization_server = true;
+        assert_eq!(of(&p, "production_auth"), Status::Fail);
+
+        let mut p = production();
+        p.fake_backends = vec!["ceph"];
+        assert_eq!(of(&p, "production_drivers"), Status::Fail);
+
+        let mut p = production();
+        p.pg_dump_on_path = false;
+        assert_eq!(of(&p, "production_backup"), Status::Fail);
+    }
+
+    #[test]
+    fn oidc_must_be_remote_https_and_replicas_need_affinity() {
+        for url in [
+            "http://idp.example.com",
+            "https://localhost:5556/dex",
+            "https://127.0.0.1/dex",
+            "https://[::1]/dex",
+        ] {
+            let mut p = production();
+            p.oidc.as_mut().unwrap().issuer_url = url.into();
+            assert_eq!(of(&p, "production_oidc"), Status::Fail, "{url}");
+        }
+        let mut p = production();
+        p.oidc.as_mut().unwrap().discovered = false;
+        assert_eq!(of(&p, "production_oidc"), Status::Fail);
+        let mut p = production();
+        p.replicas = 3;
+        assert_eq!(of(&p, "production_oidc"), Status::Warn);
+    }
+
+    #[test]
+    fn check_text_never_carries_the_database_password() {
+        for c in production_checks(&production()) {
+            assert!(!format!("{c:?}").contains("k3Jd9fQ2"), "{}", c.id);
+        }
     }
 }

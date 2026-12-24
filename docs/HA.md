@@ -58,6 +58,22 @@ Remaining for a full multi-replica cutover (one Phase C item):
 Nothing else on this list — cross-replica rate limiting (see "Cross-replica rate limiting" above)
 was the last code-level gap.
 
+## Production profile
+
+`deploy/helm/atlas/values-production.yaml` renders three replicas against an external Postgres with
+required pod anti-affinity, a PodDisruptionBudget, OIDC and client affinity on the Service. With it,
+`atlasctl doctor` adds checks for unsafe production settings. To check your own cluster, see
+[QUALIFICATION.md](QUALIFICATION.md). **Rendered in CI only:** not run on a real HA Postgres,
+identity provider or multi-node cluster.
+
+Two limits matter with more than one replica:
+
+- **No Postgres TLS.** The gateway is built without it, so a URL with `sslmode=require` or stricter
+  does not connect and database traffic is unencrypted.
+- **SSO logins are per pod.** The state of a login in progress is held in memory, so the callback
+  must reach the pod that started it. The profile sets `sessionAffinity: ClientIP`; an ingress that
+  dials pods directly needs its own sticky sessions.
+
 ## MCP call budgets
 
 The MCP per-token and per-tool calls-per-minute budgets (`ATLAS_MCP_CALLS_PER_MIN`, `ATLAS_MCP_TOOL_CALLS_PER_MIN`) use the same limiter as the

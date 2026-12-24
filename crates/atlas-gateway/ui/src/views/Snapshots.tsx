@@ -71,6 +71,14 @@ export default function Snapshots() {
       ids.forEach((id) => submitJob("delete", `/snapshots/${id}?force=true`, null, "delete snapshot", refetch).catch(() => {}));
     });
   const n = paged?.total ?? data?.length ?? 0;
+  // Clone and restore both make a new volume, so neither asks for a typed confirmation. A namespace
+  // can only be chosen when the source has no claim to take it from (and native volumes have none).
+  const source = modal && volumes?.find((v) => v.id === modal.s.volume_id);
+  const askNamespace = !!modal && !modal.s.volume_id.startsWith("vol_native_") && !source?.kubernetes_namespace;
+  const copyFields = [
+    { name: "name", label: "New volume name", hint: "A new volume is created. The source volume is not changed." },
+    ...(askNamespace ? [{ name: "namespace", label: "Namespace (optional)", optional: true }] : []),
+  ];
   return (
     <ListPage
       crumbs={navCrumbs("snapshots")}
@@ -193,15 +201,13 @@ export default function Snapshots() {
           onClose={() => setModal(null)}
           title={`${modal.kind === "clone" ? "Clone" : "Restore"} ${modal.s.name}`}
           submitLabel={modal.kind === "clone" ? "Clone" : "Restore"}
-          fields={[
-            { name: "name", label: "New volume name" },
-            { name: "namespace", label: "Namespace", value: "rook-ceph" },
-          ]}
+          fields={copyFields}
           onSubmit={(v) =>
             submitJob(
               "post",
               `/snapshots/${modal.s.id}/${modal.kind}`,
-              { name: v.name, namespace: v.namespace },
+              // No namespace means the source volume's: the gateway refuses any other for a claim.
+              { name: v.name, namespace: v.namespace || undefined },
               modal.kind,
               refetch,
             )
