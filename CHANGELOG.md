@@ -9,6 +9,13 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Fixed (backup pruning could delete the last good backup)
+
+- Scheduled pruning kept `keep - 1` backups, so `keep=1` queued deletion of the backup just taken.
+  Manual `POST /backup-jobs` with `keep` counted the still-pending new backup, so it could delete
+  every good copy before the new one had succeeded. Both now keep the newest `keep` successful
+  backups; pending and failed ones do not count.
+
 ### Added (volume group snapshots) - behaviour change
 
 - `/api/atlas/v1/kubernetes/volume-group-snapshots` creates, reads and deletes Kubernetes `VolumeGroupSnapshot`s (one snapshot of every PVC a label selector matches), and `.../volume-group-snapshot-classes` lists the classes. The gateway ClusterRole gains the matching `groupsnapshot.storage.k8s.io` rules.

@@ -1265,10 +1265,14 @@ async fn backup_retention_prunes_old() {
         )
         .await
         .unwrap();
+        atlas_inventory::backups::set_state(&pool, &format!("bkp_ret{n}"), "verified", None, None)
+            .await
+            .unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(2)).await;
     }
 
-    // New backup with keep=2 → prune the 2 oldest (of the 4 total) via delete jobs.
+    // New backup with keep=2: the 2 newest successful ones stay. While the new backup is still
+    // pending that prunes only the oldest; if its job has already succeeded, the 2 oldest.
     let r = client()
         .post(format!("{base}/api/atlas/v1/backup-jobs"))
         .json(&serde_json::json!({
@@ -1293,7 +1297,10 @@ async fn backup_retention_prunes_old() {
         .iter()
         .filter(|j| j["job_type"] == "backup.delete")
         .count();
-    assert_eq!(deletes, 2, "keep=2 with 4 backups should enqueue 2 deletes");
+    assert!(
+        (1..=2).contains(&deletes),
+        "keep=2 should enqueue 1 or 2 deletes, got {deletes}"
+    );
 }
 
 #[tokio::test]

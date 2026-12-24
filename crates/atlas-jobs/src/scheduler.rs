@@ -210,8 +210,23 @@ async fn run_backup_schedule(
     Ok(())
 }
 
-/// Delete the volume's backups beyond the newest `keep` (enqueues backup-delete jobs). Retains
-/// `keep - 1` persisted backups since one is being created this tick.
+/// Which of a volume's backups (newest first, given by state) may be pruned: everything older than
+/// the `keep`-th newest successful one. Pending and failed backups never count towards `keep`, so a
+/// backup that is still running, or never finishes, cannot push out the last good copy. Right after
+/// a tick this leaves one more than `keep`; the next tick removes it once the new one has succeeded.
+pub fn prune_from<'a>(states: impl Iterator<Item = &'a str>, keep: i64) -> Option<usize> {
+    if keep <= 0 {
+        return None;
+    }
+    states
+        .enumerate()
+        .filter(|(_, state)| matches!(*state, "verified" | "completed"))
+        .nth((keep - 1) as usize)
+        .map(|(index, _)| index + 1)
+}
+
+/// Delete the volume's backups older than its newest `keep` successful ones (enqueues
+/// backup-delete jobs).
 async fn prune_scheduled_backups(pool: &AnyPool, jobs: &JobEngine, volume_id: &str, keep: i64) {
     if keep <= 0 {
         return;
@@ -220,8 +235,10 @@ async fn prune_scheduled_backups(pool: &AnyPool, jobs: &JobEngine, volume_id: &s
         Ok(a) => a,
         Err(_) => return,
     };
-    let retain = (keep - 1).max(0) as usize;
-    for old in all.into_iter().skip(retain) {
+    let Some(first_old) = prune_from(all.iter().map(|b| b.state.as_str()), keep) else {
+        return;
+    };
+    for old in all.into_iter().skip(first_old) {
         let bucket = match atlas_inventory::buckets::get_bucket(pool, &old.bucket_id).await {
             Ok(Some(b)) if b.state == "bound" => b,
             _ => continue,
@@ -256,5 +273,47 @@ async fn prune_scheduled_backups(pool: &AnyPool, jobs: &JobEngine, volume_id: &s
         let _ = jobs
             .enqueue(&job_id, &old.tenant_id, "scheduler", spec, None)
             .await;
+    }
+}
+
+#[cfg(test)]
+mod prune_tests {
+    use super::prune_from;
+
+    fn pruned<'a>(states: &[&'a str], keep: i64) -> Vec<&'a str> {
+        match prune_from(states.iter().copied(), keep) {
+            Some(first) => states[first..].to_vec(),
+            None => Vec::new(),
+        }
+    }
+
+    #[test]
+    fn keep_one_never_deletes_the_backup_just_taken() {
+        assert!(pruned(&["pending"], 1).is_empty());
+        assert!(pruned(&["pending", "verified"], 1).is_empty());
+        assert_eq!(pruned(&["verified", "completed"], 1), ["completed"]);
+    }
+
+    #[test]
+    fn keeps_exactly_keep_successful_backups() {
+        let states = ["verified", "completed", "verified", "verified"];
+        assert_eq!(pruned(&states, 3), ["verified"]);
+        assert!(pruned(&states, 4).is_empty());
+        assert!(pruned(&states, 9).is_empty());
+    }
+
+    #[test]
+    fn unfinished_backups_do_not_push_out_good_ones() {
+        let states = [
+            "pending", "pending", "verified", "pending", "verified", "pending",
+        ];
+        assert!(pruned(&states, 3).is_empty());
+        assert_eq!(pruned(&states, 2), ["pending"]);
+    }
+
+    #[test]
+    fn zero_or_negative_keep_prunes_nothing() {
+        assert!(pruned(&["verified", "verified"], 0).is_empty());
+        assert!(pruned(&["verified"], -1).is_empty());
     }
 }

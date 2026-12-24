@@ -914,7 +914,8 @@ pub(crate) async fn enqueue_backup_delete(
         .await;
 }
 
-/// Retention: prune backups for a volume beyond the `keep` most recent (enqueues delete jobs).
+/// Retention: prune backups for a volume older than its newest `keep` successful ones (enqueues
+/// delete jobs). The same rule as scheduled pruning, see [`atlas_jobs::prune_from`].
 pub(crate) async fn prune_backups(s: &AppState, actor_id: &str, volume_id: &str, keep: i64) {
     if keep <= 0 {
         return;
@@ -923,7 +924,10 @@ pub(crate) async fn prune_backups(s: &AppState, actor_id: &str, volume_id: &str,
         Ok(a) => a,
         Err(_) => return,
     };
-    for old in all.into_iter().skip(keep as usize) {
+    let Some(first_old) = atlas_jobs::prune_from(all.iter().map(|b| b.state.as_str()), keep) else {
+        return;
+    };
+    for old in all.into_iter().skip(first_old) {
         enqueue_backup_delete(s, actor_id, &old).await;
     }
 }
