@@ -470,10 +470,18 @@ async fn tenants_cannot_provision_into_platform_or_foreign_namespaces() {
             .await;
         assert_eq!(status, 400, "{verb}: {body}");
     }
-    let (status, body) = g
-        .post(&g.a, "/snapshots/snap_a/clone", json!({ "name": "copy" }))
-        .await;
-    assert_eq!(status, 202, "{body}");
+    // With no namespace in the request, as the console sends it, the source's is used.
+    for verb in ["clone", "restore"] {
+        let (status, body) = g
+            .post(
+                &g.a,
+                &format!("/snapshots/snap_a/{verb}"),
+                json!({ "name": format!("copy-{verb}") }),
+            )
+            .await;
+        assert_eq!(status, 202, "{verb}: {body}");
+        assert_eq!(body["resource"]["namespace"], "ten-a", "{verb}: {body}");
+    }
 }
 
 #[tokio::test]
