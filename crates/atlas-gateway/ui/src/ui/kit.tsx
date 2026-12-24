@@ -536,6 +536,26 @@ export function FormModal({
     if (f.pattern) return !f.pattern.test(raw);
     return false;
   });
+  // A ref, not `busy`: a second Enter can arrive before the busy state has rendered.
+  const running = useRef(false);
+  const run = async () => {
+    if (running.current || missingRequired) return;
+    running.current = true;
+    setBusy(true);
+    setFailure(null);
+    try {
+      await onSubmit(vals);
+      onClose();
+    } catch (e) {
+      setFailure(apiError(e));
+      // onSubmit is submit()/submitJob(), which already toasts the error and rethrows so
+      // callers can keep the modal open on failure. Swallow it here — otherwise, with no
+      // catch, it becomes an unhandled promise rejection on every failed create/write.
+    } finally {
+      running.current = false;
+      setBusy(false);
+    }
+  };
   return (
     <Modal
       open={open}
@@ -548,87 +568,83 @@ export function FormModal({
             variant={danger ? "danger" : "primary"}
             loading={busy}
             disabled={missingRequired}
-            onClick={async () => {
-              setBusy(true);
-              setFailure(null);
-              try {
-                await onSubmit(vals);
-                onClose();
-              } catch (e) {
-                setFailure(apiError(e));
-                // onSubmit is submit()/submitJob(), which already toasts the error and rethrows so
-                // callers can keep the modal open on failure. Swallow it here — otherwise, with no
-                // catch, it becomes an unhandled promise rejection on every failed create/write.
-              } finally {
-                setBusy(false);
-              }
-            }}
+            onClick={() => void run()}
           >
             {submitLabel}
           </Button>
         </>
       }
     >
-      {failure && (
-        <div className="at-form-error" role="alert" ref={failureRef} tabIndex={-1}>
-          {failure}
-        </div>
-      )}
-      {fields.map((f) => (
-        <div key={f.name}>
-          {/* A tile group names itself (radiogroup); every other control is labelled. */}
-          <Label htmlFor={f.options && f.options.length > 0 && f.options.length <= 8 ? undefined : `${idBase}-${f.name}`}>
-            {f.label}
-          </Label>
-          {f.options ? (
-            f.options.length === 0 ? (
-              <Select id={`${idBase}-${f.name}`} value="" disabled>
-                <option value="">{f.hint || `No ${f.label.toLowerCase()} available`}</option>
-              </Select>
-            ) : f.options.length <= 8 ? (
-              <div className="at-select-grid" role="radiogroup" aria-label={f.label}>
-                {f.options.map((o) => (
-                  <button
-                    key={o.value}
-                    type="button"
-                    role="radio"
-                    aria-checked={(vals[f.name] ?? "") === o.value}
-                    className={cx("at-select-tile", (vals[f.name] ?? "") === o.value && "on")}
-                    onClick={() => set(f.name, o.value)}
-                  >
-                    <span className="at-select-title">{o.label}</span>
-                  </button>
-                ))}
-              </div>
+      {/* Enter in a text field submits. Destructive forms still need the button. */}
+      <div
+        style={{ display: "contents" }}
+        onKeyDown={(e) => {
+          if (e.key !== "Enter" || danger || e.nativeEvent.isComposing || !(e.target instanceof HTMLInputElement)) return;
+          e.preventDefault();
+          void run();
+        }}
+      >
+        {failure && (
+          <div className="at-form-error" role="alert" ref={failureRef} tabIndex={-1}>
+            {failure}
+          </div>
+        )}
+        {fields.map((f) => (
+          <div key={f.name}>
+            {/* A tile group names itself (radiogroup); every other control is labelled. */}
+            <Label htmlFor={f.options && f.options.length > 0 && f.options.length <= 8 ? undefined : `${idBase}-${f.name}`}>
+              {f.label}
+            </Label>
+            {f.options ? (
+              f.options.length === 0 ? (
+                <Select id={`${idBase}-${f.name}`} value="" disabled>
+                  <option value="">{f.hint || `No ${f.label.toLowerCase()} available`}</option>
+                </Select>
+              ) : f.options.length <= 8 ? (
+                <div className="at-select-grid" role="radiogroup" aria-label={f.label}>
+                  {f.options.map((o) => (
+                    <button
+                      key={o.value}
+                      type="button"
+                      role="radio"
+                      aria-checked={(vals[f.name] ?? "") === o.value}
+                      className={cx("at-select-tile", (vals[f.name] ?? "") === o.value && "on")}
+                      onClick={() => set(f.name, o.value)}
+                    >
+                      <span className="at-select-title">{o.label}</span>
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <Select
+                  id={`${idBase}-${f.name}`}
+                  value={vals[f.name] ?? ""}
+                  onChange={(e) => set(f.name, e.target.value)}
+                >
+                  {f.options.map((o) => (
+                    <option key={o.value} value={o.value}>
+                      {o.label}
+                    </option>
+                  ))}
+                </Select>
+              )
             ) : (
-              <Select
+              <Field
                 id={`${idBase}-${f.name}`}
+                type={f.type || "text"}
+                min={f.min}
+                placeholder={f.placeholder}
                 value={vals[f.name] ?? ""}
                 onChange={(e) => set(f.name, e.target.value)}
-              >
-                {f.options.map((o) => (
-                  <option key={o.value} value={o.value}>
-                    {o.label}
-                  </option>
-                ))}
-              </Select>
-            )
-          ) : (
-            <Field
-              id={`${idBase}-${f.name}`}
-              type={f.type || "text"}
-              min={f.min}
-              placeholder={f.placeholder}
-              value={vals[f.name] ?? ""}
-              onChange={(e) => set(f.name, e.target.value)}
-            />
-          )}
-          {/* For selects, the hint is only ever shown as the disabled placeholder option above
-              (when there's nothing to pick); once options exist it'd otherwise linger as a stale
-              footnote even after a valid choice is selected. */}
-          {f.hint && !f.options && <div className="text-xs text-muted-foreground mt-1">{f.hint}</div>}
-        </div>
-      ))}
+              />
+            )}
+            {/* For selects, the hint is only ever shown as the disabled placeholder option above
+                (when there's nothing to pick); once options exist it'd otherwise linger as a stale
+                footnote even after a valid choice is selected. */}
+            {f.hint && !f.options && <div className="text-xs text-muted-foreground mt-1">{f.hint}</div>}
+          </div>
+        ))}
+      </div>
     </Modal>
   );
 }
