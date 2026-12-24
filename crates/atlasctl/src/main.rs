@@ -596,7 +596,7 @@ enum Command {
         volume_id: String,
         #[arg(long)]
         bucket_id: String,
-        /// "manifest" (default) or "data" (also exports RBD image data to S3).
+        /// "manifest" (default), "data" (also exports RBD image data to S3) or "incremental".
         #[arg(long, default_value = "manifest")]
         mode: String,
         /// Retain only the most recent N backups for this volume (0 = config default).

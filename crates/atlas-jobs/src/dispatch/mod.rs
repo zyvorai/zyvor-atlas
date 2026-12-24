@@ -12,6 +12,8 @@ mod selftest;
 mod volumes;
 mod zfs;
 
+pub(crate) use helpers::sha256_hex;
+
 use std::sync::Arc;
 
 use anyhow::Result;

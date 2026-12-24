@@ -10,6 +10,7 @@
 //! survives process crashes without Redis/NATS. It can be swapped for a shared Postgres queue later
 //! without changing the gateway (see `docs/HA.md`).
 
+mod backup_chain;
 mod dispatch;
 mod engine;
 mod pending;

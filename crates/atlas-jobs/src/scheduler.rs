@@ -221,7 +221,8 @@ async fn prune_scheduled_backups(pool: &AnyPool, jobs: &JobEngine, volume_id: &s
         Err(_) => return,
     };
     let retain = (keep - 1).max(0) as usize;
-    for old in all.into_iter().skip(retain) {
+    let candidates = all.iter().skip(retain).map(|b| b.id.clone()).collect();
+    for old in atlas_inventory::backups::prunable(&all, &candidates) {
         let bucket = match atlas_inventory::buckets::get_bucket(pool, &old.bucket_id).await {
             Ok(Some(b)) if b.state == "bound" => b,
             _ => continue,

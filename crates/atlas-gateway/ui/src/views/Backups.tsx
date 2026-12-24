@@ -164,6 +164,7 @@ export default function Backups() {
             options: [
               { value: "manifest", label: "manifest" },
               { value: "data", label: "data (rbd export-diff)" },
+              { value: "incremental", label: "incremental (changes only)" },
             ],
           },
           { name: "keep", label: "Keep (0=all)", type: "number", value: "0", min: 0 },

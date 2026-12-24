@@ -749,6 +749,13 @@ pub(crate) async fn delete_backup(
     let bucket = atlas_inventory::buckets::get_bucket(&s.pool, &backup.bucket_id)
         .await?
         .ok_or_else(|| AppError::NotFound(format!("bucket {}", backup.bucket_id)))?;
+    let children = atlas_inventory::backups::children_of(&s.pool, &id).await?;
+    if !children.is_empty() {
+        return Err(AppError::Conflict(format!(
+            "backup {id} is the parent of incremental backup(s) {}; delete those first",
+            children.join(", ")
+        )));
+    }
 
     // The source volume gives the namespace/pvc for best-effort RBD snapshot cleanup.
     let vol = atlas_inventory::get_volume(&s.pool, &backup.volume_id).await?;
@@ -923,8 +930,13 @@ pub(crate) async fn prune_backups(s: &AppState, actor_id: &str, volume_id: &str,
         Ok(a) => a,
         Err(_) => return,
     };
-    for old in all.into_iter().skip(keep as usize) {
-        enqueue_backup_delete(s, actor_id, &old).await;
+    let candidates = all
+        .iter()
+        .skip(keep as usize)
+        .map(|b| b.id.clone())
+        .collect();
+    for old in atlas_inventory::backups::prunable(&all, &candidates) {
+        enqueue_backup_delete(s, actor_id, old).await;
     }
 }
 
@@ -945,7 +957,12 @@ pub(crate) async fn prune_backups_by_age(
         Ok(o) => o,
         Err(_) => return,
     };
-    for b in &old {
+    let all = match atlas_inventory::backups::list_backups(&s.pool, Some(volume_id)).await {
+        Ok(a) => a,
+        Err(_) => return,
+    };
+    let candidates = old.into_iter().map(|b| b.id).collect();
+    for b in atlas_inventory::backups::prunable(&all, &candidates) {
         enqueue_backup_delete(s, actor_id, b).await;
     }
 }
@@ -954,7 +971,8 @@ pub(crate) async fn prune_backups_by_age(
 pub(crate) struct CreateBackupBody {
     volume_id: String,
     bucket_id: String,
-    /// "manifest" (default) or "data" (also exports the RBD image data to S3).
+    /// "manifest" (default), "data" (also exports the whole RBD image to S3) or "incremental"
+    /// (only what changed since the previous data backup; a full one if there is none to build on).
     #[serde(default)]
     mode: Option<String>,
     /// Retain only the most recent `keep` backups for this volume (0/absent = config default).

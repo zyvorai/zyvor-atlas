@@ -38,8 +38,28 @@ Limits:
   below for those.
 - `rbd diff` cannot start at an offset, so each page lists the whole difference again. Use a large
   `max_results`. One listing is limited to 120 seconds.
-- Atlas's own `data` backups are still **full** `rbd export-diff` streams. This API does not change
-  what a backup uploads or how it is restored.
+- This API does not drive backups. Incremental backups (below) use `rbd export-diff --from-snap`.
+
+## Incremental backups
+
+`POST /backup-jobs` or a backup schedule with `mode: "incremental"` uploads only what changed since
+the newest verified data backup of the same volume in the same bucket
+(`rbd export-diff --from-snap <parent snapshot>`). `mode: "data"` is still a full copy.
+
+**Status:** tested over an in-memory image and bucket. Not run against Ceph, RGW or a cluster.
+
+- A full backup is taken instead when there is no earlier data backup, the parent's RBD snapshot is
+  gone or belongs to another image, any manifest or data object in its chain is missing or
+  altered, or the chain already has `ATLAS_BACKUP_MAX_INCREMENTALS` (default 6) incrementals.
+- The manifest's `data.parent` names the parent's manifest and its checksum. The record's
+  `parent_id` holds the same link, and its `format` is `rbd-export-diff-incremental`.
+- Restore with `mode: "data"` verifies the whole chain, then applies the full backup and each
+  incremental in order. A checksum mismatch anywhere in a chain fails the restore. The
+  intermediate snapshots are removed from the restored image.
+- Retention (`keep`, `max_age_secs`) never deletes a backup that a kept incremental depends on, so
+  more than `keep` backups can remain until a newer chain replaces the old one. Deleting a parent
+  by hand returns `409`; delete its incrementals first.
+- `download?what=data` of an incremental returns only its diff.
 
 ## Kubernetes `VolumeSnapshot`s: use Ceph-CSI
 

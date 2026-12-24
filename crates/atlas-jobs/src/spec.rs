@@ -120,7 +120,8 @@ pub enum JobSpec {
         bucket_name: String,
         bucket_region: String,
         /// "manifest" (default) writes only the metadata manifest; "data" also exports the RBD
-        /// image data (`rbd export-diff`) to S3.
+        /// image data (`rbd export-diff`) to S3; "incremental" exports only the changes since the
+        /// previous data backup (`--from-snap`).
         #[serde(default)]
         mode: String,
     },
