@@ -846,7 +846,12 @@ async fn quota_bucket(s: &AppState, loc: &KvCacheLocation) -> AppResult<Result<S
     let bucket = atlas_inventory::buckets::get_bucket(&s.pool, &loc.bucket_id)
         .await?
         .ok_or_else(|| AppError::NotFound(format!("bucket {}", loc.bucket_id)))?;
-    if bucket.backend_id.as_deref() != Some(super::util::CEPH_BACKEND_ID) {
+    // A bucket without a backend id predates the column and is on Ceph.
+    if bucket
+        .backend_id
+        .as_deref()
+        .is_some_and(|b| b != super::util::CEPH_BACKEND_ID)
+    {
         return Ok(Err("the bucket is not on Ceph RGW".into()));
     }
     if s.config.ceph_driver_mode == CephDriverMode::Fake {
