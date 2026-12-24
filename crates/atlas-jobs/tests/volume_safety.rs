@@ -22,7 +22,8 @@ const SNAP: &str = "volumesnapshots";
 const OBC: &str = "objectbucketclaims";
 const CONFIGMAP: &str = "configmaps";
 const SECRET: &str = "secrets";
-const KINDS: [&str; 5] = [PVC, SNAP, OBC, CONFIGMAP, SECRET];
+const EVENTS: &str = "events";
+const KINDS: [&str; 6] = [PVC, SNAP, OBC, CONFIGMAP, SECRET, EVENTS];
 
 type Key = (String, String, String);
 type Objects = HashMap<Key, Value>;
@@ -60,6 +61,12 @@ impl Cluster {
         self.0.lock().unwrap().get(&key(kind, ns, name)).cloned()
     }
 
+    fn annotate_bound(&self, kind: &str, ns: &str, name: &str) {
+        if let Some(o) = self.0.lock().unwrap().get_mut(&key(kind, ns, name)) {
+            o["metadata"]["annotations"] = json!({ "bound": "true" });
+        }
+    }
+
     fn remove(&self, kind: &str, ns: &str, name: &str) -> Option<Value> {
         self.0.lock().unwrap().remove(&key(kind, ns, name))
     }
@@ -95,7 +102,17 @@ async fn serve(
     let (kind, ns) = (parts[at], parts[at - 1]);
     let view = |mut o: Value| {
         if kind == PVC {
-            o["status"] = json!({ "phase": "Bound" });
+            // A claim named `waiting…` stays Pending until a test says otherwise.
+            let waiting = o["metadata"]["name"]
+                .as_str()
+                .is_some_and(|n| n.starts_with("waiting"));
+            let bound = o["metadata"]["annotations"]["bound"] == "true";
+            let phase = if waiting && !bound {
+                "Pending"
+            } else {
+                "Bound"
+            };
+            o["status"] = json!({ "phase": phase });
         } else if kind == SNAP {
             o["status"] = json!({ "readyToUse": true });
         }
@@ -113,6 +130,17 @@ async fn serve(
             .unwrap()
             .insert(key(kind, ns, &name), o.clone());
         return view(o);
+    }
+    if kind == EVENTS {
+        return (
+            StatusCode::OK,
+            Json(
+                json!({ "apiVersion": "v1", "kind": "EventList", "metadata": {}, "items": [
+                { "metadata": { "name": "e1" }, "involvedObject": {}, "type": "Warning",
+                  "reason": "ProvisioningFailed", "message": "pool is full" }
+            ] }),
+            ),
+        );
     }
     let Some(name) = parts.get(at + 1) else {
         return failure(404, "NotFound");
@@ -518,4 +546,51 @@ async fn a_data_restore_never_writes_into_an_existing_pvc() {
     assert!(error.contains("already exists"), "{error}");
     assert!(r.volume("vol_restored").await.is_none());
     assert_eq!(r.tenant_of("vol_a").await, "ten-a");
+}
+
+#[tokio::test]
+async fn a_claim_that_stays_pending_is_listed_as_creating_until_it_binds() {
+    let r = rig().await;
+    let id = atlas_common::ids::job_id();
+    r.jobs
+        .enqueue(&id, "ten-a", "test", create("vol_w", "waiting", None), None)
+        .await
+        .unwrap();
+    // Listed while the job is still waiting for the bind.
+    let mut listed = None;
+    for _ in 0..200 {
+        listed = r.volume("vol_w").await;
+        if listed.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert_eq!(listed.expect("listed before the bind").state, "creating");
+
+    let k8s = K8sDriver::for_url(&r.url).unwrap();
+    atlas_jobs::reconcile_pending_volumes(&r.pool, &k8s)
+        .await
+        .unwrap();
+    assert_eq!(r.volume("vol_w").await.unwrap().state, "creating");
+    let reason = atlas_inventory::volume_status_reason(&r.pool, "vol_w")
+        .await
+        .unwrap();
+    assert_eq!(reason.as_deref(), Some("ProvisioningFailed: pool is full"));
+    assert_eq!(r.tenant_of("vol_w").await, "ten-a");
+
+    r.cluster.put(
+        PVC,
+        "ns",
+        "waiting",
+        json!({ "zyvor.dev/volume-id": "vol_w" }),
+    );
+    r.cluster.annotate_bound(PVC, "ns", "waiting");
+    atlas_jobs::reconcile_pending_volumes(&r.pool, &k8s)
+        .await
+        .unwrap();
+    assert_eq!(r.volume("vol_w").await.unwrap().state, "bound");
+    assert!(atlas_inventory::volume_status_reason(&r.pool, "vol_w")
+        .await
+        .unwrap()
+        .is_none());
 }

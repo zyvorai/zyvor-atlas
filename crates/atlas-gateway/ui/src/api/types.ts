@@ -34,6 +34,8 @@ export interface StorageVolume {
   size_bytes: number;
   used_bytes?: number | null;
   state: string;
+  /** Why the volume is not ready (e.g. the Kubernetes event on a Pending claim). */
+  state_reason?: string | null;
   health: Health;
   kubernetes_namespace?: string | null;
   pvc_name?: string | null;
