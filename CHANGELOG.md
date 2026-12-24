@@ -9,6 +9,10 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Fixed (Clone and Restore on the Snapshots page)
+
+- The dialogs no longer send the namespace `rook-ceph` by default, which the gateway refused for a claim in any other namespace. The new volume takes the source volume's namespace; a namespace field appears only when the source has none. The dialog says that the source volume is not changed.
+
 
 ### Added (Terraform provider)
 

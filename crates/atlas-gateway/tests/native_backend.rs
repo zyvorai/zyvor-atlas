@@ -224,6 +224,64 @@ async fn native_backend_volume_and_snapshot_lifecycle() {
     assert_eq!(st, 404);
 }
 
+/// What a restore gives back is the volume as it was at the snapshot, not as it is now.
+#[tokio::test]
+async fn native_backend_restore_returns_the_snapshot_data() {
+    let base = format!("http://{}/api/atlas/v1", spawn().await);
+    let c = reqwest::Client::new();
+    let write = |id: String, data: &'static [u8]| {
+        let req = c.put(format!("{base}/volumes/{id}/data?offset=100"));
+        async move {
+            let r = req.body(data).send().await.unwrap();
+            assert_eq!(r.status(), 204);
+        }
+    };
+    let read = |id: String| {
+        let req = c.get(format!("{base}/volumes/{id}/data?offset=100&len=8"));
+        async move {
+            let r = req.send().await.unwrap();
+            assert_eq!(r.status(), 200);
+            r.bytes().await.unwrap().to_vec()
+        }
+    };
+
+    let (st, created) = send(c.post(format!("{base}/volumes")).json(&json!({
+        "tenant_id": "acme",
+        "name": "ledger",
+        "size_bytes": 8_388_608,
+        "kubernetes": { "backend_id": NATIVE_BACKEND_ID }
+    })))
+    .await;
+    assert_eq!(st, 201, "{created}");
+    let vid = created["volume_id"].as_str().unwrap().to_string();
+    write(vid.clone(), b"before!!").await;
+
+    let (st, snap) = send(
+        c.post(format!("{base}/volumes/{vid}/snapshots"))
+            .json(&json!({ "name": "known-good" })),
+    )
+    .await;
+    assert_eq!(st, 201, "{snap}");
+    let sid = snap["snapshot_id"].as_str().unwrap().to_string();
+    write(vid.clone(), b"damaged!").await;
+
+    for verb in ["restore", "clone"] {
+        let (st, copy) = send(
+            c.post(format!("{base}/snapshots/{sid}/{verb}"))
+                .json(&json!({ "name": format!("ledger-{verb}") })),
+        )
+        .await;
+        assert_eq!(st, 201, "{copy}");
+        let id = copy["volume_id"].as_str().unwrap().to_string();
+        assert_ne!(id, vid);
+        assert_eq!(read(id.clone()).await, b"before!!", "{verb}");
+        // Writing to the copy changes neither the source nor the next copy.
+        write(id.clone(), b"changed!").await;
+        assert_eq!(read(id).await, b"changed!");
+        assert_eq!(read(vid.clone()).await, b"damaged!", "{verb}");
+    }
+}
+
 /// A snapshot would stay on the cluster but leave the inventory with its volume's row, so the
 /// volume is not deleted while it has one, whatever the caller confirms.
 #[tokio::test]
