@@ -1159,26 +1159,6 @@ fn pg_dump_root_cert(
     (verifies && !has_root).then_some("/etc/ssl/certs/ca-certificates.crt")
 }
 
-#[cfg(test)]
-mod pg_dump_tls_tests {
-    use super::pg_dump_root_cert;
-
-    #[test]
-    fn the_system_bundle_is_passed_only_to_a_verifying_connection_without_its_own() {
-        let url = "postgres://atlas@db/atlas";
-        let verify = "postgres://atlas@db/atlas?sslmode=verify-full";
-        assert!(pg_dump_root_cert(verify, None, false).is_some());
-        assert!(pg_dump_root_cert(url, Some("verify-ca"), false).is_some());
-        assert!(pg_dump_root_cert(url, None, false).is_none());
-        assert!(pg_dump_root_cert(verify, None, true).is_none());
-        let own = format!("{verify}&sslrootcert=/ca.crt");
-        assert!(pg_dump_root_cert(&own, None, false).is_none());
-        // libpq treats `require` with a root certificate as `verify-ca`, so leave it alone.
-        let require = "postgres://atlas@db/atlas?sslmode=require";
-        assert!(pg_dump_root_cert(require, None, false).is_none());
-    }
-}
-
 /// One state-backup pass: snapshot the live control-plane DB, upload it, prune to the newest
 /// `keep`. Object keys embed a zero-padded epoch so lexicographic order = chronological order.
 ///
@@ -1329,5 +1309,25 @@ mod rate_limit_rpm_tests {
         for text in ["600rpm", "6e2", "-1", "1.5", "off", "1_000", "4294967296"] {
             assert!(rate_limit_rpm(Some(text.into())).is_err(), "{text:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod pg_dump_tls_tests {
+    use super::pg_dump_root_cert;
+
+    #[test]
+    fn the_system_bundle_is_passed_only_to_a_verifying_connection_without_its_own() {
+        let url = "postgres://atlas@db/atlas";
+        let verify = "postgres://atlas@db/atlas?sslmode=verify-full";
+        assert!(pg_dump_root_cert(verify, None, false).is_some());
+        assert!(pg_dump_root_cert(url, Some("verify-ca"), false).is_some());
+        assert!(pg_dump_root_cert(url, None, false).is_none());
+        assert!(pg_dump_root_cert(verify, None, true).is_none());
+        let own = format!("{verify}&sslrootcert=/ca.crt");
+        assert!(pg_dump_root_cert(&own, None, false).is_none());
+        // libpq treats `require` with a root certificate as `verify-ca`, so leave it alone.
+        let require = "postgres://atlas@db/atlas?sslmode=require";
+        assert!(pg_dump_root_cert(require, None, false).is_none());
     }
 }
