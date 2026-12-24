@@ -6,6 +6,12 @@
 {{- if and .Values.disks.enabled (gt (int .Values.replicaCount) 1) }}
 {{- fail "disks.enabled requires replicaCount: 1 (ZFS/raw disks are node-local; pin the pod with nodeSelector)" }}
 {{- end }}
+{{- if and (eq .Values.database.kind "sqlite") (gt (int .Values.replicaCount) 1) }}
+{{- fail "replicaCount above 1 requires database.kind: postgres (SQLite lives on a single ReadWriteOnce volume)" }}
+{{- end }}
+{{- if eq .Values.deploymentProfile "production" }}
+{{- include "atlas.validateProduction" . }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -20,6 +26,10 @@ spec:
   # can come up before the old one terminates — zero-downtime deploys.
   strategy:
     type: RollingUpdate
+    {{- with .Values.rollingUpdate }}
+    rollingUpdate:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
   {{- else }}
   # Recreate (not RollingUpdate): the SQLite PVC is ReadWriteOnce, so the old pod must release it
   # before the new one mounts it. Set database.kind: postgres to switch to RollingUpdate.
@@ -202,6 +212,10 @@ spec:
               value: {{ .Values.oidc.adminGroup | quote }}
             - name: ATLAS_OIDC_OPERATOR_GROUP
               value: {{ .Values.oidc.operatorGroup | quote }}
+            {{- with .Values.oidc.tenantClaim }}
+            - name: ATLAS_OIDC_TENANT_CLAIM
+              value: {{ . | quote }}
+            {{- end }}
             {{- end }}
             {{- if .Values.alerting.webhook.enabled }}
             - name: ATLAS_ALERT_WEBHOOK_URL
@@ -330,6 +344,12 @@ spec:
               value: {{ .Values.rateLimitRpm | quote }}
             - name: RUST_LOG
               value: {{ .Values.logLevel | quote }}
+            {{- with .Values.deploymentProfile }}
+            - name: ATLAS_DEPLOYMENT_PROFILE
+              value: {{ . | quote }}
+            - name: ATLAS_REPLICA_COUNT
+              value: {{ $.Values.replicaCount | quote }}
+            {{- end }}
           ports:
             - containerPort: 5110
             {{- if .Values.service.grpc.enabled }}
@@ -449,7 +469,11 @@ spec:
       tolerations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- with .Values.affinity }}
+      {{- $affinity := deepCopy (.Values.affinity | default dict) }}
+      {{- if .Values.podAntiAffinity.enabled }}
+      {{- $affinity = merge $affinity (include "atlas.podAntiAffinity" . | fromYaml) }}
+      {{- end }}
+      {{- with $affinity }}
       affinity:
         {{- toYaml . | nindent 8 }}
       {{- end }}

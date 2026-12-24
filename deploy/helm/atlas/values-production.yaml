@@ -1,0 +1,76 @@
+# Copyright (c) 2026 ZyvorAI Labs Private Limited.
+# SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
+# A starting point for a production-shaped install: three gateway replicas on three nodes, an
+# external Postgres, your identity provider, real Ceph. It has NOT been qualified on real HA
+# Postgres, a real identity provider or a multi-node cluster, and does not make an install
+# production-supported (docs/STATUS.md). Qualify your own cluster with docs/QUALIFICATION.md.
+#
+# Layer it over values-release.yaml (which pins the image tag) and add your own values:
+#
+#   helm install atlas ./deploy/helm/atlas -n rook-ceph \
+#     -f deploy/helm/atlas/values-release.yaml \
+#     -f deploy/helm/atlas/values-production.yaml \
+#     -f my-site.yaml
+#
+# my-site.yaml must set oidc.issuerUrl, oidc.clientId, oidc.redirectUrl (or oidc.enabled: false).
+# Rendering fails until it does.
+#
+# Secrets to create first, in the release namespace:
+#   atlas-gateway-auth    jwt-secret, admin-password
+#   atlas-postgres-auth   database-url  (postgres://user:password@host:5432/atlas)
+#   atlas-oidc            client-secret
+#
+# This build has no Postgres TLS: a URL with sslmode=require or stricter does not connect.
+
+deploymentProfile: production
+
+image:
+  repository: ghcr.io/zyvorai/atlas-ceph
+
+replicaCount: 3
+
+database:
+  kind: postgres
+  # Each replica opens up to 10 connections; size max_connections for the surge pod as well.
+  existingSecret: atlas-postgres-auth
+
+ceph:
+  enabled: true
+
+auth:
+  createSecret: false
+  existingSecret: atlas-gateway-auth
+
+podAntiAffinity:
+  enabled: true
+  type: required
+
+podDisruptionBudget:
+  enabled: true
+  maxUnavailable: 1
+
+# With required anti-affinity on exactly three nodes a surge pod has nowhere to go, so replace
+# pods one at a time.
+rollingUpdate:
+  maxSurge: 0
+  maxUnavailable: 1
+
+service:
+  # Put your own ingress or Gateway in front (values ingress.* / gateway.*).
+  type: ClusterIP
+  # An SSO login in progress lives in one pod's memory, so the callback must reach the same pod.
+  # An ingress controller that dials pods directly needs its own sticky sessions.
+  sessionAffinity: ClientIP
+
+oidc:
+  enabled: true
+  issuerUrl: ""
+  clientId: ""
+  redirectUrl: ""
+  clientSecretName: atlas-oidc
+  adminGroup: atlas-admins
+  operatorGroup: atlas-operators
+
+# The published images have no pg_dump; back up Postgres with its own tooling.
+stateBackup:
+  enabled: false

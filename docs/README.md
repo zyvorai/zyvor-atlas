@@ -34,6 +34,7 @@ duplicated.
 - **[DAY2.md](DAY2.md)** — alerts, maintenance, governance, DR day-2 ops.
 - **[DR.md](DR.md)** — cross-cluster RBD mirroring, failover runbook, live two-site checklist.
 - **[HA.md](HA.md)** — durable job queue, leader lease, Postgres cutover plan.
+- **[QUALIFICATION.md](QUALIFICATION.md)** — checking a multi-replica install on your own cluster.
 - **[ALERTING.md](ALERTING.md)** — alert rules, ack/silence, native notification sinks (Slack/PagerDuty/Opsgenie/webhook).
 - **[TRACING.md](TRACING.md)** — OpenTelemetry setup and what's instrumented.
 - **[SECRETS.md](SECRETS.md)** — optional Vault-backed secrets resolution at startup.

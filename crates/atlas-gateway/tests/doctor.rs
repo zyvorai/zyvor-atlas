@@ -135,6 +135,8 @@ async fn doctor_reports_what_the_install_is_missing() {
     assert_eq!(status(&doc, "object_store"), "fail");
     assert_eq!(status(&doc, "storage_classes"), "warn");
     assert_eq!(status(&doc, "volume_snapshot_classes"), "fail");
+    // The production rules are opt-in (ATLAS_DEPLOYMENT_PROFILE).
+    assert_eq!(status(&doc, "production_settings"), "skip");
     assert_eq!(doc["checks_summary"]["fail"], 2);
 }
 

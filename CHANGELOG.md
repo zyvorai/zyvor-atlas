@@ -9,6 +9,11 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Added (production profile)
+
+- Helm `values-production.yaml`, with `podAntiAffinity`, `podDisruptionBudget`, `rollingUpdate`, `service.sessionAffinity`, `oidc.tenantClaim` and `deploymentProfile`. The chart now refuses `replicaCount` above 1 with SQLite.
+- `doctor` checks for unsafe production settings, enabled by `ATLAS_DEPLOYMENT_PROFILE=production`.
+- `docs/QUALIFICATION.md` and `scripts/qualify-multinode.sh`. Not run on a real HA Postgres, identity provider or multi-node cluster.
 
 ### Added (Terraform provider)
 

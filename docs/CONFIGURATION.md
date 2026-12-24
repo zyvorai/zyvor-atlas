@@ -158,6 +158,13 @@ Built only when `ATLAS_OIDC_ISSUER_URL`, `ATLAS_OIDC_CLIENT_ID` and `ATLAS_OIDC_
 | `ATLAS_OIDC_OPERATOR_GROUP` | csv | empty | no | Group names mapped to `operator`; anything else is `viewer`. |
 | `ATLAS_OIDC_TENANT_CLAIM` | string | unset (tenant `global`) | no | Name of the ID-token claim carrying the tenant id. |
 
+## Deployment profile
+
+| Variable | Type | Default | Required | Meaning |
+|---|---|---|---|---|
+| `ATLAS_DEPLOYMENT_PROFILE` | string | unset | no | `production` adds checks for unsafe production settings to `doctor` (and the startup log): SQLite or a default database password, authentication off, a bootstrap token, the lab authorization server, fake drivers, no HTTPS or identity provider, weak OIDC settings, rate limits or job poller off, state backup. It changes no behaviour. Helm: `deploymentProfile`. |
+| `ATLAS_REPLICA_COUNT` | int | `0` | no | How many replicas run, used only by those checks. The chart sets it with `deploymentProfile`. |
+
 ## Secrets backend (Vault)
 
 Read by `resolve_vault_secrets` in [`crates/atlas-gateway/src/startup.rs`](../crates/atlas-gateway/src/startup.rs) before `Config` is used. See [SECRETS.md](SECRETS.md).
