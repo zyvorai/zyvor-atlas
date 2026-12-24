@@ -22,6 +22,12 @@ updates:
       ui-dependencies:
         patterns: ["*"]
         update-types: ["minor", "patch"]
+    ignore:
+      # typescript-eslint 8 declares a peer range of typescript <6.1.0, so a newer
+      # TypeScript makes `npm ci` fail with ERESOLVE and breaks the UI and image builds.
+      # Remove once the typescript-eslint we use accepts it.
+      - dependency-name: "typescript"
+        versions: [">=6.1"]
     versioning-strategy: increase
     labels: ["dependencies", "ui"]
     commit-message:
