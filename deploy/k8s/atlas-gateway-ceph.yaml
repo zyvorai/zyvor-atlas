@@ -286,7 +286,7 @@ spec:
     - name: https
       port: 5443
       targetPort: 5443
-      nodePort: 30543
+      nodePort: 30544
 ---
 # Expose the Rook RGW off-cluster so presigned backup-download URLs (signed against
 # ATLAS_RGW_PUBLIC_ENDPOINT) are reachable from outside the cluster.

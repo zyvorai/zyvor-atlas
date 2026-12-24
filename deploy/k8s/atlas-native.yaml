@@ -186,6 +186,7 @@ spec:
         name: state
       spec:
         accessModes: ["ReadWriteOnce"]
+        storageClassName: zyvor-rbd-prod
         resources:
           requests:
-            storage: 5Gi
+            storage: 20Gi

@@ -105,7 +105,7 @@ mkdir -p /tmp/atlas-rbac-split
 csplit -z -s -f /tmp/atlas-rbac-split/doc- deploy/k8s/atlas-gateway.yaml '/^---\$/' '{*}'
 for f in /tmp/atlas-rbac-split/doc-*; do
   if grep -q '^kind: ClusterRole\$' "\$f"; then
-    sudo kubectl apply -f "\$f"
+    sudo k3s kubectl apply -f "\$f"
   fi
 done
 rm -rf /tmp/atlas-rbac-split
@@ -120,13 +120,13 @@ REMOTE
 log "5/7 ensure the atlas-tls secret exists (self-signed, HTTPS listener)"
 "${SSH[@]}" bash -s <<REMOTE
 set -euo pipefail
-if ! sudo kubectl -n ${NS} get secret atlas-tls >/dev/null 2>&1; then
+if ! sudo k3s kubectl -n ${NS} get secret atlas-tls >/dev/null 2>&1; then
   tmpdir="\$(mktemp -d)"
   trap 'rm -rf "\$tmpdir"' EXIT
   openssl req -x509 -newkey rsa:2048 -nodes \
     -keyout "\$tmpdir/tls.key" -out "\$tmpdir/tls.crt" \
     -days 365 -subj "/CN=atlas-gateway" >/dev/null 2>&1
-  sudo kubectl -n ${NS} create secret tls atlas-tls \
+  sudo k3s kubectl -n ${NS} create secret tls atlas-tls \
     --cert="\$tmpdir/tls.crt" --key="\$tmpdir/tls.key"
 else
   echo "atlas-tls already exists — left alone"
@@ -136,18 +136,18 @@ REMOTE
 # Auth Secret: strong JWT signing key + optional bootstrap admin bearer. Required because the
 # Ceph gateway Deployment sets ATLAS_AUTH_REQUIRED=1 and refuses to start on the weak default.
 log "6/7 ensure atlas-gateway-auth Secret (jwt-secret + bootstrap-admin-token)"
-"${SSH[@]}" "cd ~/${REMOTE_DIR} && NAMESPACE=${NS} KUBECTL='sudo kubectl' bash scripts/ensure-atlas-auth-secret.sh"
+"${SSH[@]}" "cd ~/${REMOTE_DIR} && NAMESPACE=${NS} KUBECTL='sudo k3s kubectl' bash scripts/ensure-atlas-auth-secret.sh"
 
 # VolumeSnapshot CRDs, snapshot-controller and Ceph VolumeSnapshotClasses, only where missing
 # (docs/SNAPSHOTS.md). A failure is reported but does not stop the gateway rollout.
 log "snapshot support"
-"${SSH[@]}" "cd ~/${REMOTE_DIR} && ROOK_NAMESPACE=${NS} KUBECTL='sudo kubectl' sh deploy/helm/atlas/files/snapshot/snapshot-setup.sh" \
+"${SSH[@]}" "cd ~/${REMOTE_DIR} && ROOK_NAMESPACE=${NS} KUBECTL='sudo k3s kubectl' sh deploy/helm/atlas/files/snapshot/snapshot-setup.sh" \
   || log "WARNING: snapshot setup failed; volume and VM snapshots may not work (docs/SNAPSHOTS.md)"
 
 log "7/7 apply manifest + roll out ${DEPLOY} in ${NS}"
 apply_changed=1
 if [[ "${ATLAS_SKIP_APPLY:-0}" != "1" ]]; then
-  apply_out="$("${SSH[@]}" "cd ~/${REMOTE_DIR} && sudo kubectl apply -f ${MANIFEST}")"
+  apply_out="$("${SSH[@]}" "cd ~/${REMOTE_DIR} && sudo k3s kubectl apply -f ${MANIFEST}")"
   echo "$apply_out"
   # `kubectl apply` on an already-applied, unchanged manifest reports every
   # object "unchanged" and is itself a no-op — an unconditional rollout
@@ -163,14 +163,14 @@ if [[ "${ATLAS_SKIP_APPLY:-0}" != "1" ]]; then
   fi
 fi
 if [[ "$apply_changed" == "1" ]]; then
-  "${SSH[@]}" "sudo kubectl -n ${NS} rollout restart deploy/${DEPLOY} \
-    && sudo kubectl -n ${NS} rollout status deploy/${DEPLOY} --timeout=180s"
+  "${SSH[@]}" "sudo k3s kubectl -n ${NS} rollout restart deploy/${DEPLOY} \
+    && sudo k3s kubectl -n ${NS} rollout status deploy/${DEPLOY} --timeout=180s"
 else
   log "manifest unchanged — skipping rollout restart (pod left running)"
-  "${SSH[@]}" "sudo kubectl -n ${NS} rollout status deploy/${DEPLOY} --timeout=180s"
+  "${SSH[@]}" "sudo k3s kubectl -n ${NS} rollout status deploy/${DEPLOY} --timeout=180s"
 fi
 
-BOOT="$("${SSH[@]}" "sudo kubectl -n ${NS} get secret atlas-gateway-auth -o jsonpath='{.data.bootstrap-admin-token}' 2>/dev/null | base64 -d || true")"
+BOOT="$("${SSH[@]}" "sudo k3s kubectl -n ${NS} get secret atlas-gateway-auth -o jsonpath='{.data.bootstrap-admin-token}' 2>/dev/null | base64 -d || true")"
 log "done — verify: curl -s -H \"Authorization: Bearer <bootstrap-or-jwt>\" http://<node>:30511/api/atlas/v1/volumes?kind=block"
 if [[ -n "$BOOT" ]]; then
   echo "  bootstrap token still present in secret/${NS}/atlas-gateway-auth (mint JWTs, then remove it)"
