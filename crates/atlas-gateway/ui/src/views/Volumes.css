@@ -90,3 +90,10 @@
     overflow-wrap: anywhere;
   }
 }
+
+/* The row actions stay in view when the table is wider than the window. */
+.vl-table tbody td:last-child {
+  position: sticky;
+  right: 0;
+  background: var(--a-surface);
+}

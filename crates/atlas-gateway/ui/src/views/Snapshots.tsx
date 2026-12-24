@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { useInvalidate, useRefetchOnNavigate, useSnapshotsPage } from "../api/hooks";
+import { useInvalidate, useKubeUnavailable, useRefetchOnNavigate, useSnapshotsPage, useVolumes } from "../api/hooks";
 import type { StorageSnapshot } from "../api/types";
 import { Badge, Button, Copyable, FormModal } from "../ui/kit";
 import { ListPage } from "../ui/templates/ListPage";
@@ -11,7 +11,9 @@ import { del } from "../ui/confirm";
 import { Table } from "../ui/Table";
 import { Pager, useClampOffset, usePager } from "../ui/Pager";
 import { stateKind, timeAgo } from "../lib/format";
-import { apiError, submitJob } from "../api/client";
+import { KUBE_DOWN_REASON, apiError, submitJob } from "../api/client";
+import { needsKubernetes, volumeActions } from "../lib/volumeActions";
+import { useUi } from "../store/ui";
 import { EmptyState } from "../graphics";
 import "./Snapshots.css";
 
@@ -25,6 +27,25 @@ export default function Snapshots() {
   const inv = useInvalidate();
   const refetch = () => inv("snapshots", "volumes");
   const [modal, setModal] = useState<{ s: StorageSnapshot; kind: string } | null>(null);
+  const [creating, setCreating] = useState(false);
+  const roleLevel = useUi((s) => s.roleLevel);
+  const kubeDown = useKubeUnavailable();
+  const { data: volumes } = useVolumes();
+  // The same rule as the Volumes page's Snapshot button, so both offer the same volumes.
+  const snapshottable = (volumes || []).filter(
+    (v) => volumeActions(v, roleLevel).snapshot && !(kubeDown && needsKubernetes(v)),
+  );
+  const newSnapshot = (
+    <button
+      type="button"
+      className="at-btn primary"
+      onClick={() => setCreating(true)}
+      disabled={!snapshottable.length}
+      title={snapshottable.length ? undefined : kubeDown ? KUBE_DOWN_REASON : "No volume here can be snapshotted."}
+    >
+      New snapshot
+    </button>
+  );
   const [picked, setPicked] = useState<Set<string>>(new Set());
   // A selection never outlives its page: "Delete selected" must only count rows that are on screen.
   const setOffset = (n: number) => {
@@ -62,20 +83,14 @@ export default function Snapshots() {
             : "Loading snapshots…"
           : n
             ? `${n} point-in-time ${n === 1 ? "copy" : "copies"}. Clone or restore one into a new volume.`
-            : "No snapshots yet. Take one from the Volumes page."
+            : "No snapshots yet."
       }
-      actions={
-        !n ? (
-          <button type="button" className="at-btn" onClick={() => nav("/volumes")}>
-            Volumes
-          </button>
-        ) : undefined
-      }
+      actions={newSnapshot}
     >
       {data && !data.length ? (
         <div className="at-panel">
           <EmptyState art="snapshot" title="No snapshots yet" description="A snapshot is a point-in-time copy of a volume.">
-            <button type="button" className="at-btn primary" onClick={() => nav("/volumes")}>
+            <button type="button" className="at-btn" onClick={() => nav("/volumes")}>
               Open Volumes
             </button>
           </EmptyState>
@@ -145,6 +160,31 @@ export default function Snapshots() {
               </Button>
             </>
           )}
+        />
+      )}
+      {creating && (
+        <FormModal
+          open
+          onClose={() => setCreating(false)}
+          title="New snapshot"
+          submitLabel="Snapshot"
+          fields={[
+            {
+              name: "volume",
+              label: "Volume",
+              options: snapshottable.map((v) => ({ value: v.id, label: v.pvc_name ? `${v.name} (${v.pvc_name})` : v.name })),
+            },
+            {
+              name: "name",
+              label: "Snapshot name (optional)",
+              optional: true,
+              pattern: /^[a-zA-Z0-9_.-]+$/,
+              hint: "Letters, digits, dot, dash, underscore only. Leave blank to auto-generate.",
+            },
+          ]}
+          onSubmit={(v) =>
+            submitJob("post", `/volumes/${v.volume}/snapshots`, { name: v.name || undefined }, "snapshot", refetch)
+          }
         />
       )}
       {modal && (
