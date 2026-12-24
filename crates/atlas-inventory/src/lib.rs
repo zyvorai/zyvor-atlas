@@ -30,6 +30,7 @@ pub mod databridge;
 pub mod dr;
 pub mod events;
 pub mod jobs;
+pub mod kv_cache;
 pub mod leader;
 pub mod mcp_confirm;
 pub mod metrics;
@@ -473,6 +474,84 @@ pub async fn set_volume_state(pool: &AnyPool, id: &str, state: &str) -> Result<(
 /// before the deletion.
 const TOMBSTONE_SECS: i64 = 86_400;
 
+/// Record why a volume is not ready yet (`metadata.status_reason`), or clear it with `None`.
+pub async fn set_volume_status_reason(
+    pool: &AnyPool,
+    id: &str,
+    reason: Option<&str>,
+) -> Result<()> {
+    let current: Option<String> =
+        sqlx::query_scalar("SELECT metadata FROM storage_volumes WHERE id=$1")
+            .bind(id)
+            .fetch_optional(pool)
+            .await?;
+    let mut metadata: serde_json::Value = current
+        .as_deref()
+        .and_then(|s| serde_json::from_str(s).ok())
+        .unwrap_or_else(|| serde_json::json!({}));
+    if !metadata.is_object() {
+        metadata = serde_json::json!({});
+    }
+    match reason {
+        Some(r) => metadata["status_reason"] = serde_json::Value::from(r),
+        None => {
+            if let Some(o) = metadata.as_object_mut() {
+                o.remove("status_reason");
+            }
+        }
+    }
+    sqlx::query("UPDATE storage_volumes SET metadata=$1 WHERE id=$2")
+        .bind(metadata.to_string())
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Why a volume is not ready, if recorded.
+pub async fn volume_status_reason(pool: &AnyPool, id: &str) -> Result<Option<String>> {
+    let metadata: Option<String> =
+        sqlx::query_scalar("SELECT metadata FROM storage_volumes WHERE id=$1")
+            .bind(id)
+            .fetch_optional(pool)
+            .await?;
+    Ok(metadata
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .and_then(|m| m["status_reason"].as_str().map(str::to_string)))
+}
+
+/// Name the backend resource of a volume that has just been provisioned, folding in a row
+/// discovery already made for that resource.
+pub async fn set_volume_native_id(pool: &AnyPool, id: &str, native: &str) -> Result<()> {
+    let other: Option<String> = sqlx::query_scalar(
+        "SELECT id FROM storage_volumes WHERE backend_native_id = $1 AND id != $2",
+    )
+    .bind(native)
+    .bind(id)
+    .fetch_optional(pool)
+    .await?;
+    if let Some(other) = other {
+        return rename_volume_id(pool, &other, id, native).await;
+    }
+    sqlx::query("UPDATE storage_volumes SET backend_native_id=$1, updated_at=$2 WHERE id=$3")
+        .bind(native)
+        .bind(now_rfc3339(chrono::Utc::now()))
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Update just the health of a volume.
+pub async fn set_volume_health(pool: &AnyPool, id: &str, health: Health) -> Result<()> {
+    sqlx::query("UPDATE storage_volumes SET health=$1 WHERE id=$2")
+        .bind(health_str(health))
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 /// Delete a volume row (after the backend resource is gone). Leaves a tombstone so that a
 /// discovery pass which listed the backend before the deletion cannot re-insert the volume.
 pub async fn delete_volume_row(pool: &AnyPool, id: &str) -> Result<()> {
@@ -562,6 +641,13 @@ pub async fn rename_volume_id(
         return Ok(());
     }
     let mut tx = pool.begin().await?;
+    // The target row can already exist: a claim-backed volume is recorded before its image is
+    // known, and discovery may record that image under its own id first. That row is kept and the
+    // duplicate folded into it.
+    let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM storage_volumes WHERE id = $1")
+        .bind(new_id)
+        .fetch_one(&mut *tx)
+        .await?;
     sqlx::query("UPDATE storage_volumes SET backend_native_id = NULL WHERE id = $1")
         .bind(old_id)
         .execute(&mut *tx)
@@ -569,7 +655,7 @@ pub async fn rename_volume_id(
     // updated_at is stamped fresh (not copied) so the renamed row isn't immediately eligible for
     // upsert_discovery's stale-volume pruning, which compares updated_at against the time the
     // current discovery pass started listing.
-    sqlx::query(
+    let copy = sqlx::query(
         "INSERT INTO storage_volumes
             (id, tenant_id, backend_id, cluster_id, pool_id, name, kind, backend_native_id,
              size_bytes, used_bytes, state, health, policy_id, encryption_state,
@@ -583,9 +669,17 @@ pub async fn rename_volume_id(
     .bind(new_id)
     .bind(new_backend_native_id)
     .bind(old_id)
-    .bind(now_rfc3339(chrono::Utc::now()))
-    .execute(&mut *tx)
-    .await?;
+    .bind(now_rfc3339(chrono::Utc::now()));
+    if exists == 0 {
+        copy.execute(&mut *tx).await?;
+    } else {
+        sqlx::query("UPDATE storage_volumes SET backend_native_id=$1, updated_at=$2 WHERE id=$3")
+            .bind(new_backend_native_id)
+            .bind(now_rfc3339(chrono::Utc::now()))
+            .bind(new_id)
+            .execute(&mut *tx)
+            .await?;
+    }
     sqlx::query("UPDATE storage_snapshots SET volume_id=$1 WHERE volume_id=$2")
         .bind(new_id)
         .bind(old_id)
@@ -876,6 +970,8 @@ pub async fn upsert_discovery_since(
         let pruned = sqlx::query(
             "DELETE FROM storage_volumes
               WHERE backend_id = $1 AND kind = 'block' AND updated_at < $2
+                -- A claim still waiting to bind has no image to list yet.
+                AND NOT (state = 'creating' AND COALESCE(backend_native_id, '') LIKE 'pvc/%')
                 AND id NOT IN (
                     SELECT storage_resource_id FROM product_bindings WHERE storage_resource_type = 'volume'
                 )

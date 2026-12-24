@@ -437,6 +437,11 @@ export default function Volumes() {
                         <Badge kind={stateKind(v.state)} dot>
                           {v.state}
                         </Badge>
+                        {v.state_reason && (
+                          <span className="vl-reason" title={v.state_reason}>
+                            {v.state_reason}
+                          </span>
+                        )}
                       </td>
                       <td className="mono">{v.storage_class_name || "—"}</td>
                       <td className="mono vl-dim">
@@ -667,6 +672,7 @@ function VolumeDrawer({ vol, onClose, refetch }: { vol: StorageVolume | null; on
           <Kv k="Size" v={noSizeLimit(vol) ? "No limit" : fmtBytes(vol.size_bytes)} />
           <Kv k="Used" v={vol.used_bytes != null ? fmtBytes(vol.used_bytes) : "—"} />
           <Kv k="State" v={vol.state} />
+          {vol.state_reason && <Kv k="Reason" v={vol.state_reason} />}
           <Kv k="Class" v={vol.storage_class_name || "—"} mono />
           <Kv k="Namespace" v={vol.kubernetes_namespace || "—"} />
           <Kv k="PVC" v={vol.pvc_name || "—"} mono />

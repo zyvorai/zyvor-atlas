@@ -22,3 +22,21 @@ fn gateway_cluster_roles_can_read_persistent_volumes() {
         assert!(manifest.contains(rule), "{name}");
     }
 }
+
+/// `pvc_pending_reason` lists events.
+#[test]
+fn gateway_cluster_roles_can_read_events() {
+    for (name, manifest) in [
+        (
+            "deploy/helm/atlas/templates/clusterrole.yaml",
+            include_str!("../../../deploy/helm/atlas/templates/clusterrole.yaml"),
+        ),
+        (
+            "deploy/k8s/atlas-gateway.yaml",
+            include_str!("../../../deploy/k8s/atlas-gateway.yaml"),
+        ),
+    ] {
+        let rule = "    resources: [\"events\"]\n    verbs: [\"get\", \"list\"]\n";
+        assert!(manifest.contains(rule), "{name}");
+    }
+}

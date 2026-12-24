@@ -74,6 +74,11 @@ pub async fn set_bound(
 }
 
 pub async fn delete_bucket_row(pool: &AnyPool, id: &str) -> Result<()> {
+    // A KV-cache location means nothing without its bucket.
+    sqlx::query("DELETE FROM kv_cache_locations WHERE bucket_id=$1")
+        .bind(id)
+        .execute(pool)
+        .await?;
     sqlx::query("DELETE FROM storage_buckets WHERE id=$1")
         .bind(id)
         .execute(pool)

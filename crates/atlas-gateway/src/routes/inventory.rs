@@ -330,7 +330,22 @@ pub(crate) async fn list_volumes(
         page.offset_or_zero(),
     )
     .await?;
-    Ok(super::util::counted_json(vols, total))
+    let mut items = Vec::with_capacity(vols.len());
+    for v in &vols {
+        items.push(with_state_reason(&s, v).await?);
+    }
+    Ok(super::util::counted_json(items, total))
+}
+
+/// The volume as JSON, with `state_reason` when it is not ready and the reason is known.
+async fn with_state_reason(s: &AppState, v: &atlas_api_types::StorageVolume) -> AppResult<Value> {
+    let mut out = json!(v);
+    if matches!(v.state.as_str(), "creating" | "failed") {
+        if let Some(reason) = atlas_inventory::volume_status_reason(&s.pool, &v.id).await? {
+            out["state_reason"] = json!(reason);
+        }
+    }
+    Ok(out)
 }
 
 /// `GET /volumes.csv[?state=&tenant=&backend=&kind=]` — the volume inventory as a downloadable CSV
@@ -425,7 +440,7 @@ pub(crate) async fn get_volume(
         &resource_tenant,
         format!("volume {id}"),
     )?;
-    Ok(Json(json!(v)))
+    Ok(Json(with_state_reason(&s, &v).await?))
 }
 // ---- live Kubernetes ----
 

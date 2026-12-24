@@ -99,3 +99,51 @@ describe("Snapshots create", () => {
     expect(await screen.findByRole("button", { name: "New snapshot" })).toBeDisabled();
   });
 });
+
+describe("Snapshots clone and restore", () => {
+  beforeEach(() => stubFetch());
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  const claim = { id: "vol_1", name: "data", kind: "block", state: "available", pvc_name: "data-0", kubernetes_namespace: "db" };
+
+  async function open(action: "Clone" | "Restore", volumeId: string, volumes: object[]) {
+    const snapshot = { id: "snap_1", name: "nightly", volume_id: volumeId, state: "available", protected: false };
+    vi.spyOn(http, "get").mockImplementation(((u: string) =>
+      Promise.resolve({ data: u.startsWith("/volumes") ? volumes : u.startsWith("/snapshots") ? [snapshot] : [] })) as never);
+    const send = vi.spyOn(http, "request").mockResolvedValue({ data: {} } as never);
+    renderView(<Snapshots />);
+    // Volumes are loaded once "New snapshot" knows whether it has anything to offer.
+    if (volumes.length) await waitFor(() => expect(screen.getByRole("button", { name: "New snapshot" })).toBeEnabled());
+    fireEvent.click(await screen.findByRole("button", { name: action }));
+    fireEvent.change(await screen.findByRole("textbox", { name: "New volume name" }), { target: { value: "copy" } });
+    return send;
+  }
+  // The row has a button of the same name; the dialog's submit is the last one.
+  const submitDialog = (name: string) => fireEvent.click(screen.getAllByRole("button", { name }).at(-1)!);
+
+  it.each(["Clone", "Restore"] as const)("%s leaves a claim's namespace to the gateway", async (action) => {
+    const send = await open(action, "vol_1", [claim]);
+    expect(screen.queryByRole("textbox", { name: /Namespace/ })).not.toBeInTheDocument();
+    expect(screen.getByText(/The source volume is not changed/)).toBeInTheDocument();
+    submitDialog(action);
+    await waitFor(() => expect(send).toHaveBeenCalled());
+    expect(send.mock.calls[0][0]).toMatchObject({ method: "post", url: `/snapshots/snap_1/${action.toLowerCase()}` });
+    expect((send.mock.calls[0][0] as { data: unknown }).data).toEqual({ name: "copy" });
+  });
+
+  it("asks for a namespace only when the source has none to give", async () => {
+    const send = await open("Restore", "vol_gone", []);
+    fireEvent.change(screen.getByRole("textbox", { name: "Namespace (optional)" }), { target: { value: "apps" } });
+    submitDialog("Restore");
+    await waitFor(() => expect(send).toHaveBeenCalled());
+    expect((send.mock.calls[0][0] as { data: unknown }).data).toEqual({ name: "copy", namespace: "apps" });
+  });
+
+  it("does not ask for a namespace for a native volume", async () => {
+    await open("Clone", "vol_native_1", []);
+    expect(screen.queryByRole("textbox", { name: /Namespace/ })).not.toBeInTheDocument();
+  });
+});

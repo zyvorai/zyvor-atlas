@@ -10,10 +10,12 @@ const isNative = (v: StorageVolume) => v.id.startsWith("vol_native_");
  *  native filesystems have no size to expand, and only an admin deletes. */
 export function volumeActions(v: StorageVolume, roleLevel: number) {
   const claim = !!(v.pvc_name && v.kubernetes_namespace);
+  // Nothing to copy or grow until the claim has bound; it can still be deleted.
+  const ready = v.state !== "creating";
   return {
-    snapshot: isNative(v) || claim,
-    expand: isNative(v) ? v.kind === "block" : claim,
-    schedule: !!v.pvc_name,
+    snapshot: ready && (isNative(v) || claim),
+    expand: ready && (isNative(v) ? v.kind === "block" : claim),
+    schedule: ready && !!v.pvc_name,
     remove: roleLevel >= ROLE_ADMIN && (isNative(v) || claim),
   };
 }

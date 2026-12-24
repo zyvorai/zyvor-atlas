@@ -209,13 +209,19 @@ pub(crate) async fn provision_from_snapshot(
         pool_id: None,
         name: new_name.to_string(),
         kind: VolumeKind::Block,
-        backend_native_id: Some(format!("pvc/{namespace}/{new_name}")),
+        backend_native_id: Some(match k8s.resolve_rbd(namespace, new_name).await {
+            Ok(Some((pool, image))) if phase.as_deref() == Some("Bound") => {
+                format!("rbd:{pool}/{image}")
+            }
+            _ => format!("pvc/{namespace}/{new_name}"),
+        }),
         size_bytes,
         used_bytes: None,
-        state: phase
-            .clone()
-            .unwrap_or_else(|| "provisioning".into())
-            .to_lowercase(),
+        state: if phase.as_deref() == Some("Bound") {
+            "bound".into()
+        } else {
+            "creating".into()
+        },
         health: if phase.as_deref() == Some("Bound") {
             Health::Ok
         } else {

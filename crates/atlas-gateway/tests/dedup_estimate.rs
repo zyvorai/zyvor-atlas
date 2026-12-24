@@ -344,3 +344,67 @@ async fn assesses_the_changes_between_two_rbd_snapshots() {
         .unwrap();
     assert_eq!(r.status(), 400);
 }
+
+/// The changed-blocks route over the fake Ceph driver (`docs/CHANGED_BLOCKS.md`).
+#[tokio::test]
+async fn pages_the_changed_blocks_between_two_rbd_snapshots() {
+    let base = format!("http://{}/api/atlas/v1", spawn().await);
+    let c = reqwest::Client::new();
+    let vols: Value = c
+        .get(format!("{base}/volumes"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let id = vols
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["name"] == "billing-db-01-root")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let url = format!("{base}/volumes/{id}/changed-blocks");
+
+    let mut extents = Vec::new();
+    let mut start = 0u64;
+    loop {
+        let page: Value = c
+            .get(format!(
+                "{url}?from=a&to=b&max_results=2&start_offset={start}"
+            ))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(page["volume_size_bytes"], 64u64 << 22, "{page}");
+        extents.extend(page["extents"].as_array().unwrap().clone());
+        match page["next_offset"].as_u64() {
+            Some(n) => start = n,
+            None => break,
+        }
+    }
+    assert_eq!(extents.len(), 3);
+    assert_eq!(extents[1]["zeroed"], true);
+
+    let full: Value = c
+        .get(format!("{url}?to=b&whole_object=true"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(full["from"].is_null());
+    assert_eq!(full["extents"][1]["length"], 4u64 << 20);
+
+    for bad in ["from=a&to=a", "from=a&to=-b", "from=a"] {
+        let r = c.get(format!("{url}?{bad}")).send().await.unwrap();
+        assert_eq!(r.status(), 400, "{bad}");
+    }
+}

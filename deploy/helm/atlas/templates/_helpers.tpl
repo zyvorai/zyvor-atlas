@@ -89,3 +89,13 @@ podAntiAffinity:
 {{- if not .Values.oidc.clientSecretName }}{{ fail "production profile: set oidc.clientSecretName" }}{{ end }}
 {{- end }}
 {{- end -}}
+
+{{/* PriorityClass of the gateway pod; empty when none is wanted. Cluster-scoped, so the created
+     name is unique per release. */}}
+{{- define "atlas.priorityClassName" -}}
+{{- if .Values.priorityClass.name -}}
+{{- .Values.priorityClass.name -}}
+{{- else if .Values.priorityClass.create -}}
+{{- printf "%s-%s" (include "atlas.fullname" .) (include "atlas.namespace" .) -}}
+{{- end -}}
+{{- end -}}

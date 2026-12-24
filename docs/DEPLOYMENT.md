@@ -277,7 +277,8 @@ stays the default; see [HA.md](HA.md)).
 
 - **Job recovery on boot** — interrupted `running` jobs fail-safe; `queued` jobs re-enqueue.
 - **Graceful shutdown** — REST + gRPC drain on `SIGTERM` (`terminationGracePeriodSeconds: 30`).
-- **Liveness vs readiness** — `/livez` vs `/readyz` (DB + backend driver + worker heartbeats).
+- **Liveness vs readiness** — `/livez` vs `/readyz` (DB + backend driver + worker heartbeats; only the
+  database fails readiness, a down backend reports `degraded`).
 - **Self-state backup** — optional SQLite → S3/RGW via `ATLAS_STATE_BACKUP_*` (off by default).
 - **Gated rollout** — `deploy-remote.sh` checks `GET /upgrade/preflight` before rolling out (no
   HEALTH_ERR cluster / open critical alerts / in-flight jobs / lagging CDC). Rolling back across a

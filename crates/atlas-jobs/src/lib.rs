@@ -12,10 +12,12 @@
 
 mod dispatch;
 mod engine;
+mod pending;
 mod scheduler;
 mod spec;
 
 pub use engine::{recover, recover_since, JobEngine, JobEngineOptions};
+pub use pending::{reconcile_pending_volumes, spawn_pending_volume_reconciler};
 pub use scheduler::spawn_scheduler;
 pub use spec::{JobSpec, OwnerRef};
 

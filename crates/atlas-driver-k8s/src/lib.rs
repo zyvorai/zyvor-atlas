@@ -10,7 +10,7 @@
 
 use atlas_api_types::StorageClassInfo;
 use k8s_openapi::api::core::v1::{
-    ConfigMap, PersistentVolume, PersistentVolumeClaim, PersistentVolumeClaimSpec, Secret,
+    ConfigMap, Event, PersistentVolume, PersistentVolumeClaim, PersistentVolumeClaimSpec, Secret,
     TypedLocalObjectReference, VolumeResourceRequirements,
 };
 use k8s_openapi::api::storage::v1::StorageClass;
@@ -272,6 +272,36 @@ impl K8sDriver {
             Some(p) => Ok(Some(PvcSummary::from(p))),
             None => Ok(None),
         }
+    }
+
+    /// Why a PVC is not bound yet, from its events: the newest warning, else the newest event,
+    /// as `Reason: message`. `None` when Kubernetes reports none (events expire after an hour).
+    pub async fn pvc_pending_reason(
+        &self,
+        ns: &str,
+        name: &str,
+    ) -> Result<Option<String>, K8sError> {
+        let api: Api<Event> = Api::namespaced(self.client.clone(), ns);
+        let selector =
+            format!("involvedObject.kind=PersistentVolumeClaim,involvedObject.name={name}");
+        let events = api.list(&ListParams::default().fields(&selector)).await?;
+        Ok(events
+            .items
+            .into_iter()
+            .max_by_key(|e| {
+                (
+                    e.type_.as_deref() == Some("Warning"),
+                    e.last_timestamp
+                        .as_ref()
+                        .map(|t| t.0)
+                        .or_else(|| e.event_time.as_ref().map(|t| t.0))
+                        .or_else(|| e.metadata.creation_timestamp.as_ref().map(|t| t.0)),
+                )
+            })
+            .and_then(|e| match (e.reason, e.message) {
+                (Some(r), Some(m)) => Some(format!("{r}: {m}")),
+                (r, m) => r.or(m),
+            }))
     }
 
     /// Delete a PVC. A PVC that is already gone counts as deleted.

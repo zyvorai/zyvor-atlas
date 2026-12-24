@@ -13,6 +13,7 @@ pub(crate) mod ceph_nvme;
 pub(crate) mod ceph_nvmeof;
 pub(crate) mod ceph_objectstore;
 pub(crate) mod ceph_sizing;
+pub mod changed_blocks;
 pub(crate) mod databridge;
 pub(crate) mod day2;
 mod dedup;
@@ -20,6 +21,7 @@ pub(crate) mod dr;
 pub(crate) mod governance;
 mod image_import;
 pub(crate) mod inventory;
+mod kv_cache;
 mod macos;
 mod meta;
 pub mod native_health;
@@ -59,6 +61,7 @@ use day2::*;
 use dr::*;
 use governance::*;
 use inventory::*;
+use kv_cache::*;
 use macos::*;
 use meta::*;
 use object_store::*;
@@ -285,6 +288,16 @@ pub fn router(state: AppState) -> Router {
             post(rollback_rbd_image),
         )
         .route("/rbd-usage/refresh", post(refresh_rbd_usage))
+        .route("/kv-cache", get(list_kv_caches).post(create_kv_cache))
+        .route(
+            "/kv-cache/{id}",
+            get(get_kv_cache)
+                .put(update_kv_cache)
+                .delete(delete_kv_cache),
+        )
+        .route("/kv-cache/{id}/usage", get(kv_cache_usage))
+        .route("/kv-cache/{id}/hit-rate", get(kv_cache_hit_rate))
+        .route("/kv-cache/{id}/cleanup", post(kv_cache_cleanup))
         .route("/buckets/{id}/stats", get(bucket_stats))
         .route(
             "/buckets/{id}/objects",
@@ -323,6 +336,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/volumes/{id}/ransomware/block",
             get(ransomware::volume_block_ransomware),
+        )
+        .route(
+            "/volumes/{id}/changed-blocks",
+            get(changed_blocks::volume_changed_blocks),
         )
         .route("/native/reduction", get(reduction::native_reduction))
         .route("/native/health", get(native_health::native_health))
