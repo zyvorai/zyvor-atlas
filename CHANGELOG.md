@@ -9,6 +9,12 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Added (volume group snapshots) - behaviour change
+
+- `/api/atlas/v1/kubernetes/volume-group-snapshots` creates, reads and deletes Kubernetes `VolumeGroupSnapshot`s (one snapshot of every PVC a label selector matches), and `.../volume-group-snapshot-classes` lists the classes. The gateway ClusterRole gains the matching `groupsnapshot.storage.k8s.io` rules.
+- The snapshot setup now vendors external-snapshotter v8.7.0 (was v8.2.0), and creates the VolumeGroupSnapshot CRDs and the classes `zyvor-rbd-groupsnapclass` / `zyvor-cephfs-groupsnapclass` where missing. Existing CRDs and controllers are still not upgraded. The Ceph side needs `snapshotPolicy: volumeGroupSnapshot` in Rook. `snapshots.setup.groupSnapshots=false` turns it off. See `docs/SNAPSHOTS.md`.
+- Tested against stand-ins only; not yet run against a real cluster or Ceph.
+
 
 ### Added (Terraform provider)
 

@@ -70,20 +70,20 @@ fn internal(e: impl std::fmt::Display) -> AppError {
     AppError::Internal(e.to_string())
 }
 
-fn kube_error(e: K8sError) -> AppError {
+pub(super) fn kube_error(e: K8sError) -> AppError {
     match e {
         K8sError::NotFound(what) => AppError::NotFound(what),
         e => AppError::Driver(e.to_string()),
     }
 }
 
-fn kube(s: &AppState) -> AppResult<&K8sDriver> {
+pub(super) fn kube(s: &AppState) -> AppResult<&K8sDriver> {
     s.k8s
         .as_deref()
         .ok_or_else(|| AppError::Unavailable("no Kubernetes cluster is attached".into()))
 }
 
-fn refuse_reserved(s: &AppState, namespace: &str) -> AppResult<()> {
+pub(super) fn refuse_reserved(s: &AppState, namespace: &str) -> AppResult<()> {
     if namespace == s.config.rook_namespace || RESERVED_NAMESPACES.contains(&namespace) {
         return Err(AppError::Forbidden(format!(
             "namespace '{namespace}' belongs to the platform"
@@ -94,7 +94,7 @@ fn refuse_reserved(s: &AppState, namespace: &str) -> AppResult<()> {
 
 /// Reading a whole namespace needs more than provisioning a PVC does: a tenant must be listed for
 /// it in `ATLAS_TENANT_NAMESPACES`, not merely be absent from the list.
-fn tenant_owns_namespace(tenant: &str, namespace: &str, allowed: Option<&str>) -> bool {
+pub(super) fn tenant_owns_namespace(tenant: &str, namespace: &str, allowed: Option<&str>) -> bool {
     tenant == "global" || listed_namespaces(tenant, allowed).is_some_and(|l| l.contains(&namespace))
 }
 
