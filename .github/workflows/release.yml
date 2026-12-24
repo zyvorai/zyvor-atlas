@@ -66,7 +66,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - if: contains(matrix.target, 'linux')
-        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler cmake libcurl4-openssl-dev
+        run: sudo apt-get -o DPkg::Lock::Timeout=600 update && sudo apt-get -o DPkg::Lock::Timeout=600 install -y protobuf-compiler cmake libcurl4-openssl-dev
       - if: contains(matrix.target, 'darwin')
         run: brew install protobuf cmake
       # `package: atlasctl` (not just `bin: atlasctl`) matters here: without -p, cross/cargo
