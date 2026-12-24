@@ -374,6 +374,19 @@ Run the alert rules on demand (also runs every `ATLAS_MONITOR_INTERVAL_SECS`).
   crash-consistent group snapshots. `POST .../snapshots/{snap}/rollback` `{ confirm: true }` is a job (admin).
   Group snapshots are local to one cluster: rbd-mirror does not replicate them (see DR.md).
 
+## KV-cache locations
+
+A key prefix in a bound bucket that holds an inference engine's cold tier; see
+[AI_INFERENCE.md](../control-plane/ai-inference.md#managing-a-cache-location).
+
+- `GET /api/atlas/v1/kv-cache` · `GET .../{id}`.
+- `POST /api/atlas/v1/kv-cache` `{ name, bucket_id, prefix, max_bytes?, max_age_secs?, metrics_url? }` (operator; `metrics_url` needs a platform admin).
+- `PUT /api/atlas/v1/kv-cache/{id}` `{ max_bytes?, max_age_secs?, metrics_url? }` (operator).
+- `DELETE /api/atlas/v1/kv-cache/{id}` (operator) — forgets the location, keeps its objects.
+- `GET /api/atlas/v1/kv-cache/{id}/usage` — objects, bytes, what cleanup would evict.
+- `GET /api/atlas/v1/kv-cache/{id}/hit-rate` — from the engine's metrics, or `available: false`.
+- `POST /api/atlas/v1/kv-cache/{id}/cleanup` `{ apply?, max_delete? }` (operator) — dry run unless `apply` is true.
+
 ## Write path (async jobs) — slice 2
 
 All write operations enqueue a job and return **`202 Accepted`** with a `job_id`; poll

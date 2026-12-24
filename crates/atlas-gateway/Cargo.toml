@@ -55,6 +55,7 @@ jsonwebtoken = { workspace = true }
 argon2 = { workspace = true }
 openidconnect = { workspace = true }
 reqwest = { workspace = true }
+percent-encoding = "2"
 kube = { workspace = true }
 base64 = { workspace = true }
 sha2 = "0.11"

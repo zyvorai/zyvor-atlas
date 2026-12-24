@@ -39,6 +39,9 @@ pub fn worker_suffix() -> String {
     short()
 }
 
+pub fn kv_cache_id() -> String {
+    prefixed("kvc")
+}
 pub fn bucket_id() -> String {
     prefixed("bkt")
 }

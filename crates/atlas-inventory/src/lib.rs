@@ -30,6 +30,7 @@ pub mod databridge;
 pub mod dr;
 pub mod events;
 pub mod jobs;
+pub mod kv_cache;
 pub mod leader;
 pub mod mcp_confirm;
 pub mod metrics;
