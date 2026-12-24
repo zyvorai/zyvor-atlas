@@ -49,6 +49,8 @@ jobs:
           PYTHONPATH=tools python3 examples/data/end_to_end.py
       - name: License headers
         run: ./scripts/check-license-headers.sh
+      - name: Helm production profile renders and refuses unsafe values
+        run: ./scripts/check-helm-production.sh
       - name: Migrations parity (migrations/ vs migrations-postgres/)
         run: ./scripts/check-migrations-parity.sh
       - name: Migrations are immutable once committed (sqlx checksums)

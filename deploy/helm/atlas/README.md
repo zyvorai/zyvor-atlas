@@ -138,6 +138,13 @@ task periodically syncs counts through the database so replicas converge on one 
 (eventually consistent within `ATLAS_RATE_LIMIT_SYNC_SECS`, default `2`s — see `docs/HA.md`). Not a
 separate chart value; it rides `database.kind` automatically.
 
+### Production profile
+
+[`values-production.yaml`](values-production.yaml) layers over `values-release.yaml`: three replicas,
+external Postgres, OIDC, required anti-affinity, a PodDisruptionBudget and client affinity. It
+refuses to render without your OIDC settings, an external auth Secret and a pinned image tag. It has
+not been run on a real multi-node cluster; see [QUALIFICATION.md](../../../docs/QUALIFICATION.md).
+
 ## Upgrading and rolling back
 
 Before upgrading from 0.13.4 or earlier, read

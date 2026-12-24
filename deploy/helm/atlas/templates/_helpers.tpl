@@ -60,6 +60,36 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- default (printf "%s-tls" (include "atlas.fullname" .)) .Values.service.https.secretName -}}
 {{- end }}
 
+{{/* One gateway pod per topology domain (values podAntiAffinity). */}}
+{{- define "atlas.podAntiAffinity" -}}
+{{- $term := dict "topologyKey" .Values.podAntiAffinity.topologyKey "labelSelector" (dict "matchLabels" (dict "app" (include "atlas.fullname" .))) -}}
+{{- if eq .Values.podAntiAffinity.type "required" -}}
+podAntiAffinity:
+  requiredDuringSchedulingIgnoredDuringExecution:
+    {{- toYaml (list $term) | nindent 4 }}
+{{- else if eq .Values.podAntiAffinity.type "preferred" -}}
+podAntiAffinity:
+  preferredDuringSchedulingIgnoredDuringExecution:
+    {{- toYaml (list (dict "weight" 100 "podAffinityTerm" $term)) | nindent 4 }}
+{{- else -}}
+{{- fail "podAntiAffinity.type must be required or preferred" -}}
+{{- end -}}
+{{- end -}}
+
+{{/* Values a production profile must not be rendered without. */}}
+{{- define "atlas.validateProduction" -}}
+{{- if ne .Values.database.kind "postgres" }}{{ fail "production profile: database.kind must be postgres" }}{{ end }}
+{{- if not .Values.database.existingSecret }}{{ fail "production profile: set database.existingSecret to a Secret holding the Postgres URL" }}{{ end }}
+{{- if .Values.auth.createSecret }}{{ fail "production profile: auth.createSecret must be false; create the auth Secret yourself" }}{{ end }}
+{{- if has (toString .Values.image.tag) (list "dev" "latest") }}{{ fail "production profile: pin an immutable image.tag (add -f values-release.yaml)" }}{{ end }}
+{{- if .Values.oidc.enabled }}
+{{- if not (hasPrefix "https://" .Values.oidc.issuerUrl) }}{{ fail "production profile: set oidc.issuerUrl to your identity provider's https issuer" }}{{ end }}
+{{- if not (hasPrefix "https://" .Values.oidc.redirectUrl) }}{{ fail "production profile: set oidc.redirectUrl to https://<your host>/api/atlas/v1/auth/oidc/callback" }}{{ end }}
+{{- if not .Values.oidc.clientId }}{{ fail "production profile: set oidc.clientId" }}{{ end }}
+{{- if not .Values.oidc.clientSecretName }}{{ fail "production profile: set oidc.clientSecretName" }}{{ end }}
+{{- end }}
+{{- end -}}
+
 {{/* PriorityClass of the gateway pod; empty when none is wanted. Cluster-scoped, so the created
      name is unique per release. */}}
 {{- define "atlas.priorityClassName" -}}

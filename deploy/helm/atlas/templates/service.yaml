@@ -17,6 +17,9 @@ spec:
   type: {{ $svcType }}
   selector:
     app: {{ include "atlas.fullname" . }}
+  {{- with .Values.service.sessionAffinity }}
+  sessionAffinity: {{ . }}
+  {{- end }}
   ports:
     - name: http
       port: {{ .Values.service.httpPort }}
@@ -53,6 +56,9 @@ spec:
   type: {{ .Values.service.type }}
   selector:
     app: {{ include "atlas.fullname" . }}
+  {{- with .Values.service.sessionAffinity }}
+  sessionAffinity: {{ . }}
+  {{- end }}
   ports:
     - name: https
       port: {{ .Values.service.https.port }}
