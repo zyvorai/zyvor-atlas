@@ -272,6 +272,43 @@ impl StorageDriver for FakeCephDriver {
         Ok(sample)
     }
 
+    /// Fixed extents, paged by the real code: without `from` the allocated ones, with it a
+    /// changed subset including a discard.
+    async fn changed_extents(
+        &self,
+        native_volume_id: &str,
+        from_snap: Option<&str>,
+        to_snap: &str,
+        opts: atlas_api_types::BlockExtentOptions,
+    ) -> Result<atlas_api_types::BlockExtentPage, DriverError> {
+        let (pool, image) = crate::cmd::parse_rbd_native_id(native_volume_id)?;
+        crate::changes::check_extent_snaps(from_snap, to_snap)?;
+        if !self
+            .list_volumes(&pool)
+            .await?
+            .iter()
+            .any(|v| v.name == image)
+        {
+            return Err(DriverError::Backend(format!(
+                "not found: rbd image {pool}/{image}"
+            )));
+        }
+        const OBJECT: u64 = 4 << 20;
+        let listed: &[(u64, u64, bool)] = match from_snap {
+            None => &[(0, OBJECT, false), (2, 8192, false), (5, OBJECT, false)],
+            Some(_) => &[(2, 4096, false), (5, OBJECT, true), (9, 4096, false)],
+        };
+        let extents = listed
+            .iter()
+            .map(|&(object, length, zeroed)| atlas_api_types::BlockExtent {
+                offset: object * OBJECT,
+                length: if opts.whole_object { OBJECT } else { length },
+                zeroed,
+            })
+            .collect();
+        crate::changes::page_extents(extents, 64 * OBJECT, opts)
+    }
+
     fn is_fixture(&self) -> bool {
         true
     }
