@@ -28,7 +28,7 @@ running on Postgres in the same binary.
 | **`migrations-postgres/`** | Postgres dialect of `migrations/`, kept 1:1 in lockstep (`scripts/check-migrations-parity.sh`, wired into CI — fails the build if the two directories' migration numbers ever diverge, which happened silently twice before this check existed). |
 | **`atlas_inventory::connect()`/`migrate()`** | One function each, no feature flag. `connect()` uses `sqlx::any::install_default_drivers()` + `AnyPoolOptions`, auto-detecting SQLite vs Postgres from the URL scheme; SQLite-only pragmas (WAL, `foreign_keys`, `busy_timeout`, `synchronous`) apply via an `after_connect` hook, skipped for Postgres. `migrate()` scheme-dispatches to `migrations/` or `migrations-postgres/`. |
 | **Query portability cleanup** | All ~250 `sqlx::query` call sites across `atlas-inventory`/`atlas-jobs`/`atlas-monitor`/`atlas-gateway`/`atlas-databridge` (the DataBridge control-plane tables, not customer source-DB connections) use `$N` placeholders (both backends' drivers accept these identically — confirmed live, `sqlx::Any` does zero placeholder rewriting itself). `strftime('now', ...)` (~80 sites) replaced with a Rust-bound `chrono` timestamp via `now_rfc3339()`; `INSERT OR IGNORE` → `ON CONFLICT DO NOTHING`; SQLite's `COLLATE NOCASE` → `lower(x) = lower($N)` (with a matching expression index in both migration directories); SQLite's 2-argument scalar `MAX(a, b)` (Postgres's `MAX()` is aggregate-only) → `CASE WHEN a > b THEN a ELSE b END`. |
-| **State backup** | `spawn_state_backup` branches on backend: SQLite keeps `VACUUM INTO`; Postgres shells out to `pg_dump --format=custom` (mirrors the existing pattern of shelling out to the `ceph`/`rbd` CLI — the gateway image needs `pg_dump` on `PATH` when `ATLAS_DATABASE_URL` is a Postgres URL). |
+| **State backup** | `spawn_state_backup` branches on backend: SQLite keeps `VACUUM INTO`; Postgres shells out to `pg_dump --format=custom` (mirrors the existing pattern of shelling out to the `ceph`/`rbd` CLI). `Dockerfile` and `Dockerfile.ceph` install the client; see [pg_dump in the images](#pg_dump-in-the-images). |
 | **Live-verified against a real Postgres** | `crates/atlas-inventory/tests/postgres_live.rs` (`#[ignore]`, needs `DATABASE_URL`) exercises connect+migrate+schema parity, the job-claim/reclaim/retry state machine in `jobs.rs` (where the `MAX(a,b)` bug was actually found), and `users.rs`'s case-insensitive username lookup — not just that the code compiles against Postgres. Run via `./scripts/smoke-postgres-ha.sh --migrate`. |
 | **Helm chart `database.kind`** | `deploy/helm/atlas/values.yaml`'s new `database.kind: sqlite\|postgres` (+ `database.existingSecret`/`secretKey`) switches `templates/deployment.yaml`/`pvc.yaml` between the default single-replica shape (local PVC, `Recreate`) and a Postgres-backed one (`ATLAS_DATABASE_URL` from a Secret, no PVC rendered, `RollingUpdate`, `replicaCount` free to raise). See `deploy/helm/atlas/README.md`'s "Multi-replica (Postgres-backed) deployment". |
 | **Dual-backend CI (`postgres-test` job)** | `crates/atlas-gateway/tests/common/mod.rs`'s `fresh_database_url()` makes every existing integration test backend-agnostic: unchanged by default (a throwaway SQLite temp file, same as before), or — when `ATLAS_TEST_DATABASE_URL` is set to an admin Postgres connection string — a freshly `CREATE DATABASE`'d Postgres database per test (real per-test isolation, not a shared/schema-scoped DB). `.github/workflows/ci.yml`'s `postgres-test` job runs the full ~200-test `atlas-gateway` suite a second time against a `postgres:16` service container this way, plus `atlas-inventory`'s `postgres_live.rs` tests. This is what actually found the four bugs below — they were real, previously undiscovered schema/query gaps, not migration-process risk. |
@@ -66,6 +66,49 @@ Remaining for a full multi-replica cutover (one Phase C item):
 
 Nothing else on this list — cross-replica rate limiting (see "Cross-replica rate limiting" above)
 was the last code-level gap.
+
+## Production profile
+
+`deploy/helm/atlas/values-production.yaml` renders three replicas against an external Postgres with
+required pod anti-affinity, a PodDisruptionBudget, OIDC and client affinity on the Service. With it,
+`atlasctl doctor` adds checks for unsafe production settings. To check your own cluster, see
+[QUALIFICATION.md](https://github.com/zyvorai/zyvor-atlas/blob/main/docs/QUALIFICATION.md). **Rendered in CI only:** not run on a real HA Postgres,
+identity provider or multi-node cluster.
+
+### Postgres TLS
+
+The gateway uses rustls. The database URL chooses the mode:
+
+| `sslmode` | Encrypted | Server verified |
+|---|---|---|
+| unset or `prefer` | only if the server offers TLS | no |
+| `require` | yes | no |
+| `verify-ca` | yes | certificate chain |
+| `verify-full` | yes | chain and host name (use this) |
+
+Certificates are checked against the system trust store plus `sslrootcert` (or `PGSSLROOTCERT`). For
+a private CA with Helm, put it in a Secret under `ca.crt` and set `database.caSecretName`. TLS 1.2 is
+the minimum. `atlasctl doctor` warns unless the mode is `verify-ca` or `verify-full`. A unit test
+checks that the client starts a TLS handshake; **no connection to a TLS-enabled Postgres has been
+verified**.
+
+### SSO across replicas
+
+A login in progress is a row in `oidc_pending_logins` (migration 0052): the SHA-256 of the `state`,
+the nonce and the PKCE verifier. It expires after 10 minutes and the callback that uses it deletes
+it, so any replica can finish a login and only once. Expiry uses the gateways' clocks, so keep them
+synchronised. During a rolling upgrade from a release that kept logins in memory, a login that
+crosses old and new pods fails and has to be started again. Tested with two gateways sharing SQLite
+and a stand-in identity provider; **not verified with a real identity provider or separate pods**.
+
+### pg_dump in the images
+
+`Dockerfile` and `Dockerfile.ceph` install `postgresql-client-18` from the PostgreSQL apt repository.
+`pg_dump` refuses a server with a newer major than its own, so 18 covers servers up to 18; for a
+newer server, or to restore into an older one, build with `--build-arg POSTGRES_CLIENT_MAJOR=<major>`
+(a dump is only certain to restore into the same major as `pg_dump` or newer). `pg_dump` gets the
+same database URL as the gateway. **The image build and a backup and restore with it have not been
+verified.**
 
 ## MCP call budgets
 

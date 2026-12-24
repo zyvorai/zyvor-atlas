@@ -20,7 +20,8 @@ fake-first tested + CI-green; where a capability needs real infra to fully verif
   (never stuck), `queued`/`pending` jobs re-enqueued. Opt-in bounded retry per job.
 - **Graceful shutdown**: `SIGTERM` drains in-flight REST + gRPC before exit (`terminationGracePeriodSeconds: 30`).
 - **Probes**: `GET /livez` (liveness → restart) vs `GET /readyz` (deep: DB + real driver probe + worker
-  heartbeats → depool). Wire k8s livenessProbe→`/livez`, readinessProbe→`/readyz`.
+  heartbeats). Only an unreadable database fails `/readyz` (503, depool); a failed driver probe
+  answers 200 `"status":"degraded"`, so alert on that field, not on the status code. Wire k8s livenessProbe→`/livez`, readinessProbe→`/readyz`.
 - **Self-state backup**: `ATLAS_STATE_BACKUP_SECS` + `_ENDPOINT`/`_BUCKET`/`_ACCESS_KEY`/`_SECRET_KEY`
   (`_KEEP`, default 24) → `VACUUM INTO` snapshots of the control-plane DB to S3/RGW. Off by default.
 - **HA**: a DB leader lease (`leader_lease`) gates the periodic workers so only one replica schedules.
@@ -117,6 +118,9 @@ revoked since the backup.
   On a host deployed with `deploy-remote.sh`, run it there from `~/.deployment/atlas`, and keep the
   file outside that directory (the next deploy deletes what it does not know).
 - **Postgres**: `pg_dump --format=custom --file atlas-pre-upgrade.dump "$ATLAS_DATABASE_URL"`.
+  Use a `pg_dump`/`pg_restore` of your server's major version: a dump from a newer client may not
+  restore into an older server. The gateway images carry version 18 ([HA.md](./ha.md#pg_dump-in-the-images)),
+  which also matters for restoring a self-state backup.
 
 The optional self-state backup (`ATLAS_STATE_BACKUP_*`) also works if one of its objects predates
 the upgrade: for SQLite, save it as `atlas.db` and wrap it with `tar -cf backup.tar atlas.db`.

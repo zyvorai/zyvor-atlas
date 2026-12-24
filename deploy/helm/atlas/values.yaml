@@ -34,6 +34,11 @@ database:
   # deploy/postgres-lab/ for a throwaway lab instance.
   existingSecret: ""
   secretKey: database-url
+  # Only used when kind: postgres. A Secret with the CA that signed the Postgres server certificate
+  # (key `caSecretKey`), for a CA outside the system trust store. Sets PGSSLROOTCERT; the URL still
+  # chooses the mode (use sslmode=verify-full).
+  caSecretName: ""
+  caSecretKey: ca.crt
 
 resources:
   requests:

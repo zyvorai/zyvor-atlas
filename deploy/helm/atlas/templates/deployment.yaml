@@ -128,6 +128,10 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.database.existingSecret }}
                   key: {{ .Values.database.secretKey }}
+            {{- if .Values.database.caSecretName }}
+            - name: PGSSLROOTCERT
+              value: "/etc/atlas-postgres-ca/{{ .Values.database.caSecretKey }}"
+            {{- end }}
             {{- else }}
             - name: ATLAS_DATABASE_URL
               value: "sqlite:///var/lib/atlas/atlas.db?mode=rwc"
@@ -397,6 +401,11 @@ spec:
               mountPath: /etc/atlas-tls
               readOnly: true
             {{- end }}
+            {{- if and (eq .Values.database.kind "postgres") .Values.database.caSecretName }}
+            - name: postgres-ca
+              mountPath: /etc/atlas-postgres-ca
+              readOnly: true
+            {{- end }}
             {{- if .Values.s3.caSecretName }}
             - name: s3-ca
               mountPath: /etc/atlas-s3-ca
@@ -436,6 +445,11 @@ spec:
         - name: tls
           secret:
             secretName: {{ include "atlas.tlsSecretName" . }}
+        {{- end }}
+        {{- if and (eq .Values.database.kind "postgres") .Values.database.caSecretName }}
+        - name: postgres-ca
+          secret:
+            secretName: {{ .Values.database.caSecretName }}
         {{- end }}
         {{- if .Values.s3.caSecretName }}
         - name: s3-ca

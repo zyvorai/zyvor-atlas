@@ -304,3 +304,21 @@ async fn console_users_reject_case_variant_duplicates() {
         .await;
     pool.close().await;
 }
+
+/// SSO logins shared between replicas (`migrations-postgres/0052`): single use and expiry.
+#[tokio::test]
+#[ignore]
+async fn oidc_logins_are_single_use_on_postgres() {
+    use atlas_inventory::oidc_logins::{stash, take, PendingLogin};
+    let url = lab_database_url();
+    let pool = atlas_inventory::connect(&url).await.unwrap();
+    atlas_inventory::migrate(&pool, &url).await.unwrap();
+    let login = PendingLogin {
+        nonce: "n".into(),
+        pkce_verifier: "v".into(),
+    };
+    let key = format!("live-{}", std::process::id());
+    stash(&pool, &key, &login, 100, 700).await.unwrap();
+    assert_eq!(take(&pool, &key, 200).await.unwrap(), Some(login));
+    assert_eq!(take(&pool, &key, 200).await.unwrap(), None);
+}

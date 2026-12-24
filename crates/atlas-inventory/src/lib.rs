@@ -34,6 +34,7 @@ pub mod kv_cache;
 pub mod leader;
 pub mod mcp_confirm;
 pub mod metrics;
+pub mod oidc_logins;
 pub mod owners;
 pub mod proposals;
 pub mod protection;
@@ -54,6 +55,20 @@ pub mod workspaces;
 pub fn is_postgres_url(database_url: &str) -> bool {
     let lower = database_url.to_ascii_lowercase();
     lower.starts_with("postgres://") || lower.starts_with("postgresql://")
+}
+
+/// The `sslmode` a Postgres connection will use, lowercased: the URL's `sslmode`/`ssl-mode` parameter
+/// (the last one wins), else `env_mode` (`PGSSLMODE`). `None` means the default, `prefer`.
+pub fn postgres_sslmode(database_url: &str, env_mode: Option<&str>) -> Option<String> {
+    let query = database_url.split_once('?').map_or("", |(_, q)| q);
+    query
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .filter(|(key, _)| matches!(*key, "sslmode" | "ssl-mode"))
+        .map(|(_, value)| value)
+        .next_back()
+        .or(env_mode)
+        .map(str::to_ascii_lowercase)
 }
 
 /// Open a backend-agnostic pool (SQLite or Postgres, chosen by `database_url`'s scheme) via

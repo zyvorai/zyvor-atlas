@@ -48,10 +48,21 @@ FROM docker.io/library/debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca0
 # Oracle Instant Client (Basic Lite) + libaio provide libclntsh.so, which ODPI-C dlopens at runtime
 # for the DataBridge `oracle` connector; freely redistributable. The URL is a build ARG so air-gapped
 # builds can point at an internal mirror, e.g. --build-arg ORACLE_IC_URL=https://mirror.corp/…zip
+# pg_dump/pg_restore for the Postgres state backup (docs/HA.md), from the PostgreSQL apt repository:
+# Debian bookworm only ships 15, and pg_dump refuses a server newer than itself. A dump is only
+# certain to restore into the same major or newer, so build with the server's major to restore into it:
+# --build-arg POSTGRES_CLIENT_MAJOR=16
+ARG POSTGRES_CLIENT_MAJOR=18
+ARG PGDG_APT_URL=https://apt.postgresql.org/pub/repos/apt
+ARG PGDG_KEY_URL=https://www.postgresql.org/media/keys/ACCC4CF8.asc
 ARG ORACLE_IC_URL=https://download.oracle.com/otn_software/linux/instantclient/2113000/instantclient-basiclite-linux.x64-21.13.0.0.0dbru.zip
 RUN echo "deb http://deb.debian.org/debian bookworm contrib" >> /etc/apt/sources.list \
     && apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl unzip libaio1 zfsutils-linux util-linux xfsprogs libcap2-bin \
+    && curl -fsSL -o /usr/share/keyrings/pgdg.asc "$PGDG_KEY_URL" \
+    && echo "deb [signed-by=/usr/share/keyrings/pgdg.asc] $PGDG_APT_URL bookworm-pgdg main" > /etc/apt/sources.list.d/pgdg.list \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends "postgresql-client-$POSTGRES_CLIENT_MAJOR" \
     && for bin in /usr/sbin/wipefs /usr/sbin/zpool /usr/sbin/zfs /usr/bin/lsblk /usr/bin/findmnt /usr/sbin/blockdev; do \
          setcap cap_dac_override,cap_sys_admin=ep "$bin"; \
        done \
@@ -62,6 +73,8 @@ RUN echo "deb http://deb.debian.org/debian bookworm contrib" >> /etc/apt/sources
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --uid 10001 --home /var/lib/atlas atlas \
     && mkdir -p /var/lib/atlas && chown atlas:atlas /var/lib/atlas
+# The real binaries, not Debian's pg_wrapper.
+ENV PATH=/usr/lib/postgresql/${POSTGRES_CLIENT_MAJOR}/bin:$PATH
 ENV LD_LIBRARY_PATH=/opt/oracle/instantclient_21_13
 COPY --from=builder /build/target/release/atlas-gateway /usr/local/bin/atlas-gateway
 COPY --from=builder /build/target/release/atlasctl /usr/local/bin/atlasctl

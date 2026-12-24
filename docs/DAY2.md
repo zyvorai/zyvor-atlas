@@ -109,6 +109,9 @@ revoked since the backup.
   On a host deployed with `deploy-remote.sh`, run it there from `~/.deployment/atlas`, and keep the
   file outside that directory (the next deploy deletes what it does not know).
 - **Postgres**: `pg_dump --format=custom --file atlas-pre-upgrade.dump "$ATLAS_DATABASE_URL"`.
+  Use a `pg_dump`/`pg_restore` of your server's major version: a dump from a newer client may not
+  restore into an older server. The gateway images carry version 18 ([HA.md](HA.md#pg_dump-in-the-images)),
+  which also matters for restoring a self-state backup.
 
 The optional self-state backup (`ATLAS_STATE_BACKUP_*`) also works if one of its objects predates
 the upgrade: for SQLite, save it as `atlas.db` and wrap it with `tar -cf backup.tar atlas.db`.

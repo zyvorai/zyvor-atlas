@@ -1140,6 +1140,45 @@ fn spawn_state_backup(
     });
 }
 
+/// The root bundle to hand `pg_dump`, when it needs one. The gateway verifies a Postgres certificate
+/// against the system trust store, but libpq only reads `sslrootcert`, so `verify-ca`/`verify-full`
+/// against a publicly signed server would connect in the gateway and fail in `pg_dump`.
+fn pg_dump_root_cert(
+    database_url: &str,
+    env_mode: Option<&str>,
+    env_root_cert_set: bool,
+) -> Option<&'static str> {
+    let verifies = matches!(
+        atlas_inventory::postgres_sslmode(database_url, env_mode).as_deref(),
+        Some("verify-ca" | "verify-full")
+    );
+    let has_root = env_root_cert_set
+        || database_url.contains("sslrootcert=")
+        || database_url.contains("ssl-root-cert=")
+        || database_url.contains("ssl-ca=");
+    (verifies && !has_root).then_some("/etc/ssl/certs/ca-certificates.crt")
+}
+
+#[cfg(test)]
+mod pg_dump_tls_tests {
+    use super::pg_dump_root_cert;
+
+    #[test]
+    fn the_system_bundle_is_passed_only_to_a_verifying_connection_without_its_own() {
+        let url = "postgres://atlas@db/atlas";
+        let verify = "postgres://atlas@db/atlas?sslmode=verify-full";
+        assert!(pg_dump_root_cert(verify, None, false).is_some());
+        assert!(pg_dump_root_cert(url, Some("verify-ca"), false).is_some());
+        assert!(pg_dump_root_cert(url, None, false).is_none());
+        assert!(pg_dump_root_cert(verify, None, true).is_none());
+        let own = format!("{verify}&sslrootcert=/ca.crt");
+        assert!(pg_dump_root_cert(&own, None, false).is_none());
+        // libpq treats `require` with a root certificate as `verify-ca`, so leave it alone.
+        let require = "postgres://atlas@db/atlas?sslmode=require";
+        assert!(pg_dump_root_cert(require, None, false).is_none());
+    }
+}
+
 /// One state-backup pass: snapshot the live control-plane DB, upload it, prune to the newest
 /// `keep`. Object keys embed a zero-padded epoch so lexicographic order = chronological order.
 ///
@@ -1164,7 +1203,15 @@ async fn backup_state_once(
     let ext = if is_postgres { "dump" } else { "db" };
     let snap = std::env::temp_dir().join(format!("atlas-state-{ts}.{ext}"));
     if is_postgres {
-        let status = tokio::process::Command::new("pg_dump")
+        let mut pg_dump = tokio::process::Command::new("pg_dump");
+        if let Some(bundle) = pg_dump_root_cert(
+            database_url,
+            std::env::var("PGSSLMODE").ok().as_deref(),
+            std::env::var_os("PGSSLROOTCERT").is_some(),
+        ) {
+            pg_dump.env("PGSSLROOTCERT", bundle);
+        }
+        let status = pg_dump
             .arg("--format=custom")
             .arg("--file")
             .arg(&snap)

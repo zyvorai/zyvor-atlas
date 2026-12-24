@@ -15,12 +15,16 @@
 # my-site.yaml must set oidc.issuerUrl, oidc.clientId, oidc.redirectUrl (or oidc.enabled: false).
 # Rendering fails until it does.
 #
+# The Postgres, SSO and pg_dump notes below describe this source tree. An image released before
+# these changes has no Postgres TLS, keeps SSO login state in one pod and has no pg_dump: check the
+# tag values-release.yaml pins against CHANGELOG.md.
+#
 # Secrets to create first, in the release namespace:
 #   atlas-gateway-auth    jwt-secret, admin-password
-#   atlas-postgres-auth   database-url  (postgres://user:password@host:5432/atlas)
+#   atlas-postgres-auth   database-url  (postgres://user:password@host:5432/atlas?sslmode=verify-full)
 #   atlas-oidc            client-secret
-#
-# This build has no Postgres TLS: a URL with sslmode=require or stricter does not connect.
+# For a private Postgres CA also set database.caSecretName (key ca.crt). Without sslmode in the URL
+# the connection uses TLS only if the server offers it, and does not verify the server.
 
 deploymentProfile: production
 
@@ -58,8 +62,8 @@ rollingUpdate:
 service:
   # Put your own ingress or Gateway in front (values ingress.* / gateway.*).
   type: ClusterIP
-  # An SSO login in progress lives in one pod's memory, so the callback must reach the same pod.
-  # An ingress controller that dials pods directly needs its own sticky sessions.
+  # SSO login state is in the database, so affinity is not needed for it. Kept for images released
+  # before that change; remove it once the pinned tag includes it.
   sessionAffinity: ClientIP
 
 oidc:
@@ -71,6 +75,7 @@ oidc:
   adminGroup: atlas-admins
   operatorGroup: atlas-operators
 
-# The published images have no pg_dump; back up Postgres with its own tooling.
+# Atlas's own state backup needs an S3 endpoint (values.yaml); it does not replace the database's
+# backups.
 stateBackup:
   enabled: false

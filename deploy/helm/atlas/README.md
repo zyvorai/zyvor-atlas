@@ -127,7 +127,8 @@ helm install atlas ./deploy/helm/atlas \
 ```
 
 `database.existingSecret` must hold the full `postgres://user:pass@host:port/db` connection string
-under `database.secretKey` (default `database-url`) — this chart does not stand up Postgres
+under `database.secretKey` (default `database-url`); add `?sslmode=verify-full` for verified TLS, and set
+`database.caSecretName` (key `ca.crt`) for a private CA (`docs/HA.md`). This chart does not stand up Postgres
 itself; point it at a real managed/HA instance (RDS, CloudNativePG, Patroni-managed) or
 `deploy/postgres-lab/` for a throwaway lab one. With `database.kind: postgres` the PVC is not
 rendered at all and the rollout strategy becomes `RollingUpdate`.
