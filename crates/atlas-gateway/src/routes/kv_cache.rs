@@ -8,8 +8,18 @@
 //!
 //! S3 records when an object was written, not when it was last read, so eviction is oldest write
 //! first. Hit rate comes only from the engine's own Prometheus counters.
+//!
+//! Cleanup can also run on a schedule (per location, off by default). That is not enforcement:
+//! engines write straight to S3, so the only hard cap is the RGW quota of the whole bucket, which
+//! the `hard-limit` handlers set and read back.
 
-use std::time::Duration;
+use std::{
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
 
 use axum::{
     extract::{Path, State},
@@ -20,7 +30,7 @@ use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use atlas_common::{ids, AppError, AppResult};
+use atlas_common::{config::CephDriverMode, ids, AppError, AppResult};
 use atlas_driver_rgw::{ObjectMeta, S3Target};
 use atlas_inventory::kv_cache::{self, KvCacheLocation};
 
@@ -37,6 +47,14 @@ const MAX_DELETE: usize = 1000;
 const SAMPLE_KEYS: usize = 20;
 const METRICS_TIMEOUT: Duration = Duration::from_secs(5);
 const METRICS_MAX_BYTES: usize = 4 * 1024 * 1024;
+/// Bounds of a location's scheduled cleanup interval.
+const MIN_INTERVAL_SECS: i64 = 300;
+const MAX_INTERVAL_SECS: i64 = 30 * 24 * 3600;
+/// How often the schedule is checked for due locations.
+const SCHEDULE_TICK: Duration = Duration::from_secs(60);
+const SCHEDULE_ACTOR: &str = "system:kv-cache-cleanup";
+/// RGW may round a quota up to its 4 KiB accounting unit.
+const QUOTA_ROUNDING: u64 = 4096;
 
 // ---- path rules ----
 
@@ -435,6 +453,9 @@ pub(crate) async fn create_kv_cache(
         max_bytes: body.max_bytes,
         max_age_secs: body.max_age_secs,
         metrics_url: body.metrics_url,
+        auto_cleanup: false,
+        cleanup_interval_secs: 3600,
+        schedule_anchor_at: String::new(),
         created_by: actor.id.clone(),
         created_at: String::new(),
     };
@@ -459,9 +480,12 @@ pub(crate) struct UpdateBody {
     max_bytes: Option<i64>,
     max_age_secs: Option<i64>,
     metrics_url: Option<String>,
+    auto_cleanup: Option<bool>,
+    cleanup_interval_secs: Option<i64>,
 }
 
-/// `PUT /kv-cache/{id}` — change the limits or the metrics endpoint; omitted fields are kept.
+/// `PUT /kv-cache/{id}` — change the limits, the schedule or the metrics endpoint; omitted fields
+/// are kept.
 pub(crate) async fn update_kv_cache(
     State(s): State<AppState>,
     Extension(actor): Extension<Actor>,
@@ -481,13 +505,40 @@ pub(crate) async fn update_kv_cache(
         }
         None => loc.metrics_url.clone(),
     };
+    let auto_cleanup = body.auto_cleanup.unwrap_or(loc.auto_cleanup);
+    let interval = body
+        .cleanup_interval_secs
+        .unwrap_or(loc.cleanup_interval_secs);
+    if !(MIN_INTERVAL_SECS..=MAX_INTERVAL_SECS).contains(&interval) {
+        return Err(AppError::Validation(format!(
+            "cleanup_interval_secs must be between {MIN_INTERVAL_SECS} and {MAX_INTERVAL_SECS}"
+        )));
+    }
+    if auto_cleanup && max_bytes == 0 && max_age_secs == 0 {
+        return Err(AppError::Validation(
+            "scheduled cleanup needs max_bytes or max_age_secs".into(),
+        ));
+    }
+    if auto_cleanup && !loc.auto_cleanup {
+        refuse_backup_bucket(&s, &loc.bucket_id).await?;
+    }
+    // Switching the schedule on starts its clock, so the first run is one interval away.
+    let anchor = if auto_cleanup && !loc.auto_cleanup {
+        Utc::now().to_rfc3339()
+    } else {
+        loc.schedule_anchor_at.clone()
+    };
     kv_cache::set_policy(&s.pool, &id, max_bytes, max_age_secs, &metrics_url).await?;
+    kv_cache::set_schedule(&s.pool, &id, auto_cleanup, interval, &anchor).await?;
     audit(
         &s,
         &loc,
         &actor,
         "kv_cache.update",
-        json!({ "max_bytes": max_bytes, "max_age_secs": max_age_secs }),
+        json!({
+            "max_bytes": max_bytes, "max_age_secs": max_age_secs,
+            "auto_cleanup": auto_cleanup, "cleanup_interval_secs": interval,
+        }),
     )
     .await;
     let loc = load(&s, &actor, &id).await?;
@@ -520,12 +571,17 @@ async fn scan(
         .and_then(|b| b.bucket_name)
         .ok_or_else(|| AppError::NotFound(format!("bucket {}", loc.bucket_id)))?;
     let s3 = bucket_s3_target(s, actor, &loc.bucket_id).await?;
+    let (plan, truncated) = list_plan(&s3, &bucket, loc).await?;
+    Ok((s3, bucket, plan, truncated))
+}
+
+async fn list_plan(s3: &S3Target, bucket: &str, loc: &KvCacheLocation) -> AppResult<(Plan, bool)> {
     let (objects, truncated) = s3
         .list_objects_meta(Some(&loc.prefix), SCAN_LIMIT)
         .await
         .map_err(|e| AppError::Driver(e.to_string()))?;
-    let plan = plan(&s3, &bucket, loc, objects, truncated, Utc::now());
-    Ok((s3, bucket, plan, truncated))
+    let plan = plan(s3, bucket, loc, objects, truncated, Utc::now());
+    Ok((plan, truncated))
 }
 
 /// `GET /kv-cache/{id}/usage` — what is under the prefix now, against its limits.
@@ -612,6 +668,331 @@ pub(crate) async fn kv_cache_cleanup(
     Ok(Json(report))
 }
 
+// ---- scheduled cleanup ----
+
+/// Whether the location's schedule asks for a run at `now`.
+fn due(loc: &KvCacheLocation, now: DateTime<Utc>) -> bool {
+    if !loc.auto_cleanup || (loc.max_bytes == 0 && loc.max_age_secs == 0) {
+        return false;
+    }
+    let Ok(anchor) = DateTime::parse_from_rfc3339(&loc.schedule_anchor_at) else {
+        return true;
+    };
+    (now - anchor.with_timezone(&Utc)).num_seconds()
+        >= loc.cleanup_interval_secs.max(MIN_INTERVAL_SECS)
+}
+
+/// Start the scheduled-cleanup worker. Only the leader replica runs it.
+pub(crate) fn spawn_scheduled_cleanup(s: AppState, is_leader: Arc<AtomicBool>) {
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(SCHEDULE_TICK);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tick.tick().await;
+            if is_leader.load(Ordering::Relaxed) {
+                run_due_cleanups(&s).await;
+            }
+        }
+    });
+}
+
+async fn run_due_cleanups(s: &AppState) {
+    let locations = match kv_cache::list(&s.pool).await {
+        Ok(l) => l,
+        Err(e) => {
+            tracing::warn!("kv cache schedule: {e:#}");
+            return;
+        }
+    };
+    for loc in locations {
+        // Read per location: an earlier one may have taken a long time.
+        let now = Utc::now();
+        if !due(&loc, now) {
+            continue;
+        }
+        match kv_cache::claim_cleanup(&s.pool, &loc.id, &loc.schedule_anchor_at, &now.to_rfc3339())
+            .await
+        {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(e) => {
+                tracing::warn!(kv_cache = %loc.id, "claim scheduled cleanup: {e:#}");
+                continue;
+            }
+        }
+        if let Err(e) = scheduled_cleanup(s, &loc).await {
+            tracing::warn!(kv_cache = %loc.id, "scheduled cleanup: {e}");
+            audit(
+                s,
+                &loc,
+                &schedule_actor(),
+                "kv_cache.cleanup",
+                json!({ "trigger": "schedule", "prefix": loc.prefix, "error": e.to_string() }),
+            )
+            .await;
+        }
+    }
+}
+
+fn schedule_actor() -> Actor {
+    Actor {
+        id: SCHEDULE_ACTOR.into(),
+        role: "admin".into(),
+        tenant_id: "global".into(),
+        tools: Vec::new(),
+        scope: None,
+        workspace_bytes: None,
+        jti: String::new(),
+    }
+}
+
+async fn scheduled_cleanup(s: &AppState, loc: &KvCacheLocation) -> AppResult<()> {
+    validate_prefix(&loc.prefix)?;
+    refuse_backup_bucket(s, &loc.bucket_id).await?;
+    let bucket = atlas_inventory::buckets::get_bucket(&s.pool, &loc.bucket_id)
+        .await?
+        .ok_or_else(|| AppError::NotFound(format!("bucket {}", loc.bucket_id)))?;
+    // The worker acts as the platform, so it checks ownership itself.
+    if bucket.tenant_id != loc.tenant_id {
+        return Err(AppError::Conflict(
+            "the bucket no longer belongs to the location's tenant".into(),
+        ));
+    }
+    let name = bucket
+        .bucket_name
+        .ok_or_else(|| AppError::NotFound(format!("bucket {}", loc.bucket_id)))?;
+    let s3 = bucket_s3_target(s, &schedule_actor(), &loc.bucket_id).await?;
+    clean_unattended(s, &s3, &name, loc).await
+}
+
+/// One scheduled run over an already resolved bucket.
+async fn clean_unattended(
+    s: &AppState,
+    s3: &S3Target,
+    bucket: &str,
+    loc: &KvCacheLocation,
+) -> AppResult<()> {
+    let (plan, truncated) = list_plan(s3, bucket, loc).await?;
+    if plan.evict.is_empty() {
+        return Ok(());
+    }
+    // Listing can take a while: stop if the location was removed, opted out or changed meanwhile.
+    let unchanged = kv_cache::get(&s.pool, &loc.id).await?.is_some_and(|now| {
+        now.auto_cleanup
+            && now.bucket_id == loc.bucket_id
+            && now.prefix == loc.prefix
+            && now.max_bytes == loc.max_bytes
+            && now.max_age_secs == loc.max_age_secs
+    });
+    if !unchanged {
+        return Ok(());
+    }
+    refuse_backup_bucket(s, &loc.bucket_id).await?;
+    // Nothing is deleted unattended unless the intent is on record.
+    atlas_inventory::audit::record(
+        &s.pool,
+        Some(&loc.tenant_id),
+        SCHEDULE_ACTOR,
+        "kv_cache.cleanup.started",
+        "kv_cache",
+        &loc.id,
+        "accepted",
+        Some(json!({
+            "trigger": "schedule",
+            "prefix": loc.prefix,
+            "planned_objects": plan.evict.len(),
+            "planned_bytes": bytes_of(&plan.evict),
+            "max_delete": MAX_DELETE,
+        })),
+        None,
+    )
+    .await?;
+    let (count, bytes, error) = evict(s3, bucket, &loc.prefix, &plan.evict, MAX_DELETE).await;
+    audit(
+        s,
+        loc,
+        &schedule_actor(),
+        "kv_cache.cleanup",
+        json!({
+            "trigger": "schedule",
+            "prefix": loc.prefix,
+            "deleted_objects": count,
+            "deleted_bytes": bytes,
+            "remaining_planned": plan.evict.len() - count,
+            "truncated": truncated,
+            "error": error,
+        }),
+    )
+    .await;
+    Ok(())
+}
+
+// ---- hard limit (RGW bucket quota) ----
+
+/// The bucket quota out of `radosgw-admin bucket stats`: whether it is on, and its size cap.
+fn parse_bucket_quota(stats: &Value) -> (bool, Option<u64>) {
+    let quota = &stats["bucket_quota"];
+    let enabled = quota["enabled"].as_bool().unwrap_or(false);
+    // RGW reports -1 for "no limit".
+    let max_size = quota["max_size"]
+        .as_i64()
+        .filter(|v| *v > 0)
+        .map(|v| v as u64);
+    (enabled, max_size)
+}
+
+/// The RGW bucket behind a location, or why no quota can apply to it.
+async fn quota_bucket(s: &AppState, loc: &KvCacheLocation) -> AppResult<Result<String, String>> {
+    let bucket = atlas_inventory::buckets::get_bucket(&s.pool, &loc.bucket_id)
+        .await?
+        .ok_or_else(|| AppError::NotFound(format!("bucket {}", loc.bucket_id)))?;
+    if bucket.backend_id.as_deref() != Some(super::util::CEPH_BACKEND_ID) {
+        return Ok(Err("the bucket is not on Ceph RGW".into()));
+    }
+    if s.config.ceph_driver_mode == CephDriverMode::Fake {
+        return Ok(Err(
+            "the Ceph driver is in fake mode: there is no RGW to hold a quota".into(),
+        ));
+    }
+    Ok(match bucket.bucket_name.filter(|n| !n.is_empty()) {
+        Some(name) if bucket.state == "bound" && bucket.tenant_id == loc.tenant_id => Ok(name),
+        _ => Err("the bucket is not bound".into()),
+    })
+}
+
+async fn live_quota(bucket: &str) -> Result<(bool, Option<u64>), String> {
+    atlas_driver_ceph::radosgw_admin_json(&["bucket", "stats", "--bucket", bucket])
+        .await
+        .map(|stats| parse_bucket_quota(&stats))
+        .map_err(|e| e.to_string())
+}
+
+fn quota_report(quota: Result<(bool, Option<u64>), String>) -> Value {
+    match quota {
+        Ok((enabled, max_size)) => {
+            let enforced = enabled && max_size.is_some();
+            json!({
+                "enforced": enforced,
+                "mechanism": enforced.then_some("rgw_bucket_quota"),
+                "scope": "bucket",
+                "max_size_bytes": max_size.filter(|_| enabled),
+                "note": "RGW refuses writes to the whole bucket over this size; it may overshoot briefly, and it is not a per-prefix limit.",
+            })
+        }
+        Err(reason) => json!({ "enforced": false, "mechanism": Value::Null, "reason": reason }),
+    }
+}
+
+/// `GET /kv-cache/{id}/hard-limit` — what, if anything, stops writes, read live from RGW.
+pub(crate) async fn get_kv_cache_hard_limit(
+    State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
+    Path(id): Path<String>,
+) -> AppResult<Json<Value>> {
+    let loc = load(&s, &actor, &id).await?;
+    let quota = match quota_bucket(&s, &loc).await? {
+        Ok(name) => live_quota(&name).await.map_err(|e| {
+            // The reason can name internal hosts.
+            if confined_tenant(&s, &actor).is_none() {
+                format!("the bucket quota could not be read: {e}")
+            } else {
+                "the bucket quota could not be read".into()
+            }
+        }),
+        Err(reason) => Err(reason),
+    };
+    Ok(Json(quota_report(quota)))
+}
+
+/// A quota changes what every writer to the bucket can do, so it is for platform admins.
+fn require_quota_admin(s: &AppState, actor: &Actor) -> AppResult<()> {
+    crate::auth::require_role(s.config.auth_required, actor, ROLE_ADMIN)?;
+    super::util::require_platform(s, actor, "change a bucket quota")
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct HardLimitBody {
+    max_bytes: i64,
+}
+
+/// `PUT /kv-cache/{id}/hard-limit` — set the RGW quota of the location's bucket and verify it.
+pub(crate) async fn set_kv_cache_hard_limit(
+    State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
+    Path(id): Path<String>,
+    Json(body): Json<HardLimitBody>,
+) -> AppResult<Json<Value>> {
+    require_quota_admin(&s, &actor)?;
+    let loc = load(&s, &actor, &id).await?;
+    if body.max_bytes <= 0 || body.max_bytes < loc.max_bytes {
+        return Err(AppError::Validation(
+            "max_bytes must be positive and no smaller than the location's cleanup max_bytes"
+                .into(),
+        ));
+    }
+    // Backup writes to a capped bucket would fail.
+    refuse_backup_bucket(&s, &loc.bucket_id).await?;
+    let others = kv_cache::list(&s.pool)
+        .await?
+        .into_iter()
+        .any(|l| l.bucket_id == loc.bucket_id && l.id != loc.id);
+    if others {
+        return Err(AppError::Conflict(
+            "the bucket holds other KV-cache locations and a quota would cap them together".into(),
+        ));
+    }
+    let name = quota_bucket(&s, &loc).await?.map_err(AppError::Conflict)?;
+    let size = body.max_bytes.to_string();
+    let set = atlas_driver_ceph::radosgw_bucket_quota(&name, None, Some(&size)).await;
+    let live = match set {
+        Ok(()) => live_quota(&name).await,
+        Err(e) => Err(e.to_string()),
+    };
+    let wanted = body.max_bytes as u64;
+    let error = match &live {
+        Ok((true, Some(got))) if *got >= wanted && *got - wanted < QUOTA_ROUNDING => None,
+        Ok(_) => Some("RGW does not report the requested quota".to_string()),
+        Err(e) => Some(e.clone()),
+    };
+    audit(
+        &s,
+        &loc,
+        &actor,
+        "kv_cache.hard_limit.set",
+        json!({ "bucket_id": loc.bucket_id, "max_bytes": body.max_bytes, "error": error }),
+    )
+    .await;
+    match error {
+        Some(e) => Err(AppError::Driver(format!("hard limit not in effect: {e}"))),
+        None => Ok(Json(quota_report(live))),
+    }
+}
+
+/// `DELETE /kv-cache/{id}/hard-limit` — switch the bucket's quota off, including one set when the
+/// bucket was created.
+pub(crate) async fn delete_kv_cache_hard_limit(
+    State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
+    Path(id): Path<String>,
+) -> AppResult<Json<Value>> {
+    require_quota_admin(&s, &actor)?;
+    let loc = load(&s, &actor, &id).await?;
+    let name = quota_bucket(&s, &loc).await?.map_err(AppError::Conflict)?;
+    let done = atlas_driver_ceph::radosgw_bucket_quota_disable(&name).await;
+    let error = done.as_ref().err().map(ToString::to_string);
+    audit(
+        &s,
+        &loc,
+        &actor,
+        "kv_cache.hard_limit.remove",
+        json!({ "bucket_id": loc.bucket_id, "error": error }),
+    )
+    .await;
+    done.map_err(|e| AppError::Driver(e.to_string()))?;
+    Ok(Json(quota_report(live_quota(&name).await)))
+}
+
 /// `GET /kv-cache/{id}/hit-rate` — from the engine's metrics, or `available: false`.
 pub(crate) async fn kv_cache_hit_rate(
     State(s): State<AppState>,
@@ -650,6 +1031,9 @@ mod tests {
             max_bytes,
             max_age_secs,
             metrics_url: String::new(),
+            auto_cleanup: false,
+            cleanup_interval_secs: 3600,
+            schedule_anchor_at: String::new(),
             created_by: "test".into(),
             created_at: String::new(),
         }
@@ -835,6 +1219,203 @@ mod tests {
         assert!(!truncated);
         let (objects, truncated) = s3.list_objects_meta(Some("kv/"), 1).await.unwrap();
         assert_eq!((objects.len(), truncated), (1, true));
+    }
+
+    async fn state() -> AppState {
+        let db = std::env::temp_dir().join(format!("atlas-{}.db", ids::kv_cache_id()));
+        let mut config = atlas_common::Config::from_env();
+        config.database_url = format!("sqlite://{}?mode=rwc", db.display());
+        config.kubeconfig_path = None;
+        config.auth_required = false;
+        crate::startup::build_state(
+            config,
+            crate::startup::BuildOptions {
+                enable_k8s: false,
+                initial_discovery: false,
+                enable_monitor: false,
+            },
+        )
+        .await
+        .unwrap()
+    }
+
+    /// Lists `count` objects under `kv/`, all written long ago, and records every DELETE.
+    async fn listing_s3(count: usize) -> (String, Arc<Mutex<Vec<String>>>) {
+        let contents: String = (0..count)
+            .map(|i| {
+                format!(
+                    "<Contents><Key>kv%2F{i:05}</Key><Size>1</Size>\
+                     <LastModified>2020-01-01T00:00:00.000Z</LastModified></Contents>"
+                )
+            })
+            .collect();
+        let listing = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+             <ListBucketResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">\
+             <Name>bkt</Name><Prefix>kv%2F</Prefix><KeyCount>{count}</KeyCount>\
+             <MaxKeys>5000</MaxKeys><EncodingType>url</EncodingType>\
+             <IsTruncated>false</IsTruncated>{contents}</ListBucketResult>"
+        );
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        let app = axum::Router::new().fallback(move |req: axum::extract::Request| {
+            let (log, listing) = (log.clone(), listing.clone());
+            async move {
+                if req.method() == axum::http::Method::DELETE {
+                    log.lock().unwrap().push(req.uri().path().to_string());
+                    (StatusCode::NO_CONTENT, String::new())
+                } else {
+                    (StatusCode::OK, listing)
+                }
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (url, seen)
+    }
+
+    async fn stored(s: &AppState, auto_cleanup: bool) -> KvCacheLocation {
+        let loc = location("kv/", 0, 600);
+        assert!(kv_cache::insert(&s.pool, &loc).await.unwrap());
+        kv_cache::set_schedule(&s.pool, &loc.id, auto_cleanup, 3600, "")
+            .await
+            .unwrap();
+        kv_cache::get(&s.pool, &loc.id).await.unwrap().unwrap()
+    }
+
+    async fn audit_actions(s: &AppState) -> Vec<String> {
+        atlas_inventory::audit::list(&s.pool, None, None, Some("kv_cache"), None, 100)
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| r["action"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn a_run_is_due_only_when_opted_in_limited_and_past_the_interval() {
+        let now = Utc::now();
+        let ago = |secs| (now - chrono::Duration::seconds(secs)).to_rfc3339();
+        let mut loc = location("kv/", 0, 600);
+        assert!(!due(&loc, now), "off by default");
+        loc.auto_cleanup = true;
+        loc.schedule_anchor_at = ago(3599);
+        assert!(!due(&loc, now));
+        loc.schedule_anchor_at = ago(3600);
+        assert!(due(&loc, now));
+        loc.max_age_secs = 0;
+        assert!(!due(&loc, now), "no limit, nothing to clean by");
+    }
+
+    #[tokio::test]
+    async fn a_scheduled_run_is_capped_audited_and_claimed_once() {
+        let s = state().await;
+        let loc = stored(&s, true).await;
+        let now = Utc::now().to_rfc3339();
+        assert!(kv_cache::claim_cleanup(&s.pool, &loc.id, "", &now)
+            .await
+            .unwrap());
+        assert!(!kv_cache::claim_cleanup(&s.pool, &loc.id, "", &now)
+            .await
+            .unwrap());
+
+        let (url, seen) = listing_s3(MAX_DELETE + 5).await;
+        clean_unattended(&s, &target(&url), "bkt", &loc)
+            .await
+            .unwrap();
+        let seen = seen.lock().unwrap().clone();
+        assert_eq!(seen.len(), MAX_DELETE);
+        assert!(seen.iter().all(|p| p.starts_with("/bkt/kv/")));
+        let mut actions = audit_actions(&s).await;
+        actions.sort();
+        assert_eq!(actions, ["kv_cache.cleanup", "kv_cache.cleanup.started"]);
+    }
+
+    #[tokio::test]
+    async fn a_scheduled_run_deletes_nothing_once_opted_out_changed_or_removed() {
+        let s = state().await;
+        let mut stale = stored(&s, false).await;
+        // What the worker read before the location was switched off.
+        stale.auto_cleanup = true;
+        assert!(!kv_cache::claim_cleanup(&s.pool, &stale.id, "", "now")
+            .await
+            .unwrap());
+        let (url, seen) = listing_s3(3).await;
+        let s3 = target(&url);
+        clean_unattended(&s, &s3, "bkt", &stale).await.unwrap();
+
+        kv_cache::set_schedule(&s.pool, &stale.id, true, 3600, "")
+            .await
+            .unwrap();
+        kv_cache::set_policy(&s.pool, &stale.id, 0, 10_000_000_000, "")
+            .await
+            .unwrap();
+        clean_unattended(&s, &s3, "bkt", &stale).await.unwrap();
+
+        kv_cache::delete(&s.pool, &stale.id).await.unwrap();
+        clean_unattended(&s, &s3, "bkt", &stale).await.unwrap();
+        assert!(seen.lock().unwrap().is_empty());
+        assert!(audit_actions(&s).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_scheduled_run_refuses_a_backup_bucket_and_records_the_failure() {
+        let s = state().await;
+        let loc = stored(&s, true).await;
+        atlas_inventory::buckets::insert_bucket(
+            &s.pool,
+            &loc.bucket_id,
+            "global",
+            "kv",
+            "bkd_ceph_lab",
+            "rook-ceph",
+            "kv",
+            "zyvor-rgw-bucket",
+        )
+        .await
+        .unwrap();
+        atlas_inventory::backups::insert_backup(
+            &s.pool,
+            "bak_1",
+            "global",
+            "vol_1",
+            None,
+            &loc.bucket_id,
+            "kv/x",
+            "raw",
+            &json!({}),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            scheduled_cleanup(&s, &loc).await,
+            Err(AppError::Conflict(_))
+        ));
+        run_due_cleanups(&s).await;
+        let rows = atlas_inventory::audit::list(&s.pool, None, None, Some("kv_cache"), None, 10)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0]["status"], "failed");
+    }
+
+    #[test]
+    fn a_quota_counts_only_when_rgw_has_it_enabled_with_a_size() {
+        let quota = |enabled: bool, size: i64| {
+            quota_report(Ok(parse_bucket_quota(
+                &json!({ "bucket_quota": { "enabled": enabled, "max_size": size } }),
+            )))
+        };
+        assert_eq!(quota(true, 1024)["enforced"], true);
+        assert_eq!(quota(true, 1024)["max_size_bytes"], 1024);
+        assert_eq!(quota(false, 1024)["enforced"], false);
+        assert_eq!(quota(true, -1)["enforced"], false);
+        assert_eq!(
+            quota_report(Ok(parse_bucket_quota(&json!({}))))["enforced"],
+            false
+        );
+        assert_eq!(quota_report(Err("x".into()))["enforced"], false);
     }
 
     #[test]

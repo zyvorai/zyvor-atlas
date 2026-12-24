@@ -17,6 +17,13 @@ pub struct KvCacheLocation {
     pub max_bytes: i64,
     /// Objects last written longer ago than this are evicted by cleanup; 0 = none.
     pub max_age_secs: i64,
+    /// Whether Atlas runs cleanup on a schedule. Off unless someone turns it on.
+    pub auto_cleanup: bool,
+    /// Least time between two scheduled runs.
+    pub cleanup_interval_secs: i64,
+    /// When the schedule was switched on or last claimed a run; empty = never.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub schedule_anchor_at: String,
     /// Engine Prometheus endpoint, for the hit-rate view; empty = not configured.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub metrics_url: String,
@@ -33,6 +40,9 @@ fn from_row(r: AnyRow) -> KvCacheLocation {
         prefix: r.get("prefix"),
         max_bytes: r.get("max_bytes"),
         max_age_secs: r.get("max_age_secs"),
+        auto_cleanup: r.get::<i64, _>("auto_cleanup") != 0,
+        cleanup_interval_secs: r.get("cleanup_interval_secs"),
+        schedule_anchor_at: r.get("schedule_anchor_at"),
         metrics_url: r.get("metrics_url"),
         created_by: r.get("created_by"),
         created_at: r.get("created_at"),
@@ -67,7 +77,8 @@ pub async fn insert(pool: &AnyPool, l: &KvCacheLocation) -> Result<bool> {
 pub async fn get(pool: &AnyPool, id: &str) -> Result<Option<KvCacheLocation>> {
     let row = sqlx::query(
         "SELECT id, tenant_id, name, bucket_id, prefix, max_bytes, max_age_secs, metrics_url,
-                created_by, created_at
+                created_by, created_at,
+                auto_cleanup, cleanup_interval_secs, schedule_anchor_at
          FROM kv_cache_locations WHERE id = $1",
     )
     .bind(id)
@@ -79,7 +90,8 @@ pub async fn get(pool: &AnyPool, id: &str) -> Result<Option<KvCacheLocation>> {
 pub async fn list(pool: &AnyPool) -> Result<Vec<KvCacheLocation>> {
     let rows = sqlx::query(
         "SELECT id, tenant_id, name, bucket_id, prefix, max_bytes, max_age_secs, metrics_url,
-                created_by, created_at
+                created_by, created_at,
+                auto_cleanup, cleanup_interval_secs, schedule_anchor_at
          FROM kv_cache_locations ORDER BY created_at DESC, id",
     )
     .fetch_all(pool)
@@ -104,6 +116,42 @@ pub async fn set_policy(
     .execute(pool)
     .await?;
     Ok(())
+}
+
+/// Switch scheduled cleanup on or off and set its interval. `anchor` restarts the schedule's clock.
+pub async fn set_schedule(
+    pool: &AnyPool,
+    id: &str,
+    auto_cleanup: bool,
+    cleanup_interval_secs: i64,
+    anchor: &str,
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE kv_cache_locations
+         SET auto_cleanup=$1, cleanup_interval_secs=$2, schedule_anchor_at=$3 WHERE id=$4",
+    )
+    .bind(i64::from(auto_cleanup))
+    .bind(cleanup_interval_secs)
+    .bind(anchor)
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Take the next scheduled run: moves the clock from `seen` to `now` if the location is still opted
+/// in and nobody else moved it. `false` = do not run.
+pub async fn claim_cleanup(pool: &AnyPool, id: &str, seen: &str, now: &str) -> Result<bool> {
+    let done = sqlx::query(
+        "UPDATE kv_cache_locations SET schedule_anchor_at=$1
+         WHERE id=$2 AND auto_cleanup=1 AND schedule_anchor_at=$3",
+    )
+    .bind(now)
+    .bind(id)
+    .bind(seen)
+    .execute(pool)
+    .await?;
+    Ok(done.rows_affected() == 1)
 }
 
 /// Forget a location. The objects under it are not touched.

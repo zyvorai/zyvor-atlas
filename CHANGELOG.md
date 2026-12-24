@@ -9,6 +9,11 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Added (KV cache scheduled cleanup and hard limit)
+
+- KV-cache locations can opt in to scheduled cleanup (`auto_cleanup`, off by default), with the existing prefix checks, the 1000-object cap per run and audit records. Migration 0054.
+- `/api/atlas/v1/kv-cache/{id}/hard-limit` sets, reads and removes the Ceph RGW quota of the location's whole bucket. There is no per-prefix limit. Not yet run against a real RGW. See `docs/AI_INFERENCE.md`.
+
 ### Added (volume group snapshots) - behaviour change
 
 - `/api/atlas/v1/kubernetes/volume-group-snapshots` creates, reads and deletes Kubernetes `VolumeGroupSnapshot`s (one snapshot of every PVC a label selector matches), and `.../volume-group-snapshot-classes` lists the classes. The gateway ClusterRole gains the matching `groupsnapshot.storage.k8s.io` rules.

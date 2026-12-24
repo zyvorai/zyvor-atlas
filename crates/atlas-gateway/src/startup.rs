@@ -932,6 +932,8 @@ pub async fn build_state(config: Config, opts: BuildOptions) -> Result<AppState>
             state.config.snapshot_tick_secs,
             is_leader.clone(),
         );
+        // Scheduled KV-cache cleanup, for locations that opted in (docs/AI_INFERENCE.md).
+        crate::routes::kv_cache::spawn_scheduled_cleanup(state.clone(), is_leader.clone());
         // Metrics-history sampler: append a capacity/IO/job time-series row each monitor tick,
         // pruning to a 48h window, so the Overview trend charts survive restarts + reloads. It also
         // heartbeats so /readyz can observe the periodic-worker cadence is alive.

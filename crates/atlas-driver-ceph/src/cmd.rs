@@ -316,6 +316,18 @@ pub async fn radosgw_bucket_quota(
     Ok(())
 }
 
+/// Switch an RGW per-bucket quota off.
+pub async fn radosgw_bucket_quota_disable(bucket: &str) -> Result<(), DriverError> {
+    radosgw_admin(&[
+        "quota",
+        "disable",
+        "--bucket",
+        bucket,
+        "--quota-scope=bucket",
+    ])
+    .await
+}
+
 /// Run `radosgw-admin <args...> --format json` and parse stdout (e.g. `bucket stats`).
 pub async fn radosgw_admin_json(args: &[&str]) -> Result<serde_json::Value, DriverError> {
     let output = tokio::time::timeout(

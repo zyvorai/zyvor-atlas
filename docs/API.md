@@ -393,11 +393,13 @@ A key prefix in a bound bucket that holds an inference engine's cold tier; see
 
 - `GET /api/atlas/v1/kv-cache` · `GET .../{id}`.
 - `POST /api/atlas/v1/kv-cache` `{ name, bucket_id, prefix, max_bytes?, max_age_secs?, metrics_url? }` (operator; `metrics_url` needs a platform admin).
-- `PUT /api/atlas/v1/kv-cache/{id}` `{ max_bytes?, max_age_secs?, metrics_url? }` (operator).
+- `PUT /api/atlas/v1/kv-cache/{id}` `{ max_bytes?, max_age_secs?, metrics_url?, auto_cleanup?, cleanup_interval_secs? }` (operator). `auto_cleanup` (default false) runs cleanup on a schedule; it needs a limit. Interval 300 s to 30 days, default 3600.
 - `DELETE /api/atlas/v1/kv-cache/{id}` (operator) — forgets the location, keeps its objects.
 - `GET /api/atlas/v1/kv-cache/{id}/usage` — objects, bytes, what cleanup would evict.
 - `GET /api/atlas/v1/kv-cache/{id}/hit-rate` — from the engine's metrics, or `available: false`.
 - `POST /api/atlas/v1/kv-cache/{id}/cleanup` `{ apply?, max_delete? }` (operator) — dry run unless `apply` is true.
+- `GET /api/atlas/v1/kv-cache/{id}/hard-limit` — the bucket's RGW quota read live: `{ enforced, mechanism, scope, max_size_bytes }`, or `enforced: false` with a `reason`.
+- `PUT .../hard-limit` `{ max_bytes }` / `DELETE .../hard-limit` (platform admin) — set and verify, or disable, the RGW quota of the whole bucket.
 
 ## Write path (async jobs) — slice 2
 

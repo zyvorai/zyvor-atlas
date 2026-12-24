@@ -461,7 +461,23 @@ enum Command {
         max_age_secs: Option<i64>,
         #[arg(long)]
         metrics_url: Option<String>,
+        /// Turn scheduled cleanup on or off (off by default).
+        #[arg(long)]
+        auto_cleanup: Option<bool>,
+        /// Seconds between scheduled runs (300 to 2592000).
+        #[arg(long)]
+        cleanup_interval_secs: Option<i64>,
     },
+    /// GET /api/atlas/v1/kv-cache/{id}/hard-limit  (the RGW bucket quota, if any)
+    KvCacheHardLimit { id: String },
+    /// PUT /api/atlas/v1/kv-cache/{id}/hard-limit  (caps the whole bucket; platform admin)
+    KvCacheHardLimitSet {
+        id: String,
+        #[arg(long)]
+        max_bytes: i64,
+    },
+    /// DELETE /api/atlas/v1/kv-cache/{id}/hard-limit  (switches the bucket quota off)
+    KvCacheHardLimitRemove { id: String },
     /// DELETE /api/atlas/v1/kv-cache/{id}  (forgets the location; keeps its objects)
     KvCacheRemove { id: String },
     /// GET /api/atlas/v1/kv-cache/{id}/usage
@@ -1444,12 +1460,30 @@ async fn main() -> Result<()> {
             max_bytes,
             max_age_secs,
             metrics_url,
+            auto_cleanup,
+            cleanup_interval_secs,
         } => (
             "PUT",
             format!("/api/atlas/v1/kv-cache/{id}"),
             Some(serde_json::json!({
-                "max_bytes": max_bytes, "max_age_secs": max_age_secs, "metrics_url": metrics_url
+                "max_bytes": max_bytes, "max_age_secs": max_age_secs, "metrics_url": metrics_url,
+                "auto_cleanup": auto_cleanup, "cleanup_interval_secs": cleanup_interval_secs
             })),
+        ),
+        Command::KvCacheHardLimit { id } => (
+            "GET",
+            format!("/api/atlas/v1/kv-cache/{id}/hard-limit"),
+            None,
+        ),
+        Command::KvCacheHardLimitSet { id, max_bytes } => (
+            "PUT",
+            format!("/api/atlas/v1/kv-cache/{id}/hard-limit"),
+            Some(serde_json::json!({ "max_bytes": max_bytes })),
+        ),
+        Command::KvCacheHardLimitRemove { id } => (
+            "DELETE",
+            format!("/api/atlas/v1/kv-cache/{id}/hard-limit"),
+            None,
         ),
         Command::KvCacheRemove { id } => ("DELETE", format!("/api/atlas/v1/kv-cache/{id}"), None),
         Command::KvCacheUsage { id } => ("GET", format!("/api/atlas/v1/kv-cache/{id}/usage"), None),

@@ -92,6 +92,42 @@ async fn register_validate_and_unregister() {
         .unwrap();
     assert_eq!(updated["max_age_secs"], 60);
     assert_eq!(updated["max_bytes"], 0);
+    // Scheduled cleanup is off until asked for, needs a limit and a sane interval.
+    assert_eq!(made["auto_cleanup"], false);
+    assert_eq!(updated["auto_cleanup"], false);
+    let put = |body: Value| http.put(&url).json(&body).send();
+    for bad in [
+        json!({ "auto_cleanup": true, "max_age_secs": 0 }),
+        json!({ "cleanup_interval_secs": 10 }),
+    ] {
+        assert_eq!(put(bad).await.unwrap().status(), 400);
+    }
+    let on: Value = put(json!({ "auto_cleanup": true }))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(on["auto_cleanup"], true);
+    assert_eq!(on["cleanup_interval_secs"], 3600);
+    assert!(on["schedule_anchor_at"].is_string());
+    // No RGW behind the fake driver: nothing is enforced and none can be set.
+    let limit: Value = http
+        .get(format!("{url}/hard-limit"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(limit["enforced"], false);
+    let set = http
+        .put(format!("{url}/hard-limit"))
+        .json(&json!({ "max_bytes": 1048576 }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(set.status(), 409);
     // Without a cluster there are no bucket credentials: an error, not an empty success.
     assert!(cleanup().await.unwrap().status().is_server_error());
 
