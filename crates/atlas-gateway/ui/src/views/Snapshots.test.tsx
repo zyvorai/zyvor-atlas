@@ -1,6 +1,6 @@
 // Copyright (c) 2026 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
-import { fireEvent, screen } from "@testing-library/react";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushQueries, renderView, stubFetch } from "../test/renderView";
 import { http } from "../api/client";
@@ -70,5 +70,32 @@ describe("Snapshots paging", () => {
     await screen.findByText("51-100 of 120");
     expect(screen.queryByText("1 selected")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Delete selected" })).not.toBeInTheDocument();
+  });
+});
+
+describe("Snapshots create", () => {
+  beforeEach(() => stubFetch());
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+  const volume = { id: "vol_1", name: "data", kind: "block", state: "available", pvc_name: "data-0", kubernetes_namespace: "db" };
+
+  it("takes a snapshot of a chosen volume from this page", async () => {
+    vi.spyOn(http, "get").mockImplementation(((u: string) =>
+      Promise.resolve({ data: u.startsWith("/volumes") ? [volume] : [] })) as never);
+    const send = vi.spyOn(http, "request").mockResolvedValue({ data: {} } as never);
+    renderView(<Snapshots />);
+    const open = await screen.findByRole("button", { name: "New snapshot" });
+    await waitFor(() => expect(open).toBeEnabled());
+    fireEvent.click(open);
+    fireEvent.click(await screen.findByRole("button", { name: "Snapshot" }));
+    await waitFor(() => expect(send.mock.calls[0]?.[0]).toMatchObject({ method: "post", url: "/volumes/vol_1/snapshots" }));
+  });
+
+  it("offers nothing to snapshot when no volume qualifies", async () => {
+    vi.spyOn(http, "get").mockResolvedValue({ data: [] } as never);
+    renderView(<Snapshots />);
+    expect(await screen.findByRole("button", { name: "New snapshot" })).toBeDisabled();
   });
 });
