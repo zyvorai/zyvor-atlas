@@ -410,6 +410,26 @@ pub struct SnapshotSchedule {
     pub created_at: Option<String>,
 }
 
+/// A volume group snapshot schedule: every `interval_secs`, one `VolumeGroupSnapshot` of the PVCs
+/// matching `match_labels`, retaining `keep` ready ones.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GroupSnapshotSchedule {
+    pub id: String,
+    pub tenant_id: String,
+    pub namespace: String,
+    /// Prefix of the snapshot names.
+    pub name: String,
+    pub class: String,
+    pub match_labels: std::collections::BTreeMap<String, String>,
+    pub interval_secs: i64,
+    /// Ready snapshots of this schedule to retain (0 = all).
+    pub keep: i64,
+    pub enabled: bool,
+    pub last_run_at: Option<String>,
+    pub next_run_at: String,
+    pub created_at: Option<String>,
+}
+
 /// A per-tenant policy override: remaps an intent to a specific placement (PDF §14).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TenantPolicy {

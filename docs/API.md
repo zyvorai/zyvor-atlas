@@ -376,6 +376,7 @@ limits: [SNAPSHOTS.md](SNAPSHOTS.md#volume-group-snapshots). Not yet run against
 - `POST /api/atlas/v1/kubernetes/volume-group-snapshots` `{ namespace, name, match_labels, class? }` (operator) — 202.
 - `GET /api/atlas/v1/kubernetes/volume-group-snapshots?namespace=` · `GET .../{namespace}/{name}` (operator).
 - `DELETE /api/atlas/v1/kubernetes/volume-group-snapshots/{namespace}/{name}` (admin) — only ones Atlas created.
+- `GET /api/atlas/v1/kubernetes/volume-group-snapshot-schedules` · `POST` `{ namespace, name, match_labels, class?, interval_secs, keep? }` (operator, 201) · `DELETE .../{id}` (operator).
 
 ### Application recovery points
 

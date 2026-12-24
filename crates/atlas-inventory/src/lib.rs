@@ -29,6 +29,7 @@ pub mod control_flags;
 pub mod databridge;
 pub mod dr;
 pub mod events;
+pub mod group_schedules;
 pub mod jobs;
 pub mod kv_cache;
 pub mod leader;

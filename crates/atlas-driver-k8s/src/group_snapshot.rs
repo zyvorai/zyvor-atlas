@@ -17,6 +17,8 @@ use crate::{list_all, K8sDriver, K8sError, PvcSummary};
 const GROUP: &str = "groupsnapshot.storage.k8s.io";
 /// Label on the group snapshots Atlas created; only those are deleted by Atlas.
 pub const MANAGED_LABEL: &str = "zyvor.dev/managed-by-atlas";
+/// The id of the Atlas schedule that created a group snapshot; retention only deletes these.
+pub const SCHEDULE_LABEL: &str = "zyvor.dev/schedule";
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct GroupSnapshotClass {
@@ -37,6 +39,12 @@ pub struct GroupSnapshot {
     pub created_at: Option<String>,
     pub error: Option<String>,
     pub managed_by_atlas: bool,
+    /// The schedule that created it, if one did.
+    pub schedule_id: Option<String>,
+    /// `metadata.creationTimestamp`.
+    pub requested_at: Option<String>,
+    /// Deletion was requested but the object is still there.
+    pub deleting: bool,
 }
 
 /// One `VolumeSnapshot` belonging to a group; a PVC is restored from it like from any other.
@@ -81,6 +89,17 @@ fn group_snapshot(obj: DynamicObject) -> GroupSnapshot {
             .labels
             .as_ref()
             .is_some_and(|l| l.contains_key(MANAGED_LABEL)),
+        schedule_id: obj
+            .metadata
+            .labels
+            .as_ref()
+            .and_then(|l| l.get(SCHEDULE_LABEL).cloned()),
+        requested_at: obj
+            .metadata
+            .creation_timestamp
+            .as_ref()
+            .map(|t| t.0.to_string()),
+        deleting: obj.metadata.deletion_timestamp.is_some(),
         namespace: obj.metadata.namespace.unwrap_or_default(),
         name: obj.metadata.name.unwrap_or_default(),
     }
@@ -137,10 +156,15 @@ impl K8sDriver {
         name: &str,
         class: &str,
         match_labels: &BTreeMap<String, String>,
+        schedule_id: Option<&str>,
     ) -> Result<GroupSnapshot, K8sError> {
         let mut obj = DynamicObject::new(name, &group_resource());
         obj.metadata.namespace = Some(ns.to_string());
-        obj.metadata.labels = Some(BTreeMap::from([(MANAGED_LABEL.into(), "true".into())]));
+        let mut labels = BTreeMap::from([(MANAGED_LABEL.to_string(), "true".to_string())]);
+        if let Some(id) = schedule_id {
+            labels.insert(SCHEDULE_LABEL.into(), id.into());
+        }
+        obj.metadata.labels = Some(labels);
         obj.data = json!({ "spec": {
             "volumeGroupSnapshotClassName": class,
             "source": { "selector": { "matchLabels": match_labels } }
