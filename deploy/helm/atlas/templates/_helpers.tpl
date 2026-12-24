@@ -59,3 +59,13 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- define "atlas.tlsSecretName" -}}
 {{- default (printf "%s-tls" (include "atlas.fullname" .)) .Values.service.https.secretName -}}
 {{- end }}
+
+{{/* PriorityClass of the gateway pod; empty when none is wanted. Cluster-scoped, so the created
+     name is unique per release. */}}
+{{- define "atlas.priorityClassName" -}}
+{{- if .Values.priorityClass.name -}}
+{{- .Values.priorityClass.name -}}
+{{- else if .Values.priorityClass.create -}}
+{{- printf "%s-%s" (include "atlas.fullname" .) (include "atlas.namespace" .) -}}
+{{- end -}}
+{{- end -}}

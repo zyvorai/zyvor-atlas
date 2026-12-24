@@ -314,4 +314,21 @@ describe("Volumes deep link", () => {
     await flushQueries();
     expect(get.mock.calls.some(([url]) => String(url).includes("backend=bkd_zfs"))).toBe(true);
   });
+
+  it("lists a volume whose claim is pending as creating, with the Kubernetes reason", async () => {
+    const reason = "ProvisioningFailed: pool is full";
+    vi.spyOn(http, "get").mockImplementation(((url: string) =>
+      Promise.resolve({
+        data: url.startsWith("/volumes?")
+          ? [{ id: "v9", name: "waiting", kind: "block", size_bytes: GiB, state: "creating", state_reason: reason, health: "unknown", pvc_name: "waiting", kubernetes_namespace: "default" }]
+          : [],
+      })) as never);
+    renderView(<Volumes />);
+    const row = (await screen.findByRole("button", { name: "waiting" })).closest("tr")!;
+    expect(within(row).getByText("creating")).toBeInTheDocument();
+    expect(within(row).getByText(reason)).toHaveAttribute("title", reason);
+    expect(within(row).queryByRole("button", { name: "Snapshot" })).not.toBeInTheDocument();
+    expect(within(row).queryByRole("button", { name: "Expand" })).not.toBeInTheDocument();
+    expect(within(row).getByRole("button", { name: "Delete" })).toBeEnabled();
+  });
 });

@@ -34,6 +34,9 @@ spec:
       labels:
         app: {{ include "atlas.fullname" . }}
     spec:
+      {{- with include "atlas.priorityClassName" . }}
+      priorityClassName: {{ . }}
+      {{- end }}
       serviceAccountName: {{ include "atlas.name" . }}-gateway
       terminationGracePeriodSeconds: 30
       securityContext:
@@ -338,21 +341,26 @@ spec:
             {{- if .Values.service.https.enabled }}
             - containerPort: {{ .Values.service.https.port }}
             {{- end }}
+          startupProbe:
+            httpGet:
+              path: /livez
+              port: 5110
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 60
           livenessProbe:
             httpGet:
               path: /livez
               port: 5110
-            initialDelaySeconds: 5
-            periodSeconds: 15
-            timeoutSeconds: 3
-            failureThreshold: 3
+            periodSeconds: 20
+            timeoutSeconds: 10
+            failureThreshold: 6
           readinessProbe:
             httpGet:
               path: /readyz
               port: 5110
-            initialDelaySeconds: 5
             periodSeconds: 10
-            timeoutSeconds: 5
+            timeoutSeconds: 8
             failureThreshold: 6
           volumeMounts:
             {{- if .Values.ceph.enabled }}

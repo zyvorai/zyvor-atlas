@@ -50,6 +50,37 @@ pub(crate) async fn dispatch_volumes(
             };
             let created = ensure_own_pvc(&k8s, &create, &volume_id).await?;
 
+            // Recorded before waiting for the bind, so a claim that stays Pending is listed as
+            // creating from the start rather than not at all.
+            let mut vol = StorageVolume {
+                id: volume_id.clone(),
+                cluster_id: None,
+                pool_id: None,
+                name: name.clone(),
+                kind: parse_kind(&kind),
+                backend_native_id: Some(format!("pvc/{namespace}/{name}")),
+                size_bytes,
+                used_bytes: None,
+                state: "creating".into(),
+                health: Health::Unknown,
+                kubernetes_namespace: Some(namespace.clone()),
+                pvc_name: Some(name.clone()),
+                storage_class_name: Some(storage_class),
+            };
+            if let Err(e) = atlas_inventory::upsert_volume(
+                pool,
+                &backend_id,
+                tenant_id,
+                &vol,
+                policy.as_deref(),
+            )
+            .await
+            {
+                return Err(
+                    discard_new_pvc(pool, &k8s, created, &namespace, &name, &volume_id, e).await,
+                );
+            }
+
             // Verify: poll for Bound (Immediate SCs bind quickly; WaitForFirstConsumer stays Pending).
             let phase = poll_pvc_phase(&k8s, &namespace, &name).await;
             // Resolve the real Ceph RBD `pool/image` (via the bound PV's CSI
@@ -67,28 +98,11 @@ pub(crate) async fn dispatch_volumes(
             } else {
                 format!("pvc/{namespace}/{name}")
             };
-            let vol = StorageVolume {
-                id: volume_id.clone(),
-                cluster_id: None,
-                pool_id: None,
-                name: name.clone(),
-                kind: parse_kind(&kind),
-                backend_native_id: Some(native),
-                size_bytes,
-                used_bytes: None,
-                state: phase
-                    .clone()
-                    .unwrap_or_else(|| "provisioning".into())
-                    .to_lowercase(),
-                health: if phase.as_deref() == Some("Bound") {
-                    Health::Ok
-                } else {
-                    Health::Unknown
-                },
-                kubernetes_namespace: Some(namespace.clone()),
-                pvc_name: Some(name.clone()),
-                storage_class_name: Some(storage_class),
-            };
+            vol.backend_native_id = Some(native);
+            if phase.as_deref() == Some("Bound") {
+                vol.state = "bound".into();
+                vol.health = Health::Ok;
+            }
             let recorded: Result<()> = async {
                 atlas_inventory::upsert_volume(
                     pool,
@@ -120,6 +134,10 @@ pub(crate) async fn dispatch_volumes(
                 return Err(
                     discard_new_pvc(pool, &k8s, created, &namespace, &name, &volume_id, e).await,
                 );
+            }
+            // Records why it is still waiting (or clears an earlier reason).
+            if let Err(e) = crate::pending::reconcile_volume(pool, &k8s, &vol).await {
+                tracing::warn!("check pending volume {volume_id}: {e:#}");
             }
             Ok(serde_json::json!({
                 "volume_id": volume_id, "pvc": format!("{namespace}/{name}"),

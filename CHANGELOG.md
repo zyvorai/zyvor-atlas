@@ -9,6 +9,15 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Fixed (gateway depooled or refused under node load)
+
+- `/readyz` returns 503 only when the database cannot be read. A slow or unreachable backend driver (`ceph status` timing out on a busy node) now answers 200 `"status":"degraded"` instead of removing the only replica from its Service.
+- The gateway (chart and `deploy/k8s`) requests 500m/256Mi (limits 2 CPU/1Gi), has a PriorityClass, a startupProbe and longer probe timeouts.
+
+### Fixed (volume with a Pending claim missing from the Volumes page)
+
+- A claim-backed volume is recorded as `creating` as soon as its PVC exists, is no longer pruned by discovery while unbound, shows the Kubernetes event as its reason, and becomes `bound` when the claim does. The gateway's ClusterRole now also gets and lists `events`.
+
 
 ### Added (Terraform provider)
 

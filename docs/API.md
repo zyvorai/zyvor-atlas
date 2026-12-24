@@ -44,8 +44,9 @@ that way with every listener on loopback
 Liveness probe — process is up (always `200` when the listener accepts).
 
 ### `GET /readyz`
-Readiness deep-check: SQLite open, Ceph/fake driver, optional k8s. Returns `200` when ready,
-`503` with per-check detail when not.
+Readiness deep-check: database, Ceph/fake driver, optional k8s, with per-check detail. Returns
+`503` only when the database cannot be read (`"status":"not_ready"`). An unreachable or slow backend
+driver answers `200` with `"status":"degraded"`, so the console stays reachable while it is down.
 
 ### `GET /doctor`
 Operator one-pager (unauthenticated, like `/readyz`). Always `200`; use `ok` in the body (and
