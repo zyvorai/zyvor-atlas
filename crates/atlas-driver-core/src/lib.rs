@@ -7,10 +7,11 @@
 
 use async_trait::async_trait;
 use atlas_api_types::{
-    BlockChangeOptions, BlockChangeSample, CloneSnapshotRequest, CreateSnapshotRequest,
-    CreateSnapshotResult, CreateVolumeRequest, CreateVolumeResult, DedupEstimate,
-    DedupEstimateOptions, DeleteSnapshotRequest, DeleteVolumeRequest, DiscoveryResult,
-    ExpandVolumeRequest, FsChangesPage, MetricSample, StorageHealth, StoragePool, StorageVolume,
+    BlockChangeOptions, BlockChangeSample, BlockExtentOptions, BlockExtentPage,
+    CloneSnapshotRequest, CreateSnapshotRequest, CreateSnapshotResult, CreateVolumeRequest,
+    CreateVolumeResult, DedupEstimate, DedupEstimateOptions, DeleteSnapshotRequest,
+    DeleteVolumeRequest, DiscoveryResult, ExpandVolumeRequest, FsChangesPage, MetricSample,
+    StorageHealth, StoragePool, StorageVolume,
 };
 
 pub mod block_sample;
@@ -152,6 +153,17 @@ pub trait StorageDriver: Send + Sync {
         _opts: BlockChangeOptions,
     ) -> Result<BlockChangeSample, DriverError> {
         Err(DriverError::NotImplemented("sample_block_changes"))
+    }
+    /// The extents of a block volume that differ between snapshot `from` and the later snapshot
+    /// `to`; without `from`, the extents allocated at `to`. Read-only; no volume data is read.
+    async fn changed_extents(
+        &self,
+        _native_volume_id: &str,
+        _from_snap: Option<&str>,
+        _to_snap: &str,
+        _opts: BlockExtentOptions,
+    ) -> Result<BlockExtentPage, DriverError> {
+        Err(DriverError::NotImplemented("changed_extents"))
     }
     /// Retention-locks (WORM) a snapshot for `retain_secs` from now and returns the Unix second it
     /// unlocks at. A lock can be extended but never shortened; delete is refused until it expires.
