@@ -985,6 +985,38 @@ pub struct BlockChangeSample {
     pub complete: bool,
 }
 
+/// What to list from [`BlockExtentPage`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlockExtentOptions {
+    /// Only extents ending after this byte; the first one is clipped to it.
+    pub start_offset: u64,
+    /// Most extents to return.
+    pub max_results: u32,
+    /// Report whole RBD objects (coarser, much faster with the `fast-diff` feature).
+    pub whole_object: bool,
+}
+
+/// One extent of a block volume. Offsets and lengths are bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlockExtent {
+    pub offset: u64,
+    pub length: u64,
+    /// The range holds no data at the `to` snapshot (discarded): zero it, there is nothing to read.
+    pub zeroed: bool,
+}
+
+/// A page of the extents that differ between two block-volume snapshots, or of the allocated
+/// extents of one snapshot when there is no base.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlockExtentPage {
+    /// Size of the volume at the `to` snapshot.
+    pub volume_size_bytes: u64,
+    /// In offset order, not overlapping.
+    pub extents: Vec<BlockExtent>,
+    /// Pass as `start_offset` for the next page; `None` on the last.
+    pub next_offset: Option<u64>,
+}
+
 /// Limits for a dedup-savings estimate. The scan reads real data, so every field is a ceiling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DedupEstimateOptions {

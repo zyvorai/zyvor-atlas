@@ -720,6 +720,9 @@ which have no equivalent bound.
 `GET /volumes/{id}/ransomware/block?from=&to=` (admin, read-only) samples what changed between two
 RBD snapshots of a Ceph volume; see [WORM.md](WORM.md#block-volumes-ceph-rbd).
 
+`GET /volumes/{id}/changed-blocks?from=&to=` (admin, read-only) lists the extents that differ between
+two RBD snapshots of a Ceph volume; see [CHANGED_BLOCKS.md](CHANGED_BLOCKS.md).
+
 `locked_until` (unix seconds) appears only on a snapshot the gateway retention-locked
 (`POST /snapshots/{id}/lock`, ransomware protect); it is the end of the lock, so a value in the past
 means the lock has expired. It is absent for a snapshot the gateway never locked, including one

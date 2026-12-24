@@ -680,6 +680,10 @@ which have no equivalent bound.
    "name": "billing-db-root-29a557037a28", "consistency": "crash", "state": "ready",
    "protected": false, "parent_snapshot_id": null, "created_at": "...", "locked_until": 1793000000 }]
 ```
+`GET /volumes/{id}/changed-blocks?from=&to=` (admin, read-only) lists the extents that differ between
+two RBD snapshots of a Ceph volume (`to` alone lists the allocated extents). It does not make Atlas
+backups incremental. Details: `docs/CHANGED_BLOCKS.md` in the repository.
+
 `locked_until` (unix seconds) appears only on a snapshot the gateway retention-locked
 (`POST /snapshots/{id}/lock`, ransomware protect); it is the end of the lock, so a value in the past
 means the lock has expired. It is absent for a snapshot the gateway never locked, including one

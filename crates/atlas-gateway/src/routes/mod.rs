@@ -13,6 +13,7 @@ pub(crate) mod ceph_nvme;
 pub(crate) mod ceph_nvmeof;
 pub(crate) mod ceph_objectstore;
 pub(crate) mod ceph_sizing;
+pub mod changed_blocks;
 pub(crate) mod databridge;
 pub(crate) mod day2;
 mod dedup;
@@ -323,6 +324,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/volumes/{id}/ransomware/block",
             get(ransomware::volume_block_ransomware),
+        )
+        .route(
+            "/volumes/{id}/changed-blocks",
+            get(changed_blocks::volume_changed_blocks),
         )
         .route("/native/reduction", get(reduction::native_reduction))
         .route("/native/health", get(native_health::native_health))
