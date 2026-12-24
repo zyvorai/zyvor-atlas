@@ -44,8 +44,9 @@ that way with every listener on loopback
 Liveness probe — process is up (always `200` when the listener accepts).
 
 ### `GET /readyz`
-Readiness deep-check: SQLite open, Ceph/fake driver, optional k8s. Returns `200` when ready,
-`503` with per-check detail when not.
+Readiness deep-check: database, Ceph/fake driver, optional k8s, with per-check detail. Returns
+`503` only when the database cannot be read (`"status":"not_ready"`). An unreachable or slow backend
+driver answers `200` with `"status":"degraded"`, so the console stays reachable while it is down.
 
 ### `GET /doctor`
 Operator one-pager (unauthenticated, like `/readyz`). Always `200`; use `ok` in the body (and
@@ -731,6 +732,9 @@ which have no equivalent bound.
 ```
 `GET /volumes/{id}/ransomware/block?from=&to=` (admin, read-only) samples what changed between two
 RBD snapshots of a Ceph volume; see [WORM.md](WORM.md#block-volumes-ceph-rbd).
+
+`GET /volumes/{id}/changed-blocks?from=&to=` (admin, read-only) lists the extents that differ between
+two RBD snapshots of a Ceph volume; see [CHANGED_BLOCKS.md](CHANGED_BLOCKS.md).
 
 `locked_until` (unix seconds) appears only on a snapshot the gateway retention-locked
 (`POST /snapshots/{id}/lock`, ransomware protect); it is the end of the lock, so a value in the past

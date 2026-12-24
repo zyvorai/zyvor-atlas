@@ -142,6 +142,10 @@ unchanged; the dedup index is only a hint, validated at apply time (a stale shar
 unshared). Shared extents can sit at different offsets per reference, so consumers must use the
 map offset. Unit/integration tested; byte-exact read-back and the savings report verified on a lab multi-process cluster (2026-10-26, favourable synthetic input); no lab throughput/CPU numbers.
 
+**Changed blocks** (`docs/CHANGED_BLOCKS.md`): `GET /volumes/{id}/changed-blocks` lists the extents
+between two RBD snapshots of a Ceph volume (`rbd diff`). Kubernetes `VolumeSnapshot`s are served by
+Ceph-CSI's own SnapshotMetadata sidecar, not by Atlas. Fake driver only; backups are still full.
+
 **Dedup savings estimator** (`docs/DEDUP_ESTIMATE.md`): read-only "what would dedup save" for Ceph RBD
 pools (hashes allocated extents from `rbd export-diff`, bounded by a byte budget, reported as a lower
 bound when partial) and ZFS pools (`zdb -S` simulated dedup table), `GET /pools/{id}/dedup-estimate`

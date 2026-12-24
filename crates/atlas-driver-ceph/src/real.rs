@@ -198,6 +198,9 @@ impl RealCephDriver {
     }
 }
 
+/// Ceiling on one extent listing.
+const EXTENT_LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
 #[async_trait]
 impl StorageDriver for RealCephDriver {
     fn backend_id(&self) -> &str {
@@ -345,6 +348,52 @@ impl StorageDriver for RealCephDriver {
             });
         }
         Ok(sample)
+    }
+
+    async fn changed_extents(
+        &self,
+        native_volume_id: &str,
+        from_snap: Option<&str>,
+        to_snap: &str,
+        opts: atlas_api_types::BlockExtentOptions,
+    ) -> Result<atlas_api_types::BlockExtentPage, DriverError> {
+        let (pool, image) = crate::cmd::parse_rbd_native_id(native_volume_id)?;
+        crate::changes::check_extent_snaps(from_snap, to_snap)?;
+        let spec = format!("{pool}/{image}@{to_snap}");
+        let mut args = vec!["diff"];
+        if let Some(from) = from_snap {
+            args.extend(["--from-snap", from]);
+        }
+        if opts.whole_object {
+            args.push("--whole-object");
+        }
+        args.push(&spec);
+        let missing = |e: DriverError| match e {
+            DriverError::Backend(m) if m.contains("No such file or directory") => {
+                DriverError::Backend(format!("not found: {m}"))
+            }
+            e => e,
+        };
+        // `rbd diff` has no offset option, so every page lists the whole difference again.
+        let (info, listing) = tokio::time::timeout(EXTENT_LIST_TIMEOUT, async {
+            let info = self.rbd(&["info", &spec]).await?;
+            Ok::<_, DriverError>((info, self.rbd(&args).await?))
+        })
+        .await
+        .map_err(|_| {
+            DriverError::Unreachable(format!(
+                "`rbd diff {spec}` timed out after {}s; `whole_object=true` is much faster",
+                EXTENT_LIST_TIMEOUT.as_secs()
+            ))
+        })?
+        .map_err(missing)?;
+        let size = info
+            .get("size")
+            .and_then(serde_json::Value::as_u64)
+            .ok_or_else(|| DriverError::Parse(format!("`rbd info {spec}`: no size")))?;
+        let extents = crate::changes::parse_diff_list(&listing)
+            .ok_or_else(|| DriverError::Parse(format!("`rbd diff {spec}`: unexpected shape")))?;
+        crate::changes::page_extents(extents, size, opts)
     }
 
     async fn discover(&self) -> Result<DiscoveryResult, DriverError> {

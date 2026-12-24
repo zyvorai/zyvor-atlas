@@ -16,6 +16,17 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 ### Fixed (object keys decoded twice)
 
 - Bucket listings URL-decoded keys a second time, so a key containing a literal `%XX` was listed under another name, and deleting or pruning it addressed that other name.
+### Fixed (gateway depooled or refused under node load)
+
+- `/readyz` returns 503 only when the database cannot be read. A slow or unreachable backend driver (`ceph status` timing out on a busy node) now answers 200 `"status":"degraded"` instead of removing the only replica from its Service.
+- The gateway (chart and `deploy/k8s`) requests 500m/256Mi (limits 2 CPU/1Gi), has a PriorityClass, a startupProbe and longer probe timeouts.
+
+### Fixed (volume with a Pending claim missing from the Volumes page)
+
+- A claim-backed volume is recorded as `creating` as soon as its PVC exists, is no longer pruned by discovery while unbound, shows the Kubernetes event as its reason, and becomes `bound` when the claim does. The gateway's ClusterRole now also gets and lists `events`.
+### Fixed (Clone and Restore on the Snapshots page)
+
+- The dialogs no longer send the namespace `rook-ceph` by default, which the gateway refused for a claim in any other namespace. The new volume takes the source volume's namespace; a namespace field appears only when the source has none. The dialog says that the source volume is not changed.
 
 
 ### Added (Terraform provider)

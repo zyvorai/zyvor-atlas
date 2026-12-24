@@ -940,6 +940,10 @@ pub async fn build_state(config: Config, opts: BuildOptions) -> Result<AppState>
             state.config.monitor_interval_secs,
             state.workers.clone(),
         );
+        // Volumes whose claim has not bound yet: follow the claim and record why it is waiting.
+        if let Some(k8s) = state.k8s.clone() {
+            atlas_jobs::spawn_pending_volume_reconciler(state.pool.clone(), k8s, is_leader.clone());
+        }
         // DataBridge reconciler: advances migration pipelines (edge CR status, full-load/validation
         // Jobs, CDC lag) that the single-shot job engine can't hold open.
         atlas_databridge::reconcile::spawn_reconciler(

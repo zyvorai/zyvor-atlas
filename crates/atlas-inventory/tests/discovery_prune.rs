@@ -161,3 +161,40 @@ async fn a_listing_taken_before_a_resize_does_not_undo_it() {
         .unwrap();
     assert_eq!(size_of(&pool, &disk.id).await, 1);
 }
+
+#[tokio::test]
+async fn a_claim_waiting_to_bind_is_not_pruned_and_takes_over_the_discovered_image() {
+    let pool = inventory("pending").await;
+    let waiting = StorageVolume {
+        state: "creating".into(),
+        backend_native_id: Some("pvc/ns/waiting".into()),
+        ..block("vol_waiting")
+    };
+    record(&pool, &waiting).await;
+    let listed_at = mark().await;
+    atlas_inventory::upsert_discovery_since(&pool, BACKEND, &listing(vec![]), true, &listed_at)
+        .await
+        .unwrap();
+    assert!(atlas_inventory::get_volume(&pool, "vol_waiting")
+        .await
+        .unwrap()
+        .is_some());
+
+    // Discovery lists the image before the claim's own record names it.
+    record(&pool, &block("vol_pool_img")).await;
+    let bound = StorageVolume {
+        state: "bound".into(),
+        backend_native_id: Some("rbd:pool/vol_pool_img".into()),
+        ..waiting
+    };
+    record(&pool, &bound).await;
+    assert!(atlas_inventory::get_volume(&pool, "vol_pool_img")
+        .await
+        .unwrap()
+        .is_none());
+    let kept = atlas_inventory::get_volume(&pool, "vol_waiting")
+        .await
+        .unwrap()
+        .expect("kept under its own id");
+    assert_eq!(kept.backend_native_id, bound.backend_native_id);
+}

@@ -7,7 +7,9 @@
 //! When the size of the change is known in advance, the examined chunks are spread evenly over
 //! what will be read; otherwise they are simply the first ones, in offset order.
 
-use atlas_api_types::{BlockChangeOptions, BlockChangeSample};
+use atlas_api_types::{
+    BlockChangeOptions, BlockChangeSample, BlockExtent, BlockExtentOptions, BlockExtentPage,
+};
 use atlas_driver_core::block_sample::{account, ENTROPY_BLOCK};
 use atlas_driver_core::DriverError;
 use tokio::io::{AsyncRead, AsyncReadExt};
@@ -108,24 +110,84 @@ pub async fn sample_export_diff<R: AsyncRead + Unpin>(
     }
 }
 
-/// Total `(data, zeroed)` bytes from `rbd diff --format json`; `None` if the shape is not the
-/// expected array of extents.
-pub(crate) fn parse_diff_extents(v: &serde_json::Value) -> Option<(u64, u64)> {
+/// The extents of `rbd diff --format json`; `None` if the shape is not the expected array.
+pub(crate) fn parse_diff_list(v: &serde_json::Value) -> Option<Vec<BlockExtent>> {
     v.as_array()?
         .iter()
-        .try_fold((0u64, 0u64), |(data, zero), e| {
-            let len = e.get("length")?.as_u64()?;
+        .map(|e| {
             let exists = match e.get("exists")? {
                 serde_json::Value::Bool(b) => *b,
-                serde_json::Value::String(s) => s == "true",
+                serde_json::Value::String(s) if s == "true" => true,
+                serde_json::Value::String(s) if s == "false" => false,
                 _ => return None,
             };
-            Some(if exists {
-                (data.saturating_add(len), zero)
-            } else {
-                (data, zero.saturating_add(len))
+            Some(BlockExtent {
+                offset: e.get("offset")?.as_u64()?,
+                length: e.get("length")?.as_u64()?,
+                zeroed: !exists,
             })
         })
+        .collect()
+}
+
+/// Total `(data, zeroed)` bytes from `rbd diff --format json`; `None` as [`parse_diff_list`].
+pub(crate) fn parse_diff_extents(v: &serde_json::Value) -> Option<(u64, u64)> {
+    Some(
+        parse_diff_list(v)?
+            .iter()
+            .fold((0u64, 0u64), |(data, zero), e| {
+                if e.zeroed {
+                    (data, zero.saturating_add(e.length))
+                } else {
+                    (data.saturating_add(e.length), zero)
+                }
+            }),
+    )
+}
+
+/// The snapshot names of a [`atlas_driver_core::StorageDriver::changed_extents`] call.
+pub(crate) fn check_extent_snaps(from: Option<&str>, to: &str) -> Result<(), DriverError> {
+    match from {
+        Some(from) => check_snaps(from, to),
+        None if crate::cmd::rbd_name_ok(to) && !to.starts_with('-') => Ok(()),
+        None => Err(DriverError::Backend(
+            "invalid: `to` must be an RBD snapshot name".into(),
+        )),
+    }
+}
+
+/// Cut one page out of a full extent list.
+pub(crate) fn page_extents(
+    mut all: Vec<BlockExtent>,
+    volume_size_bytes: u64,
+    opts: BlockExtentOptions,
+) -> Result<BlockExtentPage, DriverError> {
+    let start = opts.start_offset;
+    if start > 0 && start >= volume_size_bytes {
+        return Err(DriverError::Backend(format!(
+            "invalid: start_offset {start} is past the end of the volume ({volume_size_bytes} bytes)"
+        )));
+    }
+    all.retain(|e| e.length > 0 && e.offset.saturating_add(e.length) > start);
+    all.sort_by_key(|e| e.offset);
+    let max = opts.max_results.max(1) as usize;
+    let more = all.len() > max;
+    all.truncate(max);
+    if let Some(first) = all.first_mut() {
+        if first.offset < start {
+            first.length -= start - first.offset;
+            first.offset = start;
+        }
+    }
+    let next_offset = all
+        .last()
+        .filter(|_| more)
+        .map(|e| e.offset.saturating_add(e.length));
+    Ok(BlockExtentPage {
+        volume_size_bytes,
+        extents: all,
+        next_offset,
+    })
 }
 
 #[cfg(test)]
@@ -193,5 +255,51 @@ mod tests {
         ]);
         assert_eq!(parse_diff_extents(&v), Some((10, 4)));
         assert_eq!(parse_diff_extents(&serde_json::json!({})), None);
+    }
+
+    fn page(start_offset: u64, max_results: u32) -> Result<BlockExtentPage, DriverError> {
+        let e = |offset, length, zeroed| BlockExtent {
+            offset,
+            length,
+            zeroed,
+        };
+        page_extents(
+            vec![e(0, 10, false), e(20, 10, true), e(50, 10, false)],
+            100,
+            BlockExtentOptions {
+                start_offset,
+                max_results,
+                whole_object: false,
+            },
+        )
+    }
+
+    #[test]
+    fn pages_follow_on_from_next_offset() {
+        let first = page(0, 2).unwrap();
+        assert_eq!(first.extents.len(), 2);
+        assert_eq!(first.next_offset, Some(30));
+        let last = page(30, 2).unwrap();
+        assert_eq!(last.extents.len(), 1);
+        assert_eq!(last.extents[0].offset, 50);
+        assert_eq!(last.next_offset, None);
+    }
+
+    #[test]
+    fn a_start_inside_an_extent_clips_it() {
+        let p = page(25, 10).unwrap();
+        assert_eq!((p.extents[0].offset, p.extents[0].length), (25, 5));
+        assert!(p.extents[0].zeroed);
+        assert!(page(100, 10).is_err());
+    }
+
+    #[test]
+    fn an_unexpected_listing_is_not_guessed_at() {
+        for v in [
+            serde_json::json!([{"offset": 0, "length": 1, "exists": "maybe"}]),
+            serde_json::json!([{"length": 1, "exists": "true"}]),
+        ] {
+            assert_eq!(parse_diff_list(&v), None);
+        }
     }
 }

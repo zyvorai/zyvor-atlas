@@ -37,11 +37,18 @@ database:
 
 resources:
   requests:
-    cpu: 100m
-    memory: 128Mi
+    cpu: 500m
+    memory: 256Mi
   limits:
-    cpu: 1000m
-    memory: 512Mi
+    cpu: 2000m
+    memory: 1Gi
+
+# Priority of the gateway pod, so it is scheduled first and evicted last on a busy node.
+# create=false with a name uses an existing PriorityClass; create=false and name="" sets none.
+priorityClass:
+  create: true
+  name: ""          # created class defaults to a release-unique name
+  value: 1000000
 
 # Set true to render the real-Ceph deployment shape (rook-ceph namespace, ceph-config
 # initContainer, gRPC/HTTPS ports, NFS/ZFS demo backends). Leave false for the fake/k8s-driver

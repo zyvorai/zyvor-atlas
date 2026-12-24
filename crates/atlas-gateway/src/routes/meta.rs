@@ -173,34 +173,35 @@ pub(crate) async fn health() -> Json<Value> {
     Json(json!({ "status": "ok" }))
 }
 
-/// `GET /readyz` — readiness deep-check: probes the DB, confirms migrations/inventory are readable,
-/// and reports driver + Kubernetes attachment. Returns 200 when ready, 503 when not (for k8s probes).
-/// `/health` stays a cheap liveness signal (process is up); this checks dependencies.
+/// `GET /readyz` — readiness deep-check: probes the DB and the backend driver, and reports
+/// Kubernetes attachment and workers. 503 only when the database cannot be read. An unreachable or
+/// slow storage backend answers 200 with `"status": "degraded"`: the console and inventory are
+/// served from the database, every replica shares the same backend, and depooling the gateway
+/// would take away the view needed to fix it (under load, `ceph status` alone can exceed the probe).
 pub(crate) async fn readyz(State(s): State<AppState>) -> (StatusCode, Json<Value>) {
     use atlas_common::config::CephDriverMode;
-
-    // DB reachable + migrated (a readable backend row proves both).
-    let (db_ok, db_detail) =
-        match sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM storage_backends")
-            .fetch_one(&s.pool)
-            .await
-        {
-            Ok(n) => (true, format!("{n} backend(s)")),
-            Err(e) => (false, format!("query failed: {e}")),
-        };
 
     let driver_mode = match s.config.ceph_driver_mode {
         CephDriverMode::Real => "real",
         CephDriverMode::Fake => "fake",
     };
 
-    // Probe the actual backend driver (bounded) instead of assuming healthy. Ok/Warn = reachable and
-    // serving (possibly degraded); Critical/Unknown/error/timeout = not reachable.
-    // Keep this under the k8s readinessProbe timeoutSeconds (5s in deploy/k8s) so kubelet sees a
-    // real 503 rather than "context deadline exceeded" and flapping NotReady / empty Endpoints.
-    let (driver_ok, driver_status) = match s.driver_for(CEPH_BACKEND_ID) {
-        Some(d) => {
-            match tokio::time::timeout(std::time::Duration::from_secs(3), d.health()).await {
+    // DB reachable + migrated (a readable backend row proves both), and the actual backend driver
+    // probed. Both bounded and concurrent, so the answer arrives within the kubelet's probe timeout.
+    let limit = std::time::Duration::from_secs(3);
+    let db = async {
+        let query = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM storage_backends")
+            .fetch_one(&s.pool);
+        match tokio::time::timeout(limit, query).await {
+            Ok(Ok(n)) => (true, format!("{n} backend(s)")),
+            Ok(Err(e)) => (false, format!("query failed: {e}")),
+            Err(_) => (false, "query timed out".into()),
+        }
+    };
+    // Ok/Warn = reachable and serving (possibly degraded); Critical/Unknown/error/timeout = not.
+    let driver = async {
+        match s.driver_for(CEPH_BACKEND_ID) {
+            Some(d) => match tokio::time::timeout(limit, d.health()).await {
                 Ok(Ok(h)) => (
                     matches!(
                         h.status,
@@ -210,10 +211,11 @@ pub(crate) async fn readyz(State(s): State<AppState>) -> (StatusCode, Json<Value
                 ),
                 Ok(Err(e)) => (false, format!("error: {e}")),
                 Err(_) => (false, "probe timed out".into()),
-            }
+            },
+            None => (false, "no driver registered".into()),
         }
-        None => (false, "no driver registered".into()),
     };
+    let ((db_ok, db_detail), (driver_ok, driver_status)) = tokio::join!(db, driver);
     let k8s_ok = s.k8s.is_some();
 
     // Worker heartbeats — reported for visibility, not gated (a single worker hiccup shouldn't depool
@@ -232,17 +234,11 @@ pub(crate) async fn readyz(State(s): State<AppState>) -> (StatusCode, Json<Value
         })
         .collect();
 
-    // Gate readiness on the DB and a reachable backend driver.
-    let ready = db_ok && driver_ok;
-    let code = if ready {
-        StatusCode::OK
-    } else {
-        StatusCode::SERVICE_UNAVAILABLE
-    };
+    let (code, status) = readiness(db_ok, driver_ok);
     (
         code,
         Json(json!({
-            "status": if ready { "ready" } else { "not_ready" },
+            "status": status,
             "components": {
                 "database": { "ok": db_ok, "detail": db_detail },
                 "ceph_driver": { "ok": driver_ok, "mode": driver_mode, "status": driver_status },
@@ -251,6 +247,32 @@ pub(crate) async fn readyz(State(s): State<AppState>) -> (StatusCode, Json<Value
             },
         })),
     )
+}
+
+/// Only the database gates readiness; see [`readyz`].
+fn readiness(db_ok: bool, driver_ok: bool) -> (StatusCode, &'static str) {
+    match (db_ok, driver_ok) {
+        (false, _) => (StatusCode::SERVICE_UNAVAILABLE, "not_ready"),
+        (true, false) => (StatusCode::OK, "degraded"),
+        (true, true) => (StatusCode::OK, "ready"),
+    }
+}
+
+#[cfg(test)]
+mod readiness_tests {
+    use super::*;
+
+    #[test]
+    fn an_unreachable_backend_does_not_depool_the_gateway() {
+        assert_eq!(readiness(true, true), (StatusCode::OK, "ready"));
+        assert_eq!(readiness(true, false), (StatusCode::OK, "degraded"));
+        for driver_ok in [true, false] {
+            assert_eq!(
+                readiness(false, driver_ok),
+                (StatusCode::SERVICE_UNAVAILABLE, "not_ready")
+            );
+        }
+    }
 }
 
 /// `GET /livez` — liveness: the process + async runtime are responsive. Always 200 (a wedged runtime
@@ -303,8 +325,9 @@ async fn add_checks(s: &AppState, report: &mut Value) {
 }
 
 async fn doctor_report(s: &AppState) -> Value {
-    let (ready_code, Json(ready)) = readyz(State(s.clone())).await;
-    let ready_ok = ready_code == StatusCode::OK;
+    let (_, Json(ready)) = readyz(State(s.clone())).await;
+    // The report's `ok` still means everything it probed is healthy, backend included.
+    let ready_ok = ready["status"] == "ready";
 
     let summary = atlas_inventory::metrics_summary(&s.pool)
         .await

@@ -97,3 +97,14 @@
   right: 0;
   background: var(--a-surface);
 }
+
+/* Why a volume is still being created; the full text is in the title and the details panel. */
+.vl-reason {
+  display: block;
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  opacity: 0.75;
+}
