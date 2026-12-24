@@ -432,6 +432,52 @@ enum Command {
         #[arg(long)]
         retain_secs: u64,
     },
+    /// GET /api/atlas/v1/kv-cache  (registered inference KV-cache locations)
+    KvCaches,
+    /// POST /api/atlas/v1/kv-cache  (register a bucket prefix; deletes nothing)
+    KvCacheAdd {
+        name: String,
+        #[arg(long)]
+        bucket_id: String,
+        /// Key prefix ending in '/'.
+        #[arg(long)]
+        prefix: String,
+        /// Size target for cleanup; 0 = none.
+        #[arg(long, default_value_t = 0)]
+        max_bytes: i64,
+        /// Cleanup evicts objects written longer ago than this; 0 = none.
+        #[arg(long, default_value_t = 0)]
+        max_age_secs: i64,
+        /// Engine Prometheus endpoint for the hit rate (platform admin).
+        #[arg(long)]
+        metrics_url: Option<String>,
+    },
+    /// PUT /api/atlas/v1/kv-cache/{id}
+    KvCacheSet {
+        id: String,
+        #[arg(long)]
+        max_bytes: Option<i64>,
+        #[arg(long)]
+        max_age_secs: Option<i64>,
+        #[arg(long)]
+        metrics_url: Option<String>,
+    },
+    /// DELETE /api/atlas/v1/kv-cache/{id}  (forgets the location; keeps its objects)
+    KvCacheRemove { id: String },
+    /// GET /api/atlas/v1/kv-cache/{id}/usage
+    KvCacheUsage { id: String },
+    /// GET /api/atlas/v1/kv-cache/{id}/hit-rate  (from the engine's metrics)
+    KvCacheHitRate { id: String },
+    /// POST /api/atlas/v1/kv-cache/{id}/cleanup  (dry run unless --apply)
+    KvCacheCleanup {
+        id: String,
+        /// Delete the planned objects. This cannot be undone.
+        #[arg(long)]
+        apply: bool,
+        /// Delete at most this many objects (1-1000).
+        #[arg(long)]
+        max_delete: Option<usize>,
+    },
     /// GET /api/atlas/v1/native/reduction  (atlas-native compression and sharing savings)
     NativeReduction,
     /// GET /api/atlas/v1/native/health  (atlas-native node, group and data-node health, stopped
@@ -1375,6 +1421,49 @@ async fn main() -> Result<()> {
             "POST",
             format!("/api/atlas/v1/snapshots/{id}/lock"),
             Some(serde_json::json!({ "retain_secs": retain_secs })),
+        ),
+        Command::KvCaches => ("GET", "/api/atlas/v1/kv-cache".to_string(), None),
+        Command::KvCacheAdd {
+            name,
+            bucket_id,
+            prefix,
+            max_bytes,
+            max_age_secs,
+            metrics_url,
+        } => (
+            "POST",
+            "/api/atlas/v1/kv-cache".to_string(),
+            Some(serde_json::json!({
+                "name": name, "bucket_id": bucket_id, "prefix": prefix,
+                "max_bytes": max_bytes, "max_age_secs": max_age_secs,
+                "metrics_url": metrics_url.unwrap_or_default()
+            })),
+        ),
+        Command::KvCacheSet {
+            id,
+            max_bytes,
+            max_age_secs,
+            metrics_url,
+        } => (
+            "PUT",
+            format!("/api/atlas/v1/kv-cache/{id}"),
+            Some(serde_json::json!({
+                "max_bytes": max_bytes, "max_age_secs": max_age_secs, "metrics_url": metrics_url
+            })),
+        ),
+        Command::KvCacheRemove { id } => ("DELETE", format!("/api/atlas/v1/kv-cache/{id}"), None),
+        Command::KvCacheUsage { id } => ("GET", format!("/api/atlas/v1/kv-cache/{id}/usage"), None),
+        Command::KvCacheHitRate { id } => {
+            ("GET", format!("/api/atlas/v1/kv-cache/{id}/hit-rate"), None)
+        }
+        Command::KvCacheCleanup {
+            id,
+            apply,
+            max_delete,
+        } => (
+            "POST",
+            format!("/api/atlas/v1/kv-cache/{id}/cleanup"),
+            Some(serde_json::json!({ "apply": apply, "max_delete": max_delete })),
         ),
         Command::NativeReduction => ("GET", "/api/atlas/v1/native/reduction".to_string(), None),
         Command::NativeHealth => ("GET", "/api/atlas/v1/native/health".to_string(), None),

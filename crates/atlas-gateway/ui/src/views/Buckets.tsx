@@ -11,6 +11,7 @@ import { navCrumbs } from "../nav/routes";
 import { del } from "../ui/confirm";
 import { Table } from "../ui/Table";
 import BucketSettings from "./BucketSettings";
+import KvCache from "./KvCache";
 import { fmtBytes, num } from "../lib/format";
 import { EmptyState } from "../graphics";
 import "./Buckets.css";
@@ -25,6 +26,7 @@ export default function Buckets() {
   const [create, setCreate] = useState(false);
   const [objBucket, setObjBucket] = useState<StorageBucket | null>(null);
   const [settingsBucket, setSettingsBucket] = useState<StorageBucket | null>(null);
+  const [kvBucket, setKvBucket] = useState<StorageBucket | null>(null);
   const n = data?.length || 0;
   const bound = data?.filter((b) => b.state === "bound").length || 0;
 
@@ -111,6 +113,9 @@ export default function Buckets() {
               {b.state === "bound" && b.backend_id !== RETIRED_BACKEND_ID && (
                 <Button size="sm" onClick={() => setSettingsBucket(b)}>Settings</Button>
               )}
+              {b.state === "bound" && b.backend_id !== RETIRED_BACKEND_ID && (
+                <Button size="sm" onClick={() => setKvBucket(b)}>KV cache</Button>
+              )}
               <Button size="sm" variant="danger" onClick={() => del(`bucket ${b.bucket_name || b.name || b.id}`, () => submitJob("delete", `/buckets/${b.id}?force=true`, null, "delete bucket", refetch))}>Delete</Button>
             </>
           )}
@@ -158,6 +163,7 @@ export default function Buckets() {
 
       <ObjectBrowser bucket={objBucket} onClose={() => setObjBucket(null)} />
       <BucketSettings bucket={settingsBucket} onClose={() => setSettingsBucket(null)} />
+      <KvCache bucket={kvBucket} onClose={() => setKvBucket(null)} />
     </ListPage>
   );
 }

@@ -374,6 +374,28 @@ Run the alert rules on demand (also runs every `ATLAS_MONITOR_INTERVAL_SECS`).
   crash-consistent group snapshots. `POST .../snapshots/{snap}/rollback` `{ confirm: true }` is a job (admin).
   Group snapshots are local to one cluster: rbd-mirror does not replicate them (see DR.md).
 
+### Application recovery points
+
+Namespace manifests plus a CSI snapshot of each PVC. Crash consistent, Secrets never captured; see
+[APPLICATION_RECOVERY.md](../disaster-recovery/application-recovery.md#application-recovery-points).
+
+- `POST /api/atlas/v1/app-recovery-points` `{ name, namespace, snapshot_class?, tenant_id? }` (operator) — 201 ready, 202 pending.
+- `GET /api/atlas/v1/app-recovery-points` · `GET .../{id}` (operator; `GET .../{id}` finishes a pending point).
+- `POST /api/atlas/v1/app-recovery-points/{id}/restore` `{ target_namespace, start_workloads? }` (admin) — new namespaces only.
+
+## KV-cache locations
+
+A key prefix in a bound bucket that holds an inference engine's cold tier; see
+[AI_INFERENCE.md](../control-plane/ai-inference.md#managing-a-cache-location).
+
+- `GET /api/atlas/v1/kv-cache` · `GET .../{id}`.
+- `POST /api/atlas/v1/kv-cache` `{ name, bucket_id, prefix, max_bytes?, max_age_secs?, metrics_url? }` (operator; `metrics_url` needs a platform admin).
+- `PUT /api/atlas/v1/kv-cache/{id}` `{ max_bytes?, max_age_secs?, metrics_url? }` (operator).
+- `DELETE /api/atlas/v1/kv-cache/{id}` (operator) — forgets the location, keeps its objects.
+- `GET /api/atlas/v1/kv-cache/{id}/usage` — objects, bytes, what cleanup would evict.
+- `GET /api/atlas/v1/kv-cache/{id}/hit-rate` — from the engine's metrics, or `available: false`.
+- `POST /api/atlas/v1/kv-cache/{id}/cleanup` `{ apply?, max_delete? }` (operator) — dry run unless `apply` is true.
+
 ## Write path (async jobs) — slice 2
 
 All write operations enqueue a job and return **`202 Accepted`** with a `job_id`; poll
@@ -496,6 +518,41 @@ right image.
 
 See also QoS/resize/migrate under "Maintenance & cluster ops" above — those are day-2 operator
 actions on an existing RBD image, not creation.
+
+## Agent workspace review and publish
+
+A filesystem [agent workspace](../atlas-native/filesystem.md#agent-workspaces) can be submitted for review. `submit` takes a **sealed snapshot**;
+later writes to the workspace are not part of the review or of what is published. The source volume is never written.
+
+| Route | Role | Body | Returns |
+|---|---|---|---|
+| `POST /api/atlas/v1/workspaces/{id}/submit` | operator | `{"summary"}` (1 to 2000 characters) | `201` submission |
+| `GET /api/atlas/v1/workspaces/{id}/submissions` | any | | array of submissions |
+| `GET /api/atlas/v1/submissions[?state=]` | any | | array, newest first, not paged |
+| `GET /api/atlas/v1/submissions/{id}` | any | | submission |
+| `GET /api/atlas/v1/submissions/{id}/changes?limit=&cursor=` | any | | same shape as `/workspaces/{id}/changes`: base snapshot against sealed snapshot |
+| `POST /api/atlas/v1/submissions/{id}/approve` | operator | `{"reason"?}` | `200` submission |
+| `POST /api/atlas/v1/submissions/{id}/reject` | operator | `{"reason"?}` | `200` submission; the workspace is `active` again |
+| `POST /api/atlas/v1/submissions/{id}/publish` | operator | `{"name"}` | `201` submission with `published_volume_id` |
+
+A submission is `{id, workspace_id, workspace_name, tenant_id, state, summary, submitted_by, decided_by, decision_reason,
+published_volume_id, created_at, decided_at}`. `state` is `submitted`, `approved`, `rejected` or `published`; unset fields are
+`null`; times are RFC 3339. Everything is tenant-scoped: another tenant's submission is `404`.
+
+- **Who decides.** Approve and reject are refused (`403`) to the submitter and to the workspace owner (names compared without
+  regard to case). Approve, reject and publish are REST only: there is no MCP tool for them, and a scoped agent token is refused.
+  With authentication off every caller is the same actor, so nothing can be approved.
+- **State.** The workspace is `submitted`, then `approved`, then `published`; reject returns it to `active`. Changes of state are
+  compare-and-set (`409` to the loser). Only a filesystem workspace can be submitted (a block volume is `400`). Reset is refused
+  while the workspace is submitted or approved; `DELETE /workspaces/{id}` discards it and closes its open submission as `rejected`.
+- **Deadline.** A submitted or approved workspace is not discarded by its TTL. It is kept until the later of its expiry and
+  `ATLAS_WORKSPACE_REVIEW_TTL_SECS` (default 7 days) after the submit; after that it can no longer be approved or published and
+  the GC discards it. Reject does not extend the TTL.
+- **Sealed snapshot.** `DELETE /snapshots/{id}` refuses it (`409`, also with `force`) while its submission is open. It is deleted
+  with the workspace (or at its next reset); a published filesystem is independent of it. The changes of a submission can be
+  listed only while the sealed snapshot exists.
+- **Publish** clones the sealed snapshot into a new filesystem in the same tenant, under the tenant's quota.
+- Audit: `workspace.submit`, `workspace.approve`, `workspace.reject`, `workspace.publish`.
 
 ## Object storage & backups (RGW) — slice 3
 
@@ -680,6 +737,9 @@ which have no equivalent bound.
    "name": "billing-db-root-29a557037a28", "consistency": "crash", "state": "ready",
    "protected": false, "parent_snapshot_id": null, "created_at": "...", "locked_until": 1793000000 }]
 ```
+`GET /volumes/{id}/ransomware/block?from=&to=` (admin, read-only) samples what changed between two
+RBD snapshots of a Ceph volume; see [WORM.md](../atlas-native/worm.md#block-volumes-ceph-rbd).
+
 `locked_until` (unix seconds) appears only on a snapshot the gateway retention-locked
 (`POST /snapshots/{id}/lock`, ransomware protect); it is the end of the lock, so a value in the past
 means the lock has expired. It is absent for a snapshot the gateway never locked, including one

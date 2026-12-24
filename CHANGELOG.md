@@ -9,6 +9,14 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Added (KV-cache tier management)
+
+- Register a bucket prefix as a KV-cache location (`/api/atlas/v1/kv-cache`, `atlasctl kv-cache-*`, **Buckets → KV cache**; migration 0050): usage, a size target and retention, and manual cleanup that is a dry run unless asked to apply. Hit rate is read from vLLM's external prefix-cache counters when a platform admin configures them. Unit and integration tested over a fake S3 server; not run against RGW, LMCache or vLLM (`docs/AI_INFERENCE.md`).
+
+### Fixed (object keys decoded twice)
+
+- Bucket listings URL-decoded keys a second time, so a key containing a literal `%XX` was listed under another name, and deleting or pruning it addressed that other name.
+
 
 ### Added (Terraform provider)
 
