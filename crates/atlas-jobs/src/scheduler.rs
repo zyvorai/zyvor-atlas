@@ -214,7 +214,7 @@ async fn run_backup_schedule(
 /// the `keep`-th newest successful one. Pending and failed backups never count towards `keep`, so a
 /// backup that is still running, or never finishes, cannot push out the last good copy. Right after
 /// a tick this leaves one more than `keep`; the next tick removes it once the new one has succeeded.
-fn prune_from<'a>(states: impl Iterator<Item = &'a str>, keep: i64) -> Option<usize> {
+pub fn prune_from<'a>(states: impl Iterator<Item = &'a str>, keep: i64) -> Option<usize> {
     if keep <= 0 {
         return None;
     }

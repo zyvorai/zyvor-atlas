@@ -9,10 +9,12 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
-### Fixed (scheduled backups kept one fewer than asked)
+### Fixed (backup pruning could delete the last good backup)
 
-- Pruning kept `keep - 1` backups, so `keep=1` queued deletion of the backup just taken. It now
-  keeps the newest `keep` successful backups; pending and failed ones do not count.
+- Scheduled pruning kept `keep - 1` backups, so `keep=1` queued deletion of the backup just taken.
+  Manual `POST /backup-jobs` with `keep` counted the still-pending new backup, so it could delete
+  every good copy before the new one had succeeded. Both now keep the newest `keep` successful
+  backups; pending and failed ones do not count.
 
 ### Added (volume group snapshots) - behaviour change
 
