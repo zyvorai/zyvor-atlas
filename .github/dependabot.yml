@@ -13,6 +13,10 @@ updates:
     labels: ["dependencies", "rust"]
     commit-message:
       prefix: "chore(deps)"
+    ignore:
+      # fuser 0.23 changed the Filesystem trait; atlas-native-fuse needs porting first.
+      - dependency-name: "fuser"
+        versions: [">=0.22"]
 
   - package-ecosystem: npm
     directory: "/crates/atlas-gateway/ui"
