@@ -59,6 +59,13 @@ rules:
   - apiGroups: [snapshot.storage.k8s.io]
     resources: [volumesnapshotclasses]
     verbs: [get, list, create]
+  - apiGroups: [groupsnapshot.storage.k8s.io]
+    resources: [volumegroupsnapshotclasses]
+    verbs: [get, list, create]
+  # The pool and filesystem names the Ceph group classes need.
+  - apiGroups: [storage.k8s.io]
+    resources: [storageclasses]
+    verbs: [get, list]
   - apiGroups: [storage.k8s.io]
     resources: [csidrivers]
     verbs: [get]

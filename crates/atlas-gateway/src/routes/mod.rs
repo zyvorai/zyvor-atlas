@@ -19,6 +19,7 @@ pub(crate) mod day2;
 mod dedup;
 pub(crate) mod dr;
 pub(crate) mod governance;
+mod group_snapshots;
 mod image_import;
 pub(crate) mod inventory;
 mod kv_cache;
@@ -244,6 +245,18 @@ pub fn router(state: AppState) -> Router {
         .route("/storage-classes", get(list_storage_classes))
         .route("/kubernetes/pvcs", get(list_pvcs))
         .route("/kubernetes/pvs", get(list_pvs))
+        .route(
+            "/kubernetes/volume-group-snapshot-classes",
+            get(group_snapshots::list_classes),
+        )
+        .route(
+            "/kubernetes/volume-group-snapshots",
+            get(group_snapshots::list).post(group_snapshots::create),
+        )
+        .route(
+            "/kubernetes/volume-group-snapshots/{namespace}/{name}",
+            get(group_snapshots::get_one).delete(group_snapshots::delete_one),
+        )
         .route("/volumes", get(list_volumes).post(create_volume))
         .route("/volumes.csv", get(volumes_csv))
         .route("/volumes/{id}", get(get_volume).delete(delete_volume))

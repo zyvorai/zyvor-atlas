@@ -367,6 +367,16 @@ Run the alert rules on demand (also runs every `ATLAS_MONITOR_INTERVAL_SECS`).
   crash-consistent group snapshots. `POST .../snapshots/{snap}/rollback` `{ confirm: true }` is a job (admin).
   Group snapshots are local to one cluster: rbd-mirror does not replicate them (see DR.md).
 
+### Volume group snapshots (CSI)
+
+Kubernetes `VolumeGroupSnapshot`s of PVCs, not the RBD `/volume-groups` above. Setup, permissions and
+limits: [SNAPSHOTS.md](SNAPSHOTS.md#volume-group-snapshots). Not yet run against a real cluster.
+
+- `GET /api/atlas/v1/kubernetes/volume-group-snapshot-classes` (operator).
+- `POST /api/atlas/v1/kubernetes/volume-group-snapshots` `{ namespace, name, match_labels, class? }` (operator) — 202.
+- `GET /api/atlas/v1/kubernetes/volume-group-snapshots?namespace=` · `GET .../{namespace}/{name}` (operator).
+- `DELETE /api/atlas/v1/kubernetes/volume-group-snapshots/{namespace}/{name}` (admin) — only ones Atlas created.
+
 ### Application recovery points
 
 Namespace manifests plus a CSI snapshot of each PVC. Crash consistent, Secrets never captured; see

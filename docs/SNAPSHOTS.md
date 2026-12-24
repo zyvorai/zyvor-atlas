@@ -1,6 +1,6 @@
 <!-- Copyright (c) 2026 ZyvorAI Labs Private Limited. -->
 <!-- SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0 -->
-# Volume and VM snapshots
+# Volume, volume group and VM snapshots
 
 KubeVirt `VirtualMachineSnapshot`, Atlas snapshots and backups all rest on Kubernetes
 `VolumeSnapshot`. Installing Atlas creates the missing pieces; no separate setup step.
@@ -9,6 +9,8 @@ KubeVirt `VirtualMachineSnapshot`, Atlas snapshots and backups all rest on Kuber
 |---|---|
 | VolumeSnapshot CRDs, snapshot-controller (`kube-system`) | Atlas, if missing |
 | `zyvor-rbd-snapclass`, `zyvor-cephfs-snapclass` | Atlas, if missing and Rook's CSI driver is installed |
+| VolumeGroupSnapshot CRDs | Atlas, if missing |
+| `zyvor-rbd-groupsnapclass`, `zyvor-cephfs-groupsnapclass` | Atlas, if missing (see [Volume group snapshots](#volume-group-snapshots)) |
 | `atlas-native-fs` class and its sidecar | `atlas-native` chart, when `csi.enabled` |
 | `csi-snapshotter` sidecar of the Ceph drivers | **Rook** |
 | KubeVirt (and CDI) | **you** |
@@ -55,6 +57,69 @@ drivers:
 Merge this into your existing values. The classes assume Rook's default driver names
 (`<namespace>.rbd.csi.ceph.com`) and secrets (`rook-csi-{rbd,cephfs}-provisioner`).
 
+## Volume group snapshots
+
+A `VolumeGroupSnapshot` (`groupsnapshot.storage.k8s.io/v1`, GA with Kubernetes 1.36) takes one
+snapshot of every PVC a label selector matches. This is separate from `/volume-groups`
+([DR.md](DR.md)), which groups direct RBD images that have no PVC.
+
+Three things have to be in place:
+
+1. **CRDs and snapshot-controller** (external-snapshotter). The `v1` API is served from v8.6.0; the
+   feature is on by default from v8.7.0 and needs `--feature-gates=CSIVolumeGroupSnapshot=true` on
+   v8.6. Atlas installs v8.7.0 where nothing is there.
+2. **The csi-snapshotter sidecar with the feature on.** With Rook's `ceph-csi-drivers` chart set
+   `snapshotPolicy: volumeGroupSnapshot` (it covers ordinary snapshots too) for `rbd` and/or
+   `cephfs`. Atlas does not change Rook's configuration.
+3. **A `VolumeGroupSnapshotClass`.** The RBD one needs a `pool`, the CephFS one an `fsName`. Atlas
+   takes each from the driver's StorageClasses when they name exactly one; otherwise set
+   `snapshots.setup.rbdGroupPool` / `cephfsGroupFsName` (`RBD_GROUP_POOL` / `CEPHFS_GROUP_FSNAME`
+   for the script). `snapshots.setup.groupSnapshots=false` skips CRDs and classes.
+
+Ceph-CSI support, as published at v3.18.2: the
+[support matrix](https://github.com/ceph/ceph-csi/blob/v3.18.2/README.md#support-matrix) lists
+**CephFS** group snapshots as **Alpha** (Ceph-CSI 3.11+, Squid 19+, Kubernetes 1.31+). **RBD** has
+the driver code and
+[examples](https://github.com/ceph/ceph-csi/tree/v3.18.2/examples/rbd) but no line in that matrix.
+Ceph-CSI moved to the `v1` API in 3.18.0.
+
+**An existing install is not upgraded.** Atlas only creates, so a snapshot-controller it installed
+earlier (v8.2.0) stays, and the setup warns. To use group snapshots there, upgrade it yourself:
+
+```bash
+kubectl apply -f deploy/helm/atlas/files/snapshot/  # CRDs, controller RBAC and Deployment
+kubectl -n kube-system set image deployment/snapshot-controller \
+  snapshot-controller=registry.k8s.io/sig-storage/snapshot-controller:v8.7.0
+```
+
+Check first that nothing else (a distribution add-on, another installer) manages those objects.
+
+### API
+
+| Route (under `/api/atlas/v1/kubernetes`) | Role | |
+|---|---|---|
+| `GET /volume-group-snapshot-classes` | operator | |
+| `POST /volume-group-snapshots` `{ namespace, name, match_labels, class? }` | operator | 202; `class` defaults to `zyvor-rbd-groupsnapclass` |
+| `GET /volume-group-snapshots?namespace=` | operator | a tenant must give a namespace |
+| `GET /volume-group-snapshots/{namespace}/{name}` | operator | with the member `VolumeSnapshot`s and their PVCs |
+| `DELETE /volume-group-snapshots/{namespace}/{name}` | admin | only ones Atlas created |
+
+A tenant other than `global` needs the namespace in `ATLAS_TENANT_NAMESPACES`; platform namespaces
+are refused for everyone. A create is refused when the selector matches no PVC, more than 64, or one
+that is not Bound. For a CephFS selection pass `"class": "zyvor-cephfs-groupsnapclass"`; a group
+holds volumes of one CSI driver.
+
+Restore a member like any VolumeSnapshot, with a PVC whose `dataSource` names it:
+
+```yaml
+dataSource: { apiGroup: snapshot.storage.k8s.io, kind: VolumeSnapshot, name: <members[].snapshot> }
+```
+
+Limits: Kubernetes is the only record, so group snapshots are not in `GET /snapshots`, are not
+counted against Atlas quotas, and have no schedule, `atlasctl` command or console page. No
+application hooks run, so they are crash consistent. **Tested against a stand-in API server and a
+stand-in `kubectl` only; not yet run against a real cluster or Ceph.**
+
 ## KubeVirt and other consumers
 
 - Some KubeVirt releases need the `Snapshot` feature gate on the `KubeVirt` resource.
@@ -66,7 +131,7 @@ Merge this into your existing values. The classes assume Rook's default driver n
 
 ## Air-gapped clusters and permissions
 
-Mirror `docker.io/alpine/kubectl:1.33.4` and `registry.k8s.io/sig-storage/snapshot-controller:v8.2.0`
+Mirror `docker.io/alpine/kubectl:1.33.4` and `registry.k8s.io/sig-storage/snapshot-controller:v8.7.0`
 and set `snapshots.setup.image` / `controllerImage`. A failed Job fails the install; if your installer
 may not create CRDs or cluster RBAC, have an administrator run the script and set
 `snapshots.setup.enabled=false`. GitOps tools that render with `helm template` must support Helm
