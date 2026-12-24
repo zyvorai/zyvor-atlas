@@ -1436,7 +1436,7 @@ async fn main() -> Result<()> {
             Some(serde_json::json!({
                 "name": name, "bucket_id": bucket_id, "prefix": prefix,
                 "max_bytes": max_bytes, "max_age_secs": max_age_secs,
-                "metrics_url": metrics_url.unwrap_or_default()
+                "metrics_url": metrics_url.as_deref().unwrap_or_default()
             })),
         ),
         Command::KvCacheSet {
