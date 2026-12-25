@@ -726,6 +726,8 @@ impl K8sDriver {
             let (Some(image), Some(claim)) = (image, spec.claim_ref) else {
                 continue;
             };
+            // A released PV keeps its `claimRef`, so the phase is what says the claim is bound.
+            let bound = pv.status.and_then(|s| s.phase).as_deref() == Some("Bound");
             if let (Some(namespace), Some(pvc_name)) = (claim.namespace, claim.name) {
                 out.insert(
                     image,
@@ -733,6 +735,7 @@ impl K8sDriver {
                         namespace,
                         pvc_name,
                         storage_class,
+                        bound,
                     },
                 );
             }
@@ -809,6 +812,8 @@ pub struct RbdImageOwner {
     pub namespace: String,
     pub pvc_name: String,
     pub storage_class: Option<String>,
+    /// The PV's phase is `Bound`.
+    pub bound: bool,
 }
 
 /// Compact PV view for the inventory / API.

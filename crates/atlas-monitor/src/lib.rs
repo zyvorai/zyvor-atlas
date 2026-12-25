@@ -65,7 +65,9 @@ pub fn spawn(
                 Some(k8s) => match k8s.rbd_image_owners().await {
                     Ok(m) => Some(
                         m.into_iter()
-                            .map(|(img, o)| (img, (o.namespace, o.pvc_name, o.storage_class)))
+                            .map(|(img, o)| {
+                                (img, (o.namespace, o.pvc_name, o.storage_class, o.bound))
+                            })
                             .collect(),
                     ),
                     Err(e) => {

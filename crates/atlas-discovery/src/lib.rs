@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
+use atlas_api_types::StorageVolume;
 use atlas_driver_core::StorageDriver;
 use sqlx::AnyPool;
 
@@ -22,13 +23,35 @@ pub struct DiscoverySummary {
 /// Maps a Ceph **RBD image name** → `(namespace, pvc_name, storage_class)` of the owning PVC.
 /// Built by the gateway from cluster PersistentVolumes (see `K8sDriver::rbd_image_owners`) and
 /// passed in so `atlas-discovery` stays decoupled from the Kubernetes driver.
-pub type RbdOwners = std::collections::HashMap<String, (String, String, Option<String>)>;
+///
+/// The value is `(namespace, pvc name, storage class, claim is bound)`.
+pub type RbdOwners = std::collections::HashMap<String, (String, String, Option<String>, bool)>;
 
 /// Maps a Ceph **pool name** → its precise kind (`"rbd"`/`"cephfs_data"`/`"cephfs_metadata"`/
 /// `"rgw"`), as read from live Rook CRs. Built by the gateway (see
 /// `K8sDriver::known_rook_pool_kinds`) and passed in so `atlas-discovery` stays decoupled from
 /// the Kubernetes driver — mirrors the `RbdOwners` enrichment below.
 pub type RookPoolKinds = std::collections::HashMap<String, String>;
+
+/// Attribute a listed volume to the claim that owns its image. Returns whether one was found.
+fn attribute(v: &mut StorageVolume, owners: &RbdOwners) -> bool {
+    if v.kubernetes_namespace.is_some() {
+        return false;
+    }
+    let Some((ns, pvc, sc, bound)) = owners.get(&v.name) else {
+        return false;
+    };
+    v.kubernetes_namespace = Some(ns.clone());
+    v.pvc_name = Some(pvc.clone());
+    if v.storage_class_name.is_none() {
+        v.storage_class_name = sc.clone();
+    }
+    // A listing only knows the image exists; Kubernetes knows it is in use.
+    if *bound && v.state == "available" {
+        v.state = "bound".into();
+    }
+    true
+}
 
 /// Run discovery for one driver and persist the result. When `rbd_owners` is provided, block
 /// volumes that the driver couldn't attribute to Kubernetes are enriched with their owning PVC —
@@ -53,15 +76,7 @@ pub async fn run_discovery(
     if let Some(owners) = rbd_owners {
         let mut enriched = 0usize;
         for v in discovery.volumes.iter_mut() {
-            if v.kubernetes_namespace.is_some() {
-                continue;
-            }
-            if let Some((ns, pvc, sc)) = owners.get(&v.name) {
-                v.kubernetes_namespace = Some(ns.clone());
-                v.pvc_name = Some(pvc.clone());
-                if v.storage_class_name.is_none() {
-                    v.storage_class_name = sc.clone();
-                }
+            if attribute(v, owners) {
                 enriched += 1;
             }
         }
@@ -111,4 +126,42 @@ pub async fn run_discovery(
         "storage.backend.discovered"
     );
     Ok(summary)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use atlas_api_types::{Health, VolumeKind};
+
+    fn listed() -> StorageVolume {
+        StorageVolume {
+            id: "vol_pool_img".into(),
+            cluster_id: None,
+            pool_id: None,
+            name: "img".into(),
+            kind: VolumeKind::Block,
+            backend_native_id: Some("rbd:pool/img".into()),
+            size_bytes: 1,
+            used_bytes: None,
+            state: "available".into(),
+            health: Health::Ok,
+            kubernetes_namespace: None,
+            pvc_name: None,
+            storage_class_name: None,
+        }
+    }
+
+    fn owners(bound: bool) -> RbdOwners {
+        [("img".into(), ("ns".into(), "claim".into(), None, bound))].into()
+    }
+
+    #[test]
+    fn a_listed_image_is_bound_only_while_its_claim_is() {
+        for (bound, state) in [(true, "bound"), (false, "available")] {
+            let mut v = listed();
+            assert!(attribute(&mut v, &owners(bound)));
+            assert_eq!(v.state, state);
+            assert_eq!(v.pvc_name.as_deref(), Some("claim"));
+        }
+    }
 }

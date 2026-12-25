@@ -242,3 +242,38 @@ async fn discovery_keeps_the_name_an_rbd_volume_was_created_under() {
         .unwrap();
     assert_eq!(names, vec!["orders-db".to_string()]);
 }
+
+#[tokio::test]
+async fn discovery_does_not_unbind_a_volume_it_knows_nothing_about() {
+    let pool = inventory("bound").await;
+    let mut created = block("img-1");
+    created.state = "bound".into();
+    created.kubernetes_namespace = Some("default".into());
+    created.pvc_name = Some("claim".into());
+    record(&pool, &created).await;
+
+    let mut plain = block("img-1");
+    plain.state = "available".into();
+    let mut released = plain.clone();
+    released.kubernetes_namespace = Some("default".into());
+    released.pvc_name = Some("claim".into());
+
+    // No Kubernetes attribution keeps it bound; an unbound claim releases it.
+    for (seen, expected) in [(plain, "bound"), (released, "available")] {
+        let listed_at = mark().await;
+        atlas_inventory::upsert_discovery_since(
+            &pool,
+            BACKEND,
+            &listing(vec![seen]),
+            true,
+            &listed_at,
+        )
+        .await
+        .unwrap();
+        let state: String = sqlx::query_scalar("SELECT state FROM storage_volumes")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(state, expected);
+    }
+}
