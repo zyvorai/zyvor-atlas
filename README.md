@@ -4,6 +4,8 @@
 
 <img src="docs/assets/hero.svg" width="100%" alt="Atlas: one API for the storage you have. A storage control plane and its own filesystem.">
 
+<p align="center"><b>Ask for a volume, a snapshot or a bucket, and let Atlas deal with whatever storage is underneath.</b></p>
+
 [![CI](https://github.com/zyvorai/zyvor-atlas/actions/workflows/ci.yml/badge.svg)](https://github.com/zyvorai/zyvor-atlas/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/zyvorai/zyvor-atlas?label=release&color=0071e3)](https://github.com/zyvorai/zyvor-atlas/releases)
 [![License: Zyvor Production Licence v2.0](https://img.shields.io/badge/license-Zyvor_Production_Licence_v2.0-0071e3)](LICENSE)
@@ -44,16 +46,66 @@ Without a Kubernetes cluster, discovery, inventory and the console run on fixtur
 
 ## What you get
 
-| Feature | What it does |
-|---|---|
-| **One intent API** | Volumes, snapshots, clones, CephFS RWX and S3 buckets over REST and gRPC, mapped to backends by drivers. |
-| **Atlas Native** | Raft metadata, replicas or erasure coding, NFS, SMB, S3 and CSI, and a single-node edge profile. [Native storage](docs/NATIVE_STORAGE.md) |
-| **DR and failback** | Two-way RBD mirroring and native replication with a guard against unsafe promotion. [DR](docs/DR.md) |
-| **Day 2** | Alerts, maintenance, upgrade preflight, quotas, audit export and a read-only Ops Advisor. |
-| **DataBridge** | Database migration with full load, change capture and cutover. [DataBridge](docs/DATABRIDGE.md) |
-| **Agent access** | An MCP endpoint that is read-only by default; a few writes are opt-in. [MCP](docs/MCP.md) |
+<table>
+<tr>
+<td width="50%" valign="top">
+
+**One intent API**<br>
+Volumes, snapshots, clones, CephFS RWX and S3 buckets over REST and gRPC, mapped to backends by drivers.
+
+</td>
+<td width="50%" valign="top">
+
+**Atlas Native**<br>
+Raft metadata, replicas or erasure coding, NFS, SMB, S3 and CSI, and a single-node edge profile. [Native storage](docs/NATIVE_STORAGE.md)
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+**DR and failback**<br>
+Two-way RBD mirroring and native replication with a guard against unsafe promotion. [DR](docs/DR.md)
+
+</td>
+<td width="50%" valign="top">
+
+**Day 2**<br>
+Alerts, maintenance, upgrade preflight, quotas, audit export and a read-only Ops Advisor.
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+**DataBridge**<br>
+Database migration with full load, change capture and cutover. [DataBridge](docs/DATABRIDGE.md)
+
+</td>
+<td width="50%" valign="top">
+
+**Agent access**<br>
+An MCP endpoint that is read-only by default; a few writes are opt-in. [MCP](docs/MCP.md)
+
+</td>
+</tr>
+</table>
 
 Some drivers are experimental and Longhorn's write path is unit-tested only. What is verified, and what is lab-only, is in [Status](docs/STATUS.md). Lab verification is not production support.
+
+## How it works
+
+```mermaid
+flowchart LR
+  C["atlasctl, console,<br/>REST, gRPC, MCP"] --> G["atlas-gateway"]
+  G --> J["async jobs"]
+  G --> I[("inventory + audit<br/>SQLite or Postgres")]
+  J --> D["StorageDriver trait"]
+  D --> E["Ceph, NFS, ZFS,<br/>Longhorn, macOS"]
+  D --> N["Atlas Native<br/>Raft metadata, replicas or EC"]
+```
+
+[Architecture](docs/ARCHITECTURE.md)
 
 ## Documentation
 
