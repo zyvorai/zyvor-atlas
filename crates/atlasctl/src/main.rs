@@ -198,7 +198,7 @@ enum Command {
         interval_secs: i64,
         #[arg(long, default_value_t = 0)]
         keep: i64,
-        #[arg(long, default_value = "manifest")]
+        #[arg(long, default_value = "data")]
         mode: String,
     },
     /// GET /api/atlas/v1/schedules (optionally --volume-id)
@@ -612,8 +612,8 @@ enum Command {
         volume_id: String,
         #[arg(long)]
         bucket_id: String,
-        /// "manifest" (default) or "data" (also exports RBD image data to S3).
-        #[arg(long, default_value = "manifest")]
+        /// "data" (default; exports the RBD image to S3) or "manifest" (metadata only).
+        #[arg(long, default_value = "data")]
         mode: String,
         /// Retain only the most recent N backups for this volume (0 = config default).
         #[arg(long, default_value_t = 0)]
