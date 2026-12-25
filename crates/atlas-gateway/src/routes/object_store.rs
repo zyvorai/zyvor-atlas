@@ -873,6 +873,76 @@ pub(crate) async fn register_backup_target(
     ))
 }
 
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct ImportBackupsBody {
+    /// Report what would be imported without recording anything.
+    #[serde(default)]
+    dry_run: bool,
+}
+
+/// `POST /backup-targets/{id}/import` — recreate the records of the backups found in an external
+/// target, for when the database that catalogued them is lost. Platform admins only. Existing
+/// records are never changed, so it can be run again.
+pub(crate) async fn import_backup_target(
+    State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
+    Path(id): Path<String>,
+    body: Option<Json<ImportBackupsBody>>,
+) -> AppResult<Json<Value>> {
+    require_target_admin(&s, &actor, "import from a backup target")?;
+    let dry_run = body.map(|Json(b)| b.dry_run).unwrap_or_default();
+    let bucket = atlas_inventory::buckets::get_bucket(&s.pool, &id)
+        .await?
+        .ok_or_else(|| AppError::NotFound(format!("bucket {id}")))?;
+    if !bucket.external {
+        return Err(AppError::Validation(format!(
+            "bucket {id} is not an external backup target"
+        )));
+    }
+    require_registered(&bucket)?;
+    let endpoint = bucket.endpoint.clone().unwrap_or_default();
+    let addresses = atlas_jobs::vet_external_endpoint(&bucket.tenant_id, &endpoint)
+        .await
+        .map_err(AppError::Validation)?;
+    let (access, secret_key) = secret_credentials(
+        &s,
+        bucket.namespace.as_deref().unwrap_or_default(),
+        bucket.secret_ref.as_deref().unwrap_or_default(),
+    )
+    .await?;
+    let s3 = atlas_driver_rgw::S3Target::new(
+        &endpoint,
+        bucket.region.as_deref().unwrap_or("us-east-1"),
+        bucket.bucket_name.as_deref().unwrap_or_default(),
+        &access,
+        &secret_key,
+    )
+    .and_then(|t| t.pinned(&addresses))
+    .map_err(|e| AppError::Driver(e.to_string()))?;
+    let report = atlas_jobs::import_backups(&s.pool, &s3, &bucket, dry_run)
+        .await
+        .map_err(|e| AppError::Driver(format!("{e:#}")))?;
+    if !dry_run {
+        let _ = atlas_inventory::audit::record(
+            &s.pool,
+            Some(&bucket.tenant_id),
+            &actor.id,
+            "backup_target.import",
+            "bucket",
+            &id,
+            "success",
+            Some(json!({
+                "imported": report.imported.len(),
+                "already_present": report.already_present.len(),
+                "skipped": report.skipped.len(),
+            })),
+            None,
+        )
+        .await;
+    }
+    Ok(Json(json!(report)))
+}
+
 /// The S3 key pair in a Secret. Neither value is ever logged or returned to a caller.
 async fn secret_credentials(
     s: &AppState,
@@ -1374,9 +1444,18 @@ pub(crate) struct CreateRestoreBody {
     /// New volume/PVC name; defaults to `restore-<backup-suffix>`.
     name: Option<String>,
     storage_class: Option<String>,
-    /// "snapshot" (default) or "data" (reconstruct from the RBD diff in S3).
+    /// "snapshot" (default) or "data" (reconstruct from the RBD diff in S3). An imported backup
+    /// has no snapshot and defaults to "data".
     #[serde(default)]
     mode: Option<String>,
+    /// Namespace for the new PVC; the source volume's when omitted. Required for an imported
+    /// backup.
+    #[serde(default)]
+    namespace: Option<String>,
+    /// Data mode only: size of the new PVC, at least the backed-up volume's. Required when Atlas
+    /// does not know that size.
+    #[serde(default)]
+    size_bytes: Option<i64>,
 }
 
 /// `POST /restore-jobs` — restore a volume from a backup: verify the manifest in RGW, then
@@ -1396,24 +1475,87 @@ pub(crate) async fn create_restore(
         &backup.tenant_id,
         format!("backup {}", body.backup_id),
     )?;
-    let snapshot_id = backup
-        .snapshot_id
-        .clone()
-        .ok_or_else(|| AppError::Validation("backup has no snapshot to restore from".into()))?;
-    // The backup's VolumeSnapshot (k8s object) + its namespace come from the snapshot's source volume.
-    let snap = atlas_inventory::snapshots::get_snapshot(&s.pool, &snapshot_id)
+    let recorded = atlas_inventory::backups::get_manifest(&s.pool, &backup.id)
         .await?
-        .ok_or_else(|| AppError::Validation("backup snapshot no longer exists".into()))?;
-    let src = atlas_inventory::get_volume(&s.pool, &snap.volume_id).await?;
-    let namespace = src
-        .as_ref()
-        .and_then(|v| v.kubernetes_namespace.clone())
+        .unwrap_or_default();
+    let imported = recorded["imported"].as_bool().unwrap_or(false);
+    let mode = body
+        .mode
+        .clone()
+        .unwrap_or_else(|| if imported { "data" } else { "snapshot" }.into());
+    let data = mode == "data";
+    // The backup's VolumeSnapshot (k8s object) + its namespace come from the snapshot's source
+    // volume. A data restore reads only the bucket, so it goes on without either.
+    let snap = match backup.snapshot_id.as_deref() {
+        Some(id) => atlas_inventory::snapshots::get_snapshot(&s.pool, id).await?,
+        None => None,
+    };
+    if !data && snap.is_none() {
+        return Err(AppError::Validation(
+            "backup snapshot does not exist; restore with mode \"data\"".into(),
+        ));
+    }
+    if data && snap.is_none() && backup.format == "manifest-v1" {
+        return Err(AppError::Validation(
+            "a manifest backup holds no data to restore".into(),
+        ));
+    }
+    let source_id = snap.as_ref().map_or(&backup.volume_id, |s| &s.volume_id);
+    let src = atlas_inventory::get_volume(&s.pool, source_id).await?;
+
+    // What an imported record says came out of a bucket: the caller names the namespace.
+    if let Some(ns) = body.namespace.as_deref() {
+        super::util::check_pvc_namespace(&s, super::util::confined_tenant(&s, &actor), ns)?;
+    } else if imported {
+        return Err(AppError::Validation(
+            "namespace is required to restore an imported backup".into(),
+        ));
+    }
+    let namespace = body
+        .namespace
+        .clone()
+        .or_else(|| src.as_ref().and_then(|v| v.kubernetes_namespace.clone()))
+        .or_else(|| {
+            recorded["pvc"]
+                .as_str()
+                .and_then(|p| p.split_once('/'))
+                .map(|(ns, _)| ns.to_string())
+        })
         .unwrap_or_else(|| "default".into());
     let storage_class = body
         .storage_class
         .or_else(|| src.as_ref().and_then(|v| v.storage_class_name.clone()))
+        .or_else(|| {
+            recorded["volume"]["storage_class"]
+                .as_str()
+                .map(str::to_string)
+        })
         .unwrap_or_else(|| atlas_policy::DEFAULT_BLOCK_SC.to_string());
-    let size_bytes = src.as_ref().map(|v| v.size_bytes).unwrap_or(1_073_741_824);
+    let size_bytes = if data {
+        // The image in the bucket may be larger than the volume is now recorded to be.
+        let known = src
+            .as_ref()
+            .map(|v| v.size_bytes)
+            .max(recorded["volume"]["size_bytes"].as_i64());
+        let size = match (body.size_bytes, known) {
+            (Some(asked), Some(known)) if asked < known => {
+                return Err(AppError::Validation(format!(
+                    "size_bytes must be at least {known}, the size of the backed-up volume"
+                )))
+            }
+            (Some(asked), _) => asked,
+            (None, Some(known)) => known,
+            (None, None) => {
+                return Err(AppError::Validation(
+                    "the size of the backed-up volume is not recorded; pass size_bytes".into(),
+                ))
+            }
+        };
+        super::util::validate_volume_size("size_bytes", size)?;
+        size
+    } else {
+        src.as_ref().map(|v| v.size_bytes).unwrap_or(1_073_741_824)
+    };
 
     // Maintenance: a restore provisions a new volume just like `POST /volumes` does, so it needs
     // the same cordon guard — a cordoned backend rejects new provisioning.
@@ -1445,8 +1587,9 @@ pub(crate) async fn create_restore(
         backup_id: backup.id.clone(),
         new_volume_id: new_volume_id.clone(),
         backend_id: CEPH_BACKEND_ID.into(),
-        snapshot_id,
-        snapshot_k8s_name: snap.name,
+        // Empty without a source snapshot, which only a data restore allows.
+        snapshot_id: snap.as_ref().map(|s| s.id.clone()).unwrap_or_default(),
+        snapshot_k8s_name: snap.map(|s| s.name).unwrap_or_default(),
         new_name: new_name.clone(),
         namespace: namespace.clone(),
         storage_class,
@@ -1458,7 +1601,7 @@ pub(crate) async fn create_restore(
         bucket_endpoint,
         bucket_name,
         bucket_region,
-        mode: body.mode.clone().unwrap_or_else(|| "snapshot".into()),
+        mode,
     };
     // Tenant quota admission (PDF §14): a restore provisions a new volume just like `POST /volumes`
     // does, so it must be admission-checked the same way.

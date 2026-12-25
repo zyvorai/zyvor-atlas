@@ -68,6 +68,11 @@ pub(crate) async fn dispatch_object(
                 .unwrap_or(false);
             if !manifest_verified {
                 tracing::warn!("backup {backup_id} manifest checksum mismatch/unreadable");
+                // With no source snapshot (an imported or orphaned backup) the bucket is all there
+                // is, so what it says now must be what was recorded.
+                if mode == "data" && snapshot_id.is_empty() {
+                    anyhow::bail!("backup {backup_id} manifest does not match its checksum");
+                }
             }
             let manifest: serde_json::Value = manifest_bytes
                 .as_ref()
@@ -501,6 +506,18 @@ pub(crate) async fn dispatch_object(
                 manifest["format"] = data_summary["format"].clone();
                 manifest["data"] = data_summary.clone();
             }
+
+            // What an import needs to rebuild the record if the database is lost.
+            manifest["tenant_id"] = tenant_id.into();
+            if let Some(source_volume) = manifest["source_volume"].as_str() {
+                if let Some(v) = atlas_inventory::get_volume(pool, source_volume).await? {
+                    manifest["volume"] = serde_json::json!({
+                        "name": v.name, "size_bytes": v.size_bytes,
+                        "storage_class": v.storage_class_name,
+                    });
+                }
+            }
+            atlas_inventory::backups::set_manifest(pool, &backup_id, &manifest).await?;
 
             // 4. write the manifest object to RGW, then read it back to verify.
             let manifest_bytes = serde_json::to_vec(&manifest)?;

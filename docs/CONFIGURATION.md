@@ -425,12 +425,12 @@ See [DATABRIDGE.md](DATABRIDGE.md). (`ATLAS_DATABRIDGE_RECONCILE_SECS` is under 
 
 ## atlas-io-agent (separate binary)
 
-clap `env` bindings in [`crates/atlas-io/src/bin/atlas-io-agent.rs`](../crates/atlas-io/src/bin/atlas-io-agent.rs); the matching flag overrides the variable. Fake bio source by default. See [IO_EBPF.md](IO_EBPF.md), [GPU.md](GPU.md).
+clap `env` bindings in [`crates/atlas-io/src/bin/atlas-io-agent.rs`](../crates/atlas-io/src/bin/atlas-io-agent.rs); the matching flag overrides the variable. Live bio source by default. See [IO_EBPF.md](IO_EBPF.md), [GPU.md](GPU.md).
 
 | Variable | Type | Default | Required | Meaning |
 |---|---|---|---|---|
 | `ATLAS_IO_BIND` | host:port | `127.0.0.1:5111` | no | Listen address. |
-| `ATLAS_IO_MODE` | `fake`|`live` | `fake` | no | `live` attaches the block-layer BPF programs (needs the `bpf` build and CAP_BPF + CAP_PERFMON, else it reports the programs missing). |
+| `ATLAS_IO_MODE` | `live`|`fake` | `live` | no | `live` attaches the block-layer BPF programs (needs the `bpf` build and CAP_BPF + CAP_PERFMON, else it reports the programs missing and measurement routes answer 503). `fake` is synthetic data, development only. |
 | `ATLAS_IO_NATIVE_PROCESSES` | csv | `atlas-native-node,atlas-native-mount,atlas-native-nfs,atlas-native-smb,atlas-native-s3,atlas-native-replicate` | no | Native binary names aggregated kernel-side (live); matched against `/proc/<pid>/comm`, so a container needs hostPID. |
 | `ATLAS_IO_NATIVE_PIN_DIR` | path | `/sys/fs/bpf/atlas/native` | no | bpffs directory for pinned native maps; empty disables pinning. |
 | `ATLAS_GPU_MODE` | `fake`|`real`|`off` | follows `--mode` (fake with fake, off with live) | no | GPU telemetry source (`real` uses `nvidia-smi`). |

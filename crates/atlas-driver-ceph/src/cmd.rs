@@ -712,49 +712,110 @@ pub fn mirror_promote_blocker(
     None
 }
 
-/// Actual used (allocated) bytes of every image in a pool (`rbd du --pool <pool> --format json`),
-/// as `(image_name, used_size)` pairs. Used to enrich `rbd ls -l` (which has no `used_size` field).
+/// Allocated bytes of every image in a pool's live data (the head), as `(image_name, bytes)` pairs,
+/// from `rbd du --pool <pool> --format json`. Used to enrich `rbd ls -l`, which has no usage field.
 /// The pool goes in `--pool`: a bare positional is an image spec in the default pool (`rbd`).
 /// `prefix` is the external-cluster `--conf` / `--keyring` / `--mon-host` / `--name` argv.
+///
+/// An image with snapshots costs one more command (see [`DuImage`]). One that cannot be measured
+/// is left out, so its usage reads as unknown, not as too small.
 pub(crate) async fn rbd_du_pool_at(
     prefix: &[String],
     pool: &str,
 ) -> Result<Vec<(String, i64)>, DriverError> {
     let v = rbd_cmd_at(prefix, &["du", "--pool", pool]).await?;
-    Ok(parse_du_images(&v))
+    let mut out = Vec::new();
+    for img in parse_du_images(&v) {
+        if !img.has_snapshots {
+            out.push((img.name, img.head_used));
+            continue;
+        }
+        match rbd_head_allocated_at(prefix, &format!("{pool}/{}", img.name)).await {
+            Ok(used) => out.push((img.name, used)),
+            Err(e) => tracing::warn!("usage of {pool}/{} unknown: {e}", img.name),
+        }
+    }
+    Ok(out)
 }
 
-/// Per-image `(name, used_size)` from `rbd du --format json`. Squid names the image `name`;
-/// `image` is what `rbd ls -l` uses, so accept both.
-fn parse_du_images(v: &serde_json::Value) -> Vec<(String, i64)> {
-    v.get("images")
-        .and_then(|a| a.as_array())
-        .map(|a| {
-            a.iter()
-                .filter_map(|img| {
-                    let name = img
-                        .get("name")
-                        .or_else(|| img.get("image"))
-                        .and_then(|n| n.as_str())?
-                        .to_string();
-                    let used = img.get("used_size").and_then(|u| u.as_i64())?;
-                    Some((name, used))
-                })
-                .collect()
+/// One image in `rbd du` output. An image with snapshots has a row per snapshot (with a `snapshot`
+/// field), oldest first, then the head's row. Each row counts only what was written since the
+/// snapshot before it, so no row, and no sum of them, is what the head has allocated: the head row
+/// misses older data, and the sum counts data once per snapshot interval that rewrote it.
+#[derive(Debug, PartialEq)]
+struct DuImage {
+    name: String,
+    /// `used_size` of the head row: the head's whole allocation only if there are no snapshots.
+    head_used: i64,
+    has_snapshots: bool,
+}
+
+/// The images of `rbd du --format json`. Squid names the image `name`; `image` is what `rbd ls -l`
+/// uses, so accept both.
+fn parse_du_images(v: &serde_json::Value) -> Vec<DuImage> {
+    let Some(rows) = v.get("images").and_then(|a| a.as_array()) else {
+        return Vec::new();
+    };
+    let name_of = |row: &serde_json::Value| {
+        row.get("name")
+            .or_else(|| row.get("image"))
+            .and_then(|n| n.as_str())
+            .map(str::to_string)
+    };
+    let snapshotted: std::collections::HashSet<String> = rows
+        .iter()
+        .filter(|row| row.get("snapshot").is_some())
+        .filter_map(name_of)
+        .collect();
+    rows.iter()
+        .filter(|row| row.get("snapshot").is_none())
+        .filter_map(|row| {
+            let name = name_of(row)?;
+            Some(DuImage {
+                head_used: row.get("used_size").and_then(|u| u.as_i64())?,
+                has_snapshots: snapshotted.contains(&name),
+                name,
+            })
         })
-        .unwrap_or_default()
+        .collect()
 }
 
-/// Actual used (allocated) bytes of an RBD image (`rbd du pool/image --format json`).
+/// Allocated bytes of an image's head (`rbd diff --whole-object pool/image --format json`, from
+/// the image's creation), at the same object granularity as `rbd du`.
+async fn rbd_head_allocated_at(prefix: &[String], spec: &str) -> Result<i64, DriverError> {
+    let v = rbd_cmd_at(prefix, &["diff", "--whole-object", spec]).await?;
+    sum_diff_extents(&v).ok_or_else(|| DriverError::Parse(format!("rbd diff {spec}: bad extents")))
+}
+
+/// Total length of the extents holding data in `rbd diff --format json`. `exists` is the string
+/// `"true"` or `"false"`. `None` if the output is not an extent list.
+fn sum_diff_extents(v: &serde_json::Value) -> Option<i64> {
+    v.as_array()?.iter().try_fold(0i64, |total, extent| {
+        let length = extent.get("length")?.as_i64()?;
+        let exists = extent.get("exists")?;
+        let exists = exists.as_bool().or_else(|| exists.as_str()?.parse().ok())?;
+        Some(if exists {
+            total.saturating_add(length)
+        } else {
+            total
+        })
+    })
+}
+
+/// Allocated bytes of an RBD image's head (`rbd du pool/image --format json`, and `rbd diff` if it
+/// has snapshots).
 pub async fn rbd_du_image(pool: &str, image: &str) -> Result<i64, DriverError> {
     let spec = format!("{pool}/{image}");
     let v = rbd_cmd(&["du", &spec]).await?;
-    v.get("images")
-        .and_then(|a| a.as_array())
-        .and_then(|a| a.first())
-        .and_then(|img| img.get("used_size"))
-        .and_then(|u| u.as_i64())
-        .ok_or_else(|| DriverError::Parse(format!("rbd du {spec}: no used_size")))
+    let img = parse_du_images(&v)
+        .into_iter()
+        .next()
+        .ok_or_else(|| DriverError::Parse(format!("rbd du {spec}: no used_size")))?;
+    if img.has_snapshots {
+        rbd_head_allocated_at(&[], &spec).await
+    } else {
+        Ok(img.head_used)
+    }
 }
 
 /// Protect a snapshot so it can be used as a clone parent (`rbd snap protect`).
@@ -1374,7 +1435,7 @@ async fn run_json_bounded(
 mod tests {
     use super::{
         interpret_ok_to_stop, journal_peers_replayed, mirror_promote_blocker, parse_du_images,
-        parse_rbd_native_id,
+        parse_rbd_native_id, sum_diff_extents, DuImage,
     };
     use serde_json::json;
 
@@ -1396,16 +1457,61 @@ mod tests {
             {"name":"csi-vol-8ae5","id":"15295d","provisioned_size":1073741824,"used_size":50331648},
             {"name":"dedup-live","id":"132379","provisioned_size":1048576,"used_size":1048576}],
             "total_provisioned_size":1074790400,"total_used_size":51380224});
+        let image = |name: &str, head_used, has_snapshots| DuImage {
+            name: name.into(),
+            head_used,
+            has_snapshots,
+        };
         assert_eq!(
             parse_du_images(&squid),
             vec![
-                ("csi-vol-8ae5".to_string(), 50331648),
-                ("dedup-live".to_string(), 1048576)
+                image("csi-vol-8ae5", 50331648, false),
+                image("dedup-live", 1048576, false)
             ]
         );
         let older = json!({"images":[{"image":"a","used_size":7}]});
-        assert_eq!(parse_du_images(&older), vec![("a".to_string(), 7)]);
+        assert_eq!(parse_du_images(&older), vec![image("a", 7, false)]);
         assert!(parse_du_images(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn du_snapshot_rows_mark_the_image_and_are_not_its_usage() {
+        // Shape written by Ceph 19.2.3 `DiskUsage.cc`; not captured from a cluster.
+        let v = json!({"images":[
+            {"name":"vm","id":"1","snapshot":"s1","snapshot_id":4,"provisioned_size":100,"used_size":80},
+            {"name":"vm","id":"1","snapshot":"s2","snapshot_id":5,"provisioned_size":100,"used_size":8},
+            {"name":"vm","id":"1","provisioned_size":100,"used_size":4},
+            {"name":"plain","id":"2","provisioned_size":100,"used_size":30}],
+            "total_provisioned_size":200,"total_used_size":122});
+        assert_eq!(
+            parse_du_images(&v),
+            vec![
+                DuImage {
+                    name: "vm".into(),
+                    head_used: 4,
+                    has_snapshots: true
+                },
+                DuImage {
+                    name: "plain".into(),
+                    head_used: 30,
+                    has_snapshots: false
+                }
+            ]
+        );
+    }
+
+    #[test]
+    fn diff_extents_count_only_data_that_exists() {
+        // Shape written by Ceph 19.2.3 `Diff.cc`; not captured from a cluster.
+        let v = json!([
+            {"offset":0,"length":4194304,"exists":"true"},
+            {"offset":4194304,"length":4194304,"exists":"false"},
+            {"offset":8388608,"length":1048576,"exists":"true"}
+        ]);
+        assert_eq!(sum_diff_extents(&v), Some(5242880));
+        assert_eq!(sum_diff_extents(&json!([])), Some(0));
+        assert_eq!(sum_diff_extents(&json!({})), None);
+        assert_eq!(sum_diff_extents(&json!([{"offset":0}])), None);
     }
 
     #[test]

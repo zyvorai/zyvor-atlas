@@ -16,7 +16,8 @@
 #   GROUP_SNAPSHOTS      skip (default) | auto: opt in to VolumeGroupSnapshot CRDs and classes. Rook turns
 #                        group snapshots on in its CSI sidecars once the CRDs exist, and a sidecar older
 #                        than them then stops handling every snapshot. With skip, a controller installed
-#                        here runs with the feature off
+#                        here runs with the feature off. auto is refused (as skip, with a warning) while a
+#                        Ceph CSI provisioner runs a csi-snapshotter older than v8.4 or of unreadable version
 #   RBD_GROUP_CLASS      group class for Ceph RBD (default zyvor-rbd-groupsnapclass)
 #   CEPHFS_GROUP_CLASS   group class for CephFS (default zyvor-cephfs-groupsnapclass)
 #   RBD_GROUP_POOL       RBD pool of the group class; empty takes the one the StorageClasses name
@@ -63,6 +64,21 @@ create() {
   info "some objects already existed and were left as they are"
 }
 
+# 0. Sidecar guard. The group CRDs make Rook turn group snapshots on in its csi-snapshotter sidecars.
+# v8.0-v8.1 then watch v1alpha1 and v8.2-v8.3 v1beta1, neither of which these CRDs store, and stop
+# handling every snapshot. v8.4 is the first that reads the stored v1beta2. Every namespace is read:
+# the CRDs are cluster-wide.
+if [ -n "$GROUPS_OK" ]; then
+  sidecars="$($KUBECTL get deployments -A -o jsonpath='{range .items[*]}{.metadata.namespace}{"/"}{.metadata.name}{" "}{.spec.template.spec.containers[?(@.name=="csi-snapshotter")].image}{"\n"}{end}')"
+  old="$(printf '%s\n' "$sidecars" |
+    grep -E '/[^ ]*(rbd\.csi\.ceph\.com-ctrlplugin|cephfs\.csi\.ceph\.com-ctrlplugin|csi-rbdplugin-provisioner|csi-cephfsplugin-provisioner)[^ /]* [^ ]' |
+    grep -Ev ':v(8\.([4-9]|[1-9][0-9])|9|[1-9][0-9])\.[^/]*$' | tr '\n' ';' || true)"
+  if [ -n "$old" ]; then
+    GROUPS_OK=""
+    warn "volume group snapshots NOT set up: csi-snapshotter older than v8.4, or of unreadable version, in: ${old%;}. Upgrade Rook first (docs/SNAPSHOTS.md). If the group CRDs already exist, keep CSI_ENABLE_VOLUME_GROUP_SNAPSHOT \"false\" in rook-ceph-operator-config."
+  fi
+fi
+
 # 1. CRDs
 # crd GROUP KIND: create it if missing; fails when the one in the cluster does not serve v1.
 crd() {
@@ -89,7 +105,7 @@ for kind in volumesnapshotclasses volumesnapshotcontents volumesnapshots; do
 done
 if [ "$GROUPS_MODE" = skip ]; then
   info "volume group snapshots: not requested (GROUP_SNAPSHOTS=auto enables them, docs/SNAPSHOTS.md)"
-else
+elif [ -n "$GROUPS_OK" ]; then
   for kind in volumegroupsnapshotclasses volumegroupsnapshotcontents volumegroupsnapshots; do
     crd groupsnapshot.storage.k8s.io "$kind" || GROUPS_OK=""
   done

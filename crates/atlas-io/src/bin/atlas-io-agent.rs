@@ -1,6 +1,7 @@
 // Copyright (c) 2026 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
-//! Node agent. Fake mode is the default so `make run` / CI never need CAP_BPF.
+//! Node agent. Live mode is the default, so synthetic data is only ever served on request
+//! (`--mode fake`, which `make run` sets so development never needs CAP_BPF).
 
 use std::net::SocketAddr;
 use std::path::Path;
@@ -22,9 +23,9 @@ struct Cli {
     /// Bind address.
     #[arg(long, env = "ATLAS_IO_BIND", default_value = "127.0.0.1:5111")]
     bind: SocketAddr,
-    /// `fake` (scripted events) or `live` (block-layer BPF; needs the `bpf` build and
-    /// CAP_BPF + CAP_PERFMON, else it reports the programs missing).
-    #[arg(long, env = "ATLAS_IO_MODE", default_value = "fake")]
+    /// `live` (block-layer BPF; needs the `bpf` build and CAP_BPF + CAP_PERFMON, else it reports
+    /// the programs missing) or `fake` (synthetic scripted events, for development only).
+    #[arg(long, env = "ATLAS_IO_MODE", default_value = "live", value_parser = ["live", "fake"])]
     mode: String,
     /// Atlas Native binary names whose block I/O is aggregated kernel-side (live mode). Matched
     /// against /proc/<pid>/comm, so a containerised agent needs hostPID.
@@ -54,7 +55,13 @@ async fn main() -> Result<()> {
 
     let cli = Cli::parse();
     let collector = match cli.mode.as_str() {
-        "live" => {
+        "fake" => {
+            tracing::warn!(
+                "fake mode: every reading is synthetic, nothing on this host is measured"
+            );
+            Collector::new(Box::new(FakeSource::demo()), DeviceMap::lab())
+        }
+        _ => {
             let src = source::live(
                 &cli.native_processes,
                 (!cli.native_pin_dir.is_empty()).then(|| Path::new(&cli.native_pin_dir)),
@@ -65,7 +72,6 @@ async fn main() -> Result<()> {
             });
             Collector::new(src, DeviceMap::from_sysfs())
         }
-        _ => Collector::new(Box::new(FakeSource::demo()), DeviceMap::lab()),
     };
     collector.poll();
     let poller = collector.clone();
@@ -129,5 +135,31 @@ async fn shutdown_signal() {
     tokio::select! {
         _ = ctrl_c => {}
         _ = terminate => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn mode_defaults_to_live() {
+        let cmd = Cli::command();
+        let mode = cmd
+            .get_arguments()
+            .find(|a| a.get_id() == "mode")
+            .expect("--mode");
+        assert_eq!(mode.get_default_values(), ["live"]);
+    }
+
+    #[test]
+    fn a_mistyped_mode_is_rejected_rather_than_read_as_fake() {
+        for bad in ["real", "Live", ""] {
+            assert!(
+                Cli::try_parse_from(["atlas-io-agent", "--mode", bad]).is_err(),
+                "{bad:?}"
+            );
+        }
     }
 }

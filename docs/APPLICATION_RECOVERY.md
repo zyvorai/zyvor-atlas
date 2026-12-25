@@ -284,14 +284,16 @@ The gateway reads the JSON file named by `ATLAS_APP_HOOKS_FILE` on every request
       "pod_selector": "app=db",
       "container": "freezer",
       "pre": ["/sbin/fsfreeze", "--freeze", "/data"],
-      "post": ["/sbin/fsfreeze", "--unfreeze", "/data"],
+      "post": ["sh", "-c", "fsfreeze -u /data || { fsfreeze -f /data && fsfreeze -u /data; }"],
       "timeout_seconds": 20
     }
   ]
 }
 ```
 
-`fsfreeze` needs a container that has the volume mounted and `CAP_SYS_ADMIN`. A database flush is
+`fsfreeze` needs a container that has the volume mounted and `CAP_SYS_ADMIN`. A bare
+`fsfreeze --unfreeze` fails on a filesystem that is not frozen, so the post hook above proves that
+case by freezing and unfreezing; without this it would be retried forever. A database flush is
 the other common shape (`pre` flushes or checkpoints, `post` is `["true"]`); a lock that lives only
 as long as one client session cannot be held from one command to the next. Commands run without a
 shell and their output is discarded. Do not put credentials in them: use the pod's environment.
@@ -307,12 +309,17 @@ shell and their output is discarded. Do not put credentials in them: use the pod
 - **Post hooks always run** for every pre hook that was started. Each is journalled in the database
   first. After a gateway restart another replica, or the restarted one, runs them once the 30 second
   lease lapses, and marks the unfinished point `failed`. A failing post hook is retried with growing
-  delays, 30 times, then recorded as `abandoned` in the audit log: check the application by hand.
-  Until then new hooked captures of that namespace are refused. A post hook must be safe to run
-  when its pre hook did nothing, and to run twice.
-- **A timeout does not kill the command in the pod.** A pre hook that hangs can still freeze after
-  its post hook has run, and a gateway that stays down thaws nothing. Give freeze commands their own
-  bound, for example `timeout` in the pod and a self-thaw timer.
+  delays, up to 10 minutes apart, for as long as it fails; after 30 attempts it is also recorded as
+  `stuck` in the audit log and the gateway log. It is never dropped, and new hooked captures of the
+  namespace are refused meanwhile. A post hook must succeed when its pre hook did nothing, and when
+  run twice.
+- **A timeout does not kill the command in the pod.** When a pre hook times out or ends without an
+  exit status, its post hook runs at once and again after its `timeout_seconds` (at least 30), since
+  the pre hook may freeze late. A command that hangs longer than that, or a gateway that stays down,
+  is not covered: give freeze commands their own bound, for example `timeout` in the pod and a
+  self-thaw timer.
+- **A deleted pod counts as thawed.** A frozen filesystem can outlive its pod on the node; check it
+  if a hooked pod was deleted during a capture.
 - **Audit.** Every execution is recorded as `app_recovery.hook`: `started`, then `succeeded` or
   `failed`, with hook, pod and phase, not the command.
 
@@ -322,6 +329,26 @@ and granted per namespace. Helm: `appRecovery.enabled=true`, `appRecovery.hooks.
 `deploy/k8s/atlas-app-recovery-hooks-rbac.yaml` for each namespace and mount the file yourself.
 Anyone who can label pods or edit images in a hooked namespace controls what those commands reach
 inside it.
+
+### First hooked run on a disposable cluster
+
+1. Use a throwaway namespace with one pod and one PVC holding test data, on a cluster you can
+   rebuild. Never start with `fsfreeze` of a volume the node or Atlas needs, such as Atlas's own.
+2. Apply the hooks RBAC for that namespace only and check it:
+   `kubectl auth can-i create pods/exec -n NS --as=system:serviceaccount:zyvor-system:atlas-gateway`
+   must say yes, and no for any other namespace.
+3. Start with harmless hooks (`pre` and `post` write a line to a file). Take a point with
+   `application_consistent` and check the order in the file and the `app_recovery.hook` audit rows.
+4. Make `pre` `sleep 60` with `timeout_seconds` 5: the request fails, `post` runs twice.
+5. Make `post` fail: the namespace stays blocked and `post` is retried. Fix it and check it clears.
+6. Make `pre` sleep 20, delete the gateway pod meanwhile: `post` must run after the restart.
+7. Only then try the real freeze. Keep a shell open in the pod to run
+   `fsfreeze -u /data` by hand, and run the post command once on an unfrozen filesystem: it must
+   exit 0.
+8. Restore the point into a new namespace and compare the data.
+
+To clear a run whose post hook can never succeed: thaw the application by hand, then delete its row
+with `DELETE FROM app_recovery_hook_runs WHERE namespace='NS';`.
 
 ### Restore
 

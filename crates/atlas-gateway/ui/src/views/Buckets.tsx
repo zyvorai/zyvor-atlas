@@ -93,7 +93,21 @@ export default function Buckets() {
             { h: "Endpoint", f: (b) => <span className="mono bu-dim">{b.endpoint || "—"}</span> },
           ]}
           actions={(b) => b.external ? (
-            b.state === "bound" && (
+            b.state === "bound" && (<>
+              <Button size="sm" onClick={() => confirmThen(
+                {
+                  title: `Import backups from ${b.name}?`,
+                  message: "Recreates records for the backups found in this bucket. Existing records are not changed.",
+                  confirmLabel: "Import",
+                },
+                async () => {
+                  try {
+                    const { data: r } = await http.post(`/backup-targets/${b.id}/import`, {}, { timeout: 600000 });
+                    toast(`imported ${r.imported.length}, already present ${r.already_present.length}, skipped ${r.skipped.length}${r.truncated ? " (listing truncated)" : ""}`, "ok");
+                    inv("backups", "summary");
+                  } catch (e) { toast(`import: ${apiError(e)}`, "err"); }
+                },
+              )}>Import backups</Button>
               <Button size="sm" variant="danger" onClick={() => confirmThen(
                 {
                   title: `Unregister ${b.name}?`,
@@ -103,7 +117,7 @@ export default function Buckets() {
                 },
                 () => submitJob("delete", `/buckets/${b.id}?force=true`, null, "unregister backup target", refetch),
               )}>Unregister</Button>
-            )
+            </>)
           ) : (
             <>
               <Button size="sm" onClick={async () => {

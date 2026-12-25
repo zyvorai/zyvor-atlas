@@ -17,8 +17,12 @@ const SNAPSHOT_GROUP: &str = "snapshot.storage.k8s.io";
 pub enum ExecError {
     #[error("the pod no longer exists")]
     PodGone,
+    /// The command ran and reported failure.
     #[error("{0}")]
     Failed(String),
+    /// No exit status was seen, so the command may still be running in the pod.
+    #[error("{0}")]
+    Unknown(String),
 }
 
 fn snapshot_resource(kind: &str) -> ApiResource {
@@ -84,11 +88,11 @@ impl K8sDriver {
             .await
             .map_err(|e| match e {
                 kube::Error::Api(e) if e.code == 404 => ExecError::PodGone,
-                e => ExecError::Failed(format!("exec: {e}")),
+                e => ExecError::Unknown(format!("exec: {e}")),
             })?;
         let status = process
             .take_status()
-            .ok_or_else(|| ExecError::Failed("exec has no status channel".into()))?;
+            .ok_or_else(|| ExecError::Unknown("exec has no status channel".into()))?;
         let stderr = process.stderr();
         // The command blocks if nothing reads its stderr.
         let drain = async {
@@ -100,13 +104,13 @@ impl K8sDriver {
         process
             .join()
             .await
-            .map_err(|e| ExecError::Failed(format!("exec: {e}")))?;
+            .map_err(|e| ExecError::Unknown(format!("exec: {e}")))?;
         match status {
             Some(s) if s.status.as_deref() == Some("Success") => Ok(()),
             Some(s) => Err(ExecError::Failed(
                 s.message.unwrap_or_else(|| "command failed".into()),
             )),
-            None => Err(ExecError::Failed(
+            None => Err(ExecError::Unknown(
                 "exec ended without an exit status".into(),
             )),
         }

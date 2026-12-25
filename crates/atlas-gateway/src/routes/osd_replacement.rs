@@ -6,7 +6,9 @@
 //! Kubernetes or the disk is printed for the administrator to do; Atlas never wipes a device.
 
 use std::collections::BTreeSet;
+use std::future::Future;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::{
     extract::{Path, Query, State},
@@ -16,6 +18,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use atlas_common::config::CephDriverMode;
 use atlas_common::{ids, AppError, AppResult};
 use atlas_driver_core::{DriverError, StorageDriver};
 use atlas_inventory::osd_replacements::{self as store, Replacement};
@@ -26,6 +29,22 @@ use crate::state::AppState;
 
 /// One advance at a time in this process; the stage compare-and-set covers other replicas.
 static ADVANCING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// A Ceph question or command that takes longer than this is abandoned (the child is killed).
+const QUESTION_TIMEOUT: Duration = Duration::from_secs(60);
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Health checks under which moving an OSD's data elsewhere can stop writes cluster-wide or make
+/// an outage worse.
+const OUT_BLOCKERS: [&str; 7] = [
+    "OSD_FULL",
+    "OSD_BACKFILLFULL",
+    "OSD_NEARFULL",
+    "POOL_FULL",
+    "POOL_BACKFILLFULL",
+    "POOL_NEARFULL",
+    "PG_AVAILABILITY",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Stage {
@@ -114,6 +133,8 @@ pub(crate) struct Observed {
     same_disk: bool,
     ok_to_stop: Option<bool>,
     safe_to_destroy: Option<bool>,
+    /// Health checks that forbid marking this OSD out now.
+    blockers: Vec<String>,
     /// An up and in OSD on the host that is new since the replacement started.
     new_osd: Option<i64>,
 }
@@ -140,6 +161,12 @@ pub(crate) fn gate(stage: Stage, osd: i64, o: &Observed) -> Result<(), String> {
             if stage == Stage::MarkOut {
                 if o.ok_to_stop != Some(true) {
                     return Err(format!("Ceph does not report osd.{osd} ok to stop"));
+                }
+                if !o.blockers.is_empty() {
+                    return Err(format!(
+                        "the cluster reports {}; fix that before moving data off osd.{osd}",
+                        o.blockers.join(", ")
+                    ));
                 }
                 return Ok(());
             }
@@ -241,24 +268,43 @@ fn disk_of(osd: i64, metadata: &Value, device_ls: &Value, tree: &Value) -> Disk 
     disk
 }
 
-/// `(id, up, in)` of every OSD in the tree.
+/// `(id, up, in)` of every OSD in the tree, including `stray` ones outside the CRUSH hierarchy:
+/// those still exist, so they must not be mistaken for purged.
 fn tree_osds(tree: &Value) -> Vec<(i64, bool, bool)> {
-    tree["nodes"]
-        .as_array()
-        .map(|nodes| {
-            nodes
-                .iter()
-                .filter(|n| n["type"] == "osd")
-                .filter_map(|n| {
-                    Some((
-                        n["id"].as_i64()?,
-                        n["status"] == "up",
-                        n["reweight"].as_f64().is_some_and(|w| w > 0.0),
-                    ))
-                })
-                .collect()
+    ["nodes", "stray"]
+        .iter()
+        .filter_map(|key| tree[*key].as_array())
+        .flatten()
+        .filter(|n| n["type"] == "osd")
+        .filter_map(|n| {
+            Some((
+                n["id"].as_i64()?,
+                n["status"] == "up",
+                n["reweight"].as_f64().is_some_and(|w| w > 0.0),
+            ))
         })
-        .unwrap_or_default()
+        .collect()
+}
+
+/// The blocking health checks in `ceph status`. `None` when it carries no health report.
+fn out_blockers(status: &Value) -> Option<Vec<String>> {
+    let checks = status["health"]["checks"].as_object()?;
+    Some(
+        OUT_BLOCKERS
+            .iter()
+            .filter(|c| checks.contains_key(**c))
+            .map(|c| c.to_string())
+            .collect(),
+    )
+}
+
+async fn ask<T>(question: impl Future<Output = Result<T, DriverError>>) -> AppResult<T> {
+    match tokio::time::timeout(QUESTION_TIMEOUT, question).await {
+        Ok(answer) => answer.map_err(unanswered),
+        Err(_) => Err(AppError::Unavailable(
+            "cannot ask Ceph whether this is safe: it did not answer in time".into(),
+        )),
+    }
 }
 
 fn driver(s: &AppState) -> AppResult<Arc<dyn StorageDriver>> {
@@ -278,11 +324,18 @@ struct Cluster {
 }
 
 async fn read_cluster(d: &Arc<dyn StorageDriver>) -> AppResult<Cluster> {
-    Ok(Cluster {
-        tree: d.ceph_osd_tree().await.map_err(unanswered)?,
-        metadata: d.ceph_osd_metadata().await.map_err(unanswered)?,
-        devices: d.ceph_device_ls().await.map_err(unanswered)?,
-    })
+    let c = Cluster {
+        tree: ask(d.ceph_osd_tree()).await?,
+        metadata: ask(d.ceph_osd_metadata()).await?,
+        devices: ask(d.ceph_device_ls()).await?,
+    };
+    // An empty answer must not read as "that OSD is gone".
+    if tree_osds(&c.tree).is_empty() {
+        return Err(AppError::Unavailable(
+            "Ceph returned an OSD tree without any OSD".into(),
+        ));
+    }
+    Ok(c)
 }
 
 fn strings(raw: &str) -> Vec<String> {
@@ -304,17 +357,17 @@ async fn observe(d: &Arc<dyn StorageDriver>, r: &Replacement, stage: Stage) -> A
         ..Observed::default()
     };
     if stage == Stage::MarkOut && o.exists {
-        let v = d
-            .ceph_osd_ok_to_stop(&[r.osd_id])
-            .await
-            .map_err(unanswered)?;
+        let v = ask(d.ceph_osd_ok_to_stop(&[r.osd_id])).await?;
         o.ok_to_stop = v["ok_to_stop"].as_bool();
+        // An OSD that is already out moves no more data.
+        if me.is_some_and(|o| o.2) {
+            let status = ask(d.ceph_status()).await?;
+            o.blockers = out_blockers(&status)
+                .ok_or_else(|| AppError::Unavailable("Ceph returned no health report".into()))?;
+        }
     }
     if matches!(stage, Stage::Drain | Stage::StopDaemons | Stage::Purge) && o.exists {
-        let v = d
-            .ceph_osd_safe_to_destroy(r.osd_id)
-            .await
-            .map_err(unanswered)?;
+        let v = ask(d.ceph_osd_safe_to_destroy(r.osd_id)).await?;
         o.safe_to_destroy = v["safe_to_destroy"].as_bool();
     }
     if stage == Stage::Verify {
@@ -323,7 +376,13 @@ async fn observe(d: &Arc<dyn StorageDriver>, r: &Replacement, stage: Stage) -> A
             .iter()
             .filter(|(id, up, is_in)| *up && *is_in && (*id == r.osd_id || !baseline.contains(id)))
             .map(|o| o.0)
-            .find(|id| tree_host(&c.tree, *id).as_deref() == Some(r.host.as_str()));
+            // The same source as `r.host`: a CRUSH host name can differ from the node's name.
+            .find(|id| {
+                disk_of(*id, &c.metadata, &c.devices, &c.tree)
+                    .host
+                    .as_deref()
+                    == Some(r.host.as_str())
+            });
     }
     Ok(o)
 }
@@ -332,6 +391,12 @@ async fn observe(d: &Arc<dyn StorageDriver>, r: &Replacement, stage: Stage) -> A
 fn instructions(stage: Stage, r: &Replacement, ns: &str) -> Value {
     let (osd, host) = (r.osd_id, r.host.as_str());
     let devices = strings(&r.devices).join(", ");
+    let ids = strings(&r.device_ids);
+    let serial = if ids.is_empty() {
+        "Ceph reported no device id, so identify the drive by hand".to_string()
+    } else {
+        format!("Ceph device id {}", ids.join(", "))
+    };
     let (summary, commands): (String, Vec<String>) = match stage {
         Stage::MarkOut => (
             format!("Atlas runs `ceph osd out {osd}` so Ceph moves its data elsewhere."),
@@ -362,7 +427,8 @@ fn instructions(stage: Stage, r: &Replacement, ns: &str) -> Value {
         Stage::SwapDisk => (
             format!(
                 "By hand, on host {host}: delete the old deployment, replace the disk behind \
-                 {devices}, and check the new disk is empty. Atlas never wipes a disk; if it must \
+                 {devices} ({serial}; names can change after a reboot), and check the new disk is \
+                 empty. Atlas never wipes a disk; if it must \
                  be wiped, check the device twice and follow Rook's teardown guide. If the \
                  CephCluster lists devices or uses a filter, update it for the new disk. A \
                  separate DB device may still hold the old OSD's volume; clean only that volume. \
@@ -427,7 +493,13 @@ async fn audit(s: &AppState, actor: &Actor, step: &str, r: &Replacement, status:
 
 /// Rook's PVC-based clusters follow a different procedure, which this flow does not cover.
 async fn refuse_pvc_based(s: &AppState) -> AppResult<()> {
+    let real = matches!(s.config.ceph_driver_mode, CephDriverMode::Real);
     let Some(k8s) = s.k8s.as_ref() else {
+        if real {
+            return Err(AppError::Unavailable(
+                "no Kubernetes connection, so the CephCluster cannot be checked".into(),
+            ));
+        }
         return Ok(());
     };
     let spec = k8s
@@ -440,9 +512,14 @@ async fn refuse_pvc_based(s: &AppState) -> AppResult<()> {
         )
         .await
         .map_err(|e| AppError::Unavailable(format!("cannot read the CephCluster: {e}")))?;
-    let pvc_based = spec
-        .as_ref()
-        .and_then(|v| v["storage"]["storageClassDeviceSets"].as_array())
+    let spec = spec.ok_or_else(|| {
+        AppError::Conflict(format!(
+            "CephCluster {}/{} was not found; this flow only covers Rook clusters",
+            s.config.rook_namespace, s.config.rook_cluster_name
+        ))
+    })?;
+    let pvc_based = spec["storage"]["storageClassDeviceSets"]
+        .as_array()
         .is_some_and(|a| !a.is_empty());
     if pvc_based {
         return Err(AppError::Conflict(
@@ -496,7 +573,7 @@ async fn plan_for(s: &AppState, osd: i64) -> AppResult<Plan> {
              per disk"
         )));
     }
-    let ok = d.ceph_osd_ok_to_stop(&[osd]).await.map_err(unanswered)?;
+    let ok = ask(d.ceph_osd_ok_to_stop(&[osd])).await?;
     Ok(Plan {
         disk,
         host,
@@ -623,6 +700,11 @@ pub(crate) async fn get_osd_replacement(
             Ok(d) => observe(&d, &r, stage).await,
             Err(e) => Err(e),
         };
+        // Do not offer the stop commands once Ceph no longer says the data is elsewhere.
+        let safe = matches!(&checked, Ok(o) if o.same_disk && o.safe_to_destroy == Some(true));
+        if stage == Stage::StopDaemons && !safe {
+            out["next"]["commands"] = json!([]);
+        }
         out["check"] = match checked {
             Ok(o) => match gate(stage, r.osd_id, &o) {
                 Ok(()) => json!({ "ready": true, "new_osd": o.new_osd }),
@@ -650,9 +732,21 @@ pub(crate) async fn advance_osd_replacement(
     Json(body): Json<AdvanceBody>,
 ) -> AppResult<Json<Value>> {
     require_admin(&s, &actor)?;
-    let _one = ADVANCING
+    let one = ADVANCING
         .try_lock()
         .map_err(|_| AppError::Conflict("a replacement step is already running".into()))?;
+    // On its own task: a client that disconnects must not kill a command half way or leave it
+    // unrecorded.
+    tokio::spawn(async move {
+        let _one = one;
+        advance(s, actor, id, body).await
+    })
+    .await
+    .map_err(|e| AppError::Internal(e.to_string()))?
+    .map(Json)
+}
+
+async fn advance(s: AppState, actor: Actor, id: String, body: AdvanceBody) -> AppResult<Value> {
     let r = load(&s, &id).await?;
     let stage = Stage::parse(&r.stage)?;
     if !r.active {
@@ -679,24 +773,39 @@ pub(crate) async fn advance_osd_replacement(
         audit(&s, &actor, stage.as_str(), &r, "refused", &reason).await;
         return Err(AppError::Conflict(reason));
     }
-    let ran = match stage {
-        Stage::MarkOut => d.ceph_osd_out(r.osd_id).await,
-        Stage::Purge if o.exists => d.ceph_osd_purge(r.osd_id).await,
-        _ => Ok(()),
+    let destructive = match stage {
+        Stage::MarkOut => true,
+        Stage::Purge => o.exists,
+        _ => false,
     };
-    if let Err(e) = ran {
-        audit(&s, &actor, stage.as_str(), &r, "error", &e.to_string()).await;
-        return Err(AppError::Driver(e.to_string()));
+    if destructive {
+        audit(&s, &actor, stage.as_str(), &r, "started", "").await;
+        let command = async {
+            match stage {
+                Stage::MarkOut => d.ceph_osd_out(r.osd_id).await,
+                _ => d.ceph_osd_purge(r.osd_id).await,
+            }
+        };
+        let ran = match tokio::time::timeout(COMMAND_TIMEOUT, command).await {
+            Ok(ran) => ran.map_err(|e| e.to_string()),
+            Err(_) => Err("the command did not finish in time; check `ceph osd tree`".into()),
+        };
+        if let Err(e) = ran {
+            audit(&s, &actor, stage.as_str(), &r, "error", &e).await;
+            return Err(AppError::Driver(e));
+        }
     }
     let next = stage.next();
     let finished = next == Stage::Completed;
-    if !store::set_stage(&s.pool, &id, stage.as_str(), next.as_str(), finished).await? {
-        return Err(AppError::Conflict(
-            "the replacement changed while this step ran; reload it".into(),
-        ));
-    }
+    // Audited before the stage is recorded, so a command that ran is never missing from the log.
     audit(&s, &actor, stage.as_str(), &r, "ok", "").await;
-    Ok(Json(record_json(&load(&s, &id).await?)))
+    if !store::set_stage(&s.pool, &id, stage.as_str(), next.as_str(), finished).await? {
+        return Err(AppError::Conflict(format!(
+            "the replacement changed while step {} ran; reload it and check `ceph osd tree`",
+            stage.as_str()
+        )));
+    }
+    Ok(record_json(&load(&s, &id).await?))
 }
 
 #[derive(Debug, Deserialize)]
@@ -738,7 +847,8 @@ pub(crate) async fn abort_osd_replacement(
             r.osd_id
         ),
         Stage::StopDaemons | Stage::Purge => format!(
-            "osd.{0} may be out and stopped. Scale rook-ceph-osd-{0} and rook-ceph-operator back \
+            "osd.{0} may be out and stopped (check `ceph osd tree`: if it is absent, it was \
+             purged). Scale rook-ceph-osd-{0} and rook-ceph-operator back \
              to 1 replica, then `ceph osd in {0}`.",
             r.osd_id
         ),
@@ -764,8 +874,28 @@ mod tests {
             same_disk: true,
             ok_to_stop: Some(true),
             safe_to_destroy: Some(true),
+            blockers: Vec::new(),
             new_osd: None,
         }
+    }
+
+    #[test]
+    fn a_full_or_unavailable_cluster_is_not_given_more_to_move() {
+        let status = json!({ "health": { "checks": { "OSD_NEARFULL": {}, "OSD_DOWN": {} } } });
+        assert_eq!(out_blockers(&status).unwrap(), vec!["OSD_NEARFULL"]);
+        assert_eq!(out_blockers(&json!({ "health": {} })), None);
+        let o = Observed {
+            blockers: vec!["OSD_NEARFULL".into()],
+            ..safe()
+        };
+        assert!(gate(Stage::MarkOut, 3, &o).is_err());
+    }
+
+    #[test]
+    fn a_stray_osd_still_exists() {
+        let tree = json!({ "nodes": [],
+            "stray": [{ "id": 3, "type": "osd", "status": "down", "reweight": 0.0 }] });
+        assert_eq!(tree_osds(&tree), vec![(3, false, false)]);
     }
 
     #[test]

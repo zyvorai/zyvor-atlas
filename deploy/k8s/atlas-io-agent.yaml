@@ -1,15 +1,10 @@
 # Copyright (c) 2026 ZyvorAI Labs Private Limited.
 # SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
-# Optional node sensor. Default is fake so a lab cluster can exercise the API without CAP_BPF.
-# Live mode (block-layer BPF, docs/IO_EBPF.md): set --mode/ATLAS_IO_MODE to live and give the
-# container, instead of privileged:
-#   securityContext:
-#     runAsUser: 0
-#     seccompProfile: { type: Unconfined }   # RuntimeDefault blocks perf_event_open without SYS_ADMIN
-#     capabilities: { drop: [ALL], add: [BPF, PERFMON] }
-#   volumeMounts: [{ name: tracefs, mountPath: /sys/kernel/tracing, readOnly: true }]
-#   volumes:      [{ name: tracefs, hostPath: { path: /sys/kernel/tracing } }]
-# Without them the agent still serves, reporting the programs missing.
+# Optional node sensor: block-layer BPF, live mode (docs/IO_EBPF.md). Instead of privileged it runs as
+# uid 0 with CAP_BPF + CAP_PERFMON, an Unconfined seccomp profile and the host tracefs, on nodes with
+# kernel BTF. A namespace enforcing the baseline or restricted Pod Security level rejects it. If the
+# programs cannot attach the agent still serves /health, names them missing and answers 503 for
+# measurements; it never substitutes synthetic data (--mode fake is for development only).
 # The Atlas Native view (/io/native) also needs hostPID: true (it matches host tgids), and to pin
 # its maps the host bpffs mounted outside /sys (RuntimeDefault AppArmor refuses writes there):
 #   volumeMounts: [{ name: bpffs, mountPath: /host-bpf }]
@@ -33,14 +28,16 @@ spec:
         app.kubernetes.io/name: atlas-io-agent
     spec:
       hostPID: false
+      volumes:
+        - { name: tracefs, hostPath: { path: /sys/kernel/tracing } }
       containers:
         - name: agent
           image: ghcr.io/zyvorai/atlas-io-agent:0.13.0
           imagePullPolicy: IfNotPresent
-          args: ["--bind", "0.0.0.0:5111", "--mode", "fake"]
+          args: ["--bind", "0.0.0.0:5111", "--mode", "live"]
           env:
             - name: ATLAS_IO_MODE
-              value: "fake"
+              value: "live"
             # Optional bearer token for the whole API except /health (also gates /mcp). Create it with
             #   kubectl -n zyvor-system create secret generic atlas-io-agent-auth \
             #     --from-literal=token="$(openssl rand -hex 32)"
@@ -58,6 +55,12 @@ spec:
             httpGet:
               path: /health
               port: http
+          securityContext:
+            runAsUser: 0
+            seccompProfile: { type: Unconfined }   # RuntimeDefault blocks perf_event_open without SYS_ADMIN
+            capabilities: { drop: [ALL], add: [BPF, PERFMON] }
+          volumeMounts:
+            - { name: tracefs, mountPath: /sys/kernel/tracing, readOnly: true }
           resources:
             requests:
               cpu: 25m

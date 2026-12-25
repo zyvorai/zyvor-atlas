@@ -198,3 +198,21 @@ async fn a_claim_waiting_to_bind_is_not_pruned_and_takes_over_the_discovered_ima
         .expect("kept under its own id");
     assert_eq!(kept.backend_native_id, bound.backend_native_id);
 }
+
+#[tokio::test]
+async fn an_unmeasured_listing_keeps_the_last_usage() {
+    let pool = inventory("usage").await;
+    let disk = block("vol_block_used");
+    record(&pool, &disk).await;
+    for (measured, expected) in [(Some(7), Some(7)), (None, Some(7)), (Some(0), Some(0))] {
+        let listed = StorageVolume {
+            used_bytes: measured,
+            ..disk.clone()
+        };
+        atlas_inventory::upsert_discovery(&pool, BACKEND, &listing(vec![listed]), true)
+            .await
+            .unwrap();
+        let found = atlas_inventory::get_volume(&pool, &disk.id).await.unwrap();
+        assert_eq!(found.expect("still listed").used_bytes, expected);
+    }
+}

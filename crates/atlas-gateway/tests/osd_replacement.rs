@@ -15,6 +15,10 @@ mod common;
 
 const SECRET: &str = "osd-replacement-test-secret-key-32-bytes";
 
+/// The gateway runs one replacement step at a time per process, and these tests share one process:
+/// those that advance a replacement take turns, or they would answer each other with 409.
+static STEPS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Spawn a gateway with auth enabled; returns its base URL and a handle to the inventory pool for
 /// seeding fixtures directly.
 async fn spawn_auth(secret: &str) -> (SocketAddr, sqlx::AnyPool) {
@@ -178,6 +182,7 @@ async fn starting_needs_the_typed_phrase_and_only_one_runs() {
 
 #[tokio::test]
 async fn an_osd_that_is_not_ok_to_stop_is_not_marked_out() {
+    let _turn = STEPS.lock().await;
     let api = admin().await;
     let (code, r) = api.start(0, "node01").await;
     assert_eq!(code, 201, "{r}");
@@ -190,6 +195,7 @@ async fn an_osd_that_is_not_ok_to_stop_is_not_marked_out() {
 
 #[tokio::test]
 async fn an_osd_that_is_still_up_never_reaches_the_purge() {
+    let _turn = STEPS.lock().await;
     let api = admin().await;
     let (_, r) = api.start(2, "node02").await;
     let id = r["id"].as_str().unwrap();
@@ -202,6 +208,7 @@ async fn an_osd_that_is_still_up_never_reaches_the_purge() {
 
 #[tokio::test]
 async fn steps_run_in_order_with_their_phrases_until_a_new_disk_appears() {
+    let _turn = STEPS.lock().await;
     let api = admin().await;
     let (_, r) = api.start(3, "node02").await;
     let id = r["id"].as_str().unwrap().to_string();
@@ -224,4 +231,33 @@ async fn steps_run_in_order_with_their_phrases_until_a_new_disk_appears() {
     assert_eq!(api.advance(&id, "verify", "").await, 409);
     // The slot is free again.
     assert_eq!(api.start(2, "node02").await.0, 201);
+}
+
+#[tokio::test]
+async fn stop_commands_are_offered_and_destructive_steps_are_audited() {
+    let _turn = STEPS.lock().await;
+    let (addr, pool) = spawn_auth(SECRET).await;
+    let api = Api {
+        base: format!("http://{addr}/api/atlas/v1"),
+        token: token("admin", "global"),
+    };
+    let (_, r) = api.start(3, "node02").await;
+    let id = r["id"].as_str().unwrap();
+    assert_eq!(api.advance(id, "mark_out", "out osd.3").await, 200);
+    assert_eq!(api.advance(id, "drain", "").await, 200);
+    let (_, now) = api.get(&format!("/osd-replacements/{id}")).await;
+    assert_eq!(
+        now["next"]["commands"].as_array().unwrap().len(),
+        2,
+        "{now}"
+    );
+
+    let started: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM storage_audit_logs
+         WHERE action='ceph.osd.replace.mark_out' AND status='started'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(started, 1);
 }

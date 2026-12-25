@@ -66,6 +66,14 @@ fn bounded(v: Value) -> Result<Value, McpError> {
     Ok(v)
 }
 
+/// What the measurement tools return when no program is attached, instead of empty or "healthy".
+fn unmeasured() -> ToolJson<Value> {
+    ToolJson(json!({
+        "status": "unavailable",
+        "reason": "block-layer programs not attached; nothing is measured",
+    }))
+}
+
 #[tool_router]
 impl IoMcp {
     pub fn new(collector: Arc<Collector>, gpu: Arc<GpuMonitor>) -> Self {
@@ -92,6 +100,9 @@ impl IoMcp {
                         never a job."
     )]
     async fn io_ai(&self) -> Result<ToolJson<Value>, McpError> {
+        if !self.collector.measuring() {
+            return Ok(unmeasured());
+        }
         self.collector.poll();
         Ok(ToolJson(json!(self.collector.ai_shapes())))
     }
@@ -127,12 +138,18 @@ impl IoMcp {
 
     #[tool(description = "Per-(device, op) latency histograms with p50/p99 and queue time.")]
     async fn io_histograms(&self) -> Result<ToolJson<Value>, McpError> {
+        if !self.collector.measuring() {
+            return Ok(unmeasured());
+        }
         self.collector.poll();
         Ok(ToolJson(json!(self.collector.histograms())))
     }
 
     #[tool(description = "Per-process/cgroup workload accounting by device.")]
     async fn io_workloads(&self) -> Result<ToolJson<Value>, McpError> {
+        if !self.collector.measuring() {
+            return Ok(unmeasured());
+        }
         self.collector.poll();
         Ok(ToolJson(json!(self.collector.workloads())))
     }
@@ -145,6 +162,9 @@ impl IoMcp {
         &self,
         Parameters(args): Parameters<VolumeArgs>,
     ) -> Result<ToolJson<Value>, McpError> {
+        if !self.collector.measuring() {
+            return Ok(unmeasured());
+        }
         self.collector.poll();
         Ok(ToolJson(json!(self.collector.rca(args.volume.as_deref()))))
     }
@@ -157,6 +177,9 @@ impl IoMcp {
         &self,
         Parameters(args): Parameters<VolumeArgs>,
     ) -> Result<ToolJson<Value>, McpError> {
+        if !self.collector.measuring() {
+            return Ok(unmeasured());
+        }
         self.collector.poll();
         let rca = self.collector.rca(args.volume.as_deref());
         let level = score(&rca, None);
@@ -201,6 +224,9 @@ impl IoMcp {
         &self,
         Parameters(args): Parameters<HeatmapArgs>,
     ) -> Result<ToolJson<Value>, McpError> {
+        if !self.collector.measuring() {
+            return Ok(unmeasured());
+        }
         self.collector.poll();
         let minutes = args
             .minutes

@@ -334,3 +334,33 @@ async fn risk_route_scores_rca_and_capacity() {
     let text = String::from_utf8(bytes.to_vec()).unwrap();
     assert!(text.contains("atlas_io_risk_level 2"), "{text}");
 }
+
+#[tokio::test]
+async fn an_unattached_sensor_is_unavailable_not_healthy() {
+    use atlas_io::source::LiveSource;
+    let app = router(Collector::new(Box::new(LiveSource), DeviceMap::new()));
+    let get = |uri: &str| {
+        app.clone()
+            .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+    };
+    for uri in [
+        "/io/risk",
+        "/io/rca",
+        "/io/ai",
+        "/io/heatmap",
+        "/io/histograms",
+        "/io/workloads",
+    ] {
+        let status = get(uri).await.unwrap().status();
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{uri}");
+    }
+    for uri in ["/health", "/io/health", "/io/coverage"] {
+        assert_eq!(get(uri).await.unwrap().status(), StatusCode::OK, "{uri}");
+    }
+    let res = get("/metrics").await.unwrap();
+    let bytes = axum::body::to_bytes(res.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let text = String::from_utf8(bytes.to_vec()).unwrap();
+    assert!(!text.contains("atlas_io_risk_level"), "{text}");
+}

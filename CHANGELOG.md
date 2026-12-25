@@ -9,6 +9,41 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Added (import backups from an external target)
+
+- `POST /api/atlas/v1/backup-targets/{id}/import`, `atlasctl import-backups` and **Buckets > Import
+  backups** recreate the records of the data backups in an external target, so they can be restored
+  after the Atlas database is lost. Existing records are never changed. Backup manifests now also
+  record the tenant and the volume's name, size and storage class. `manifest` mode backups cannot be
+  imported. No migration. See `docs/API.md`.
+- A `data` restore no longer needs the source snapshot or volume. `POST /restore-jobs` accepts
+  `namespace` and `size_bytes`; `atlasctl restore-backup` no longer sends `mode` unless given.
+- Not compiled or run, and not tried against a real bucket or cluster.
+### Changed (the I/O agent measures the host by default) - behaviour change
+
+- `deploy/k8s/atlas-io-agent.yaml`, the `Dockerfile.io` image and the `atlas-io-agent` binary ran in
+  fake mode, so an install showed synthetic latency as measured. All three now default to live. The
+  DaemonSet therefore needs uid 0, `CAP_BPF` + `CAP_PERFMON`, an Unconfined seccomp profile and the
+  host tracefs. Re-apply the manifest to change an existing install.
+- `deploy/k8s/atlas-io-agent-live.yaml` is removed; it is now `atlas-io-agent.yaml`.
+- `--mode fake` must be asked for, and an unknown mode is refused instead of being read as fake.
+- A live agent that could not attach answers 503 on its measurement routes (MCP tools say
+  `unavailable`) and drops `atlas_io_risk_level`, instead of reporting empty results as healthy.
+  Needs an agent image built from this release. Not compiled or run.
+### Fixed (RBD volume usage with snapshots, and after a failed measurement)
+
+- Usage of an RBD image with snapshots was taken from a single `rbd du` row, which counts only what was written since one snapshot, so "volume full" alerts under-reported or cleared. Such images are now measured with `rbd diff --whole-object` (one extra command per image with snapshots). Snapshot-only data is not counted.
+- A discovery pass whose `rbd du` failed overwrote `used_bytes` with null; it now keeps the last measured value. Not compiled or run.
+### Fixed (OSD replacement and snapshot hooks, from a pre-first-run audit) - behaviour change
+
+- OSD replacement: `mark_out` is refused while Ceph reports full, nearfull, backfillfull or `PG_AVAILABILITY` checks; a stray OSD or an empty OSD tree no longer reads as purged; Ceph calls have timeouts; a step runs on its own task so a disconnect cannot interrupt it unrecorded; `verify` compares the same host name it recorded; with a real driver, a missing Kubernetes connection or CephCluster is refused.
+- Snapshot hooks: a post hook that keeps failing is no longer abandoned after 30 attempts; a pre hook that timed out gets a second, later post hook; audit writes cannot delay a thaw; the documented `fsfreeze` post hook no longer fails on an unfrozen filesystem.
+- Not compiled, not tested, not run against a cluster.
+### Fixed (group snapshots with an old csi-snapshotter)
+
+- With `GROUP_SNAPSHOTS=auto`, snapshot setup now creates no group CRDs or classes, and warns, while a Ceph CSI provisioner runs a `csi-snapshotter` older than v8.4 or of unreadable version. `docs/SNAPSHOTS.md` lists the matching versions and the Rook upgrade. Not yet run against a cluster.
+- Lab manifests: resource limits for the single-node RGW and a `CephObjectStoreUser` for Atlas's state backup, with steps in `deploy/rook-ceph-lab/single-node/README.md`. Not applied.
+
 ### Changed (group snapshot setup is opt-in)
 
 - Snapshot setup no longer installs the VolumeGroupSnapshot CRDs or classes unless asked

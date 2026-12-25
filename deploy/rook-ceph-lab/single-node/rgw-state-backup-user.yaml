@@ -1,0 +1,16 @@
+# Copyright (c) 2026 ZyvorAI Labs Private Limited.
+# SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
+# RGW user for Atlas's own state backup (ATLAS_STATE_BACKUP_*). Rook writes its keys to the Secret
+# rook-ceph-object-user-zyvor-rgw-atlas-state-backup; see README.md, "State backup and bucket backups".
+apiVersion: ceph.rook.io/v1
+kind: CephObjectStoreUser
+metadata:
+  name: atlas-state-backup
+  namespace: rook-ceph
+spec:
+  store: zyvor-rgw
+  displayName: Atlas state backup
+  # One bucket (atlas-self-state). The newest 24 snapshots are kept; raise maxSize as the database grows.
+  quotas:
+    maxBuckets: 1
+    maxSize: 30G

@@ -14,6 +14,7 @@ case "$*" in
   "get crd volumegroup"*"-o name") [ -z "${OLD_GROUP_CRDS:-}" ] || echo crd/x ;;
   "get crd volumegroup"*jsonpath*) echo "v1beta1 " ;;
   "create -f "*) cat "$3" >>"$LOG" ;;
+  "get deployments -A "*) [ -z "${SIDECAR:-}" ] || echo "rook-ceph/csi-rbdplugin-provisioner $SIDECAR" ;;
   "get csidriver "*) echo "csidriver/$3" ;;
   "get storageclasses "*)
     printf 'rook-ceph.rbd.csi.ceph.com|replicapool\nrook-ceph.cephfs.csi.ceph.com|\n' ;;
@@ -98,5 +99,42 @@ fn skipping_or_old_crds_leaves_the_controller_with_the_feature_off() {
         assert!(!r.created.contains(GROUP_CRD), "{case}");
         assert!(r.created.contains(GATE_OFF), "{case}");
         assert!(!r.created.contains("groupsnapclass"), "{case}");
+    }
+}
+
+#[test]
+fn an_old_or_unreadable_csi_snapshotter_gets_no_group_snapshots() {
+    for (case, image) in [
+        ("v8-0", "registry.k8s.io/sig-storage/csi-snapshotter:v8.0.1"),
+        ("v8-3", "registry.k8s.io/sig-storage/csi-snapshotter:v8.3.0"),
+        ("digest", "mirror.example/csi-snapshotter@sha256:0123456789"),
+    ] {
+        let r = run(case, &[("GROUP_SNAPSHOTS", "auto"), ("SIDECAR", image)]);
+        assert!(!r.created.contains(GROUP_CRD), "{case}");
+        assert!(r.created.contains(GATE_OFF), "{case}");
+        assert!(!r.created.contains("groupsnapclass"), "{case}");
+        assert!(
+            r.output.contains("volume group snapshots NOT set up"),
+            "{case}: {}",
+            r.output
+        );
+    }
+}
+
+#[test]
+fn a_new_enough_csi_snapshotter_gets_group_snapshots() {
+    for (case, image) in [
+        ("v8-4", "registry.k8s.io/sig-storage/csi-snapshotter:v8.4.0"),
+        (
+            "v8-6",
+            "mirror.example:5000/csi-snapshotter:v8.6.0@sha256:01",
+        ),
+    ] {
+        let r = run(case, &[("GROUP_SNAPSHOTS", "auto"), ("SIDECAR", image)]);
+        assert!(r.created.contains(GROUP_CRD), "{case}: {}", r.output);
+        assert!(
+            r.created.contains("name: zyvor-rbd-groupsnapclass"),
+            "{case}"
+        );
     }
 }
