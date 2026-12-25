@@ -3,7 +3,10 @@
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushQueries, renderView, stubFetch } from "../test/renderView";
-import { http } from "../api/client";
+import { http, onToast } from "../api/client";
+import { ROLE_ADMIN, ROLE_OPERATOR } from "../lib/auth";
+import { useUi } from "../store/ui";
+import { ConfirmHost } from "../ui/confirm";
 import Snapshots from "./Snapshots";
 
 describe("Snapshots", () => {
@@ -145,5 +148,103 @@ describe("Snapshots clone and restore", () => {
   it("does not ask for a namespace for a native volume", async () => {
     await open("Clone", "vol_native_1", []);
     expect(screen.queryByRole("textbox", { name: /Namespace/ })).not.toBeInTheDocument();
+  });
+});
+
+describe("Snapshots delete", () => {
+  const toasts: string[] = [];
+  let off = () => {};
+  beforeEach(() => {
+    stubFetch();
+    toasts.length = 0;
+    off = onToast((t) => toasts.push(t.msg));
+  });
+  afterEach(() => {
+    off();
+    useUi.setState({ roleLevel: 0 });
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  const snaps = [1, 2].map((i) => ({ id: `snap_${i}`, name: `nightly-${i}`, volume_id: "vol_1", state: "ready", protected: false }));
+  const refusal = (status: number, message: string) => ({ response: { status, data: { error: { message } } } });
+  const dependents = refusal(
+    409,
+    "conflict: snapshot snap_1 has 1 dependent volume(s); delete them first or pass ?force=true",
+  );
+
+  // The gateway refuses an unforced delete of snap_1 with `error`; everything else succeeds.
+  function setup(roleLevel: number, error: object = dependents) {
+    useUi.setState({ roleLevel });
+    vi.spyOn(http, "get").mockImplementation(((u: string) =>
+      Promise.resolve({ data: u.startsWith("/snapshots") ? snaps : [] })) as never);
+    const send = vi.spyOn(http, "request").mockImplementation(((c: { url: string }) =>
+      c.url === "/snapshots/snap_1" ? Promise.reject(error) : Promise.resolve({ data: {} })) as never);
+    renderView(
+      <>
+        <Snapshots />
+        <ConfirmHost />
+      </>,
+    );
+    return () => send.mock.calls.map(([c]) => (c as { url: string }).url);
+  }
+  const confirmDelete = () => fireEvent.click(screen.getAllByRole("button", { name: "Delete" }).at(-1)!);
+  const deleteFirst = async () => {
+    fireEvent.click((await screen.findAllByRole("button", { name: "Delete" }))[0]);
+    confirmDelete();
+  };
+
+  it("deletes without force, shows the refusal, and forces only after an admin confirms", async () => {
+    const urls = setup(ROLE_ADMIN);
+    await deleteFirst();
+    const force = await screen.findByRole("button", { name: "Force delete" });
+    expect(urls()).toEqual(["/snapshots/snap_1"]);
+    expect(screen.getByText(/has 1 dependent volume\(s\); delete them first/)).toBeInTheDocument();
+    expect(toasts.some((m) => /dependent volume/.test(m) && !m.includes("?force"))).toBe(true);
+    fireEvent.click(force);
+    await waitFor(() => expect(urls()).toEqual(["/snapshots/snap_1", "/snapshots/snap_1?force=true"]));
+  });
+
+  it("does not force when the admin cancels", async () => {
+    const urls = setup(ROLE_ADMIN);
+    await deleteFirst();
+    await screen.findByRole("button", { name: "Force delete" });
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await flushQueries();
+    expect(urls()).toEqual(["/snapshots/snap_1"]);
+  });
+
+  it("shows an operator the refusal and offers no force", async () => {
+    const urls = setup(ROLE_OPERATOR);
+    await deleteFirst();
+    await waitFor(() => expect(toasts.some((m) => /dependent volume/.test(m))).toBe(true));
+    await flushQueries();
+    expect(screen.queryByRole("button", { name: "Force delete" })).not.toBeInTheDocument();
+    expect(urls()).toEqual(["/snapshots/snap_1"]);
+  });
+
+  it("offers no force for a refusal that force does not override", async () => {
+    const urls = setup(
+      ROLE_ADMIN,
+      refusal(409, "conflict: snapshot snap_1 is the sealed snapshot of a workspace submission that is still open"),
+    );
+    await deleteFirst();
+    await waitFor(() => expect(toasts.some((m) => /sealed snapshot/.test(m))).toBe(true));
+    await flushQueries();
+    expect(screen.queryByRole("button", { name: "Force delete" })).not.toBeInTheDocument();
+    expect(urls()).toEqual(["/snapshots/snap_1"]);
+  });
+
+  it("deletes a selection without force and offers force only for the refused ones", async () => {
+    const urls = setup(ROLE_ADMIN);
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Select snap_1" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select snap_2" }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete selected" }));
+    confirmDelete();
+    const force = await screen.findByRole("button", { name: "Force delete" });
+    expect(urls()).toEqual(["/snapshots/snap_1", "/snapshots/snap_2"]);
+    fireEvent.click(force);
+    await waitFor(() => expect(urls()).toHaveLength(3));
+    expect(urls()[2]).toBe("/snapshots/snap_1?force=true");
   });
 });

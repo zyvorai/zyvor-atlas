@@ -1351,6 +1351,8 @@ async fn snapshot_delete_blocked_by_dependents() {
         .await
         .unwrap();
     assert_eq!(blocked.status(), reqwest::StatusCode::CONFLICT);
+    // The console offers force only when the refusal says this.
+    assert!(blocked.text().await.unwrap().contains("dependent volume"));
 
     // Delete with force → 202 Accepted.
     let forced = client()

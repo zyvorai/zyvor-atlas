@@ -79,7 +79,7 @@ export function ConfirmHost() {
         </>
       }
     >
-      <div className="text-sm text-muted-foreground">{state.o.message}</div>
+      <div className="whitespace-pre-line text-sm text-muted-foreground">{state.o.message}</div>
     </Modal>
   );
 }

@@ -98,6 +98,10 @@ export function explainError(msg: string): string {
   if (/\bEIO\b|input\/output error/i.test(msg)) {
     return `${end(msg)}. A storage device or replica failed the write. Check the Native cluster panel for stopped replicas or failing disks before retrying; the operation may not have completed.`;
   }
+  // The query parameter is for API callers; the console offers force as its own step.
+  if (/snapshot .* dependent volume/i.test(msg)) {
+    return msg.replace(/ or pass \?force=true/, "");
+  }
   if (/cordoned for maintenance/i.test(msg)) {
     return `${end(msg)}. Uncordon it on the Maintenance page, then retry.`;
   }

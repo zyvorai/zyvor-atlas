@@ -9,6 +9,10 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Fixed (console snapshot delete always forced)
+
+- **Snapshots** > Delete and Delete selected sent `?force=true`: operators were refused with `403`, and admins silently deleted snapshots that had clones. Both now delete without force and show the gateway's reason; an admin refused because of dependent volumes is asked separately whether to force.
+
 ### Changed (backups now copy data by default)
 
 - New backups and backup schedules default to `data` mode, which exports the volume to the
