@@ -500,6 +500,23 @@ impl StorageDriver for RealCephDriver {
     async fn ceph_osd_ok_to_stop(&self, osd_ids: &[i64]) -> Result<serde_json::Value, DriverError> {
         crate::cmd::ceph_osd_ok_to_stop_at(&self.prefix(), osd_ids).await
     }
+    async fn ceph_osd_out(&self, osd_id: i64) -> Result<(), DriverError> {
+        crate::cmd::ceph_plain_at(&self.prefix(), &["osd", "out", &osd_id.to_string()]).await
+    }
+    async fn ceph_osd_safe_to_destroy(
+        &self,
+        osd_id: i64,
+    ) -> Result<serde_json::Value, DriverError> {
+        crate::cmd::ceph_osd_safe_to_destroy_at(&self.prefix(), osd_id).await
+    }
+    async fn ceph_osd_purge(&self, osd_id: i64) -> Result<(), DriverError> {
+        let id = osd_id.to_string();
+        crate::cmd::ceph_plain_at(
+            &self.prefix(),
+            &["osd", "purge", &id, "--yes-i-really-mean-it"],
+        )
+        .await
+    }
     async fn ceph_device_ls(&self) -> Result<serde_json::Value, DriverError> {
         self.ceph(&["device", "ls"]).await
     }

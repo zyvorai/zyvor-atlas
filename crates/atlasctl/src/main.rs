@@ -63,6 +63,36 @@ enum Command {
     Pools,
     /// GET /api/atlas/v1/osds
     Osds,
+    /// GET /api/atlas/v1/osd-replacements/plan — which OSD, host and device a replacement affects
+    OsdReplacePlan { osd_id: i64 },
+    /// POST /api/atlas/v1/osd-replacements — start a guided disk replacement (admin)
+    OsdReplaceStart {
+        osd_id: i64,
+        /// Typed phrase from `osd-replace-plan`: "replace osd.N on HOST"
+        #[arg(long)]
+        confirm: String,
+    },
+    /// GET /api/atlas/v1/osd-replacements
+    OsdReplacements,
+    /// GET /api/atlas/v1/osd-replacements/{id} — current step, instructions and safety check
+    OsdReplaceShow { id: String },
+    /// POST /api/atlas/v1/osd-replacements/{id}/advance — run or acknowledge the current step
+    OsdReplaceAdvance {
+        id: String,
+        /// The step `osd-replace-show` reports
+        #[arg(long)]
+        step: String,
+        /// Typed phrase, for steps that need one
+        #[arg(long, default_value = "")]
+        confirm: String,
+    },
+    /// POST /api/atlas/v1/osd-replacements/{id}/abort — stop a replacement (undoes nothing)
+    OsdReplaceAbort {
+        id: String,
+        /// "abort osd.N"
+        #[arg(long)]
+        confirm: String,
+    },
     /// GET /api/atlas/v1/volumes (--limit 1-1000 / --offset page it; a footer on stderr shows N of TOTAL)
     Volumes {
         /// Page size, 1-1000 (default: the whole list)
@@ -1072,6 +1102,30 @@ async fn main() -> Result<()> {
         Command::Clusters => ("GET", "/api/atlas/v1/clusters".to_string(), None),
         Command::Pools => ("GET", "/api/atlas/v1/pools".to_string(), None),
         Command::Osds => ("GET", "/api/atlas/v1/osds".to_string(), None),
+        Command::OsdReplacePlan { osd_id } => (
+            "GET",
+            format!("/api/atlas/v1/osd-replacements/plan?osd_id={osd_id}"),
+            None,
+        ),
+        Command::OsdReplaceStart { osd_id, confirm } => (
+            "POST",
+            "/api/atlas/v1/osd-replacements".to_string(),
+            Some(serde_json::json!({ "osd_id": osd_id, "confirm": confirm })),
+        ),
+        Command::OsdReplacements => ("GET", "/api/atlas/v1/osd-replacements".to_string(), None),
+        Command::OsdReplaceShow { id } => {
+            ("GET", format!("/api/atlas/v1/osd-replacements/{id}"), None)
+        }
+        Command::OsdReplaceAdvance { id, step, confirm } => (
+            "POST",
+            format!("/api/atlas/v1/osd-replacements/{id}/advance"),
+            Some(serde_json::json!({ "step": step, "confirm": confirm })),
+        ),
+        Command::OsdReplaceAbort { id, confirm } => (
+            "POST",
+            format!("/api/atlas/v1/osd-replacements/{id}/abort"),
+            Some(serde_json::json!({ "confirm": confirm })),
+        ),
         Command::Volumes { limit, offset } => (
             "GET",
             paged_path("/api/atlas/v1/volumes", None, *limit, *offset),

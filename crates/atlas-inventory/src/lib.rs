@@ -36,6 +36,7 @@ pub mod leader;
 pub mod mcp_confirm;
 pub mod metrics;
 pub mod oidc_logins;
+pub mod osd_replacements;
 pub mod owners;
 pub mod proposals;
 pub mod protection;
