@@ -203,6 +203,75 @@ pub async fn evaluate(pool: &AnyPool) -> Result<()> {
     evaluate_failed_jobs(pool).await?;
     evaluate_cdc_streams(pool).await?;
     evaluate_tenant_quotas(pool).await?;
+    evaluate_schedules(pool).await?;
+    Ok(())
+}
+
+/// Slack on top of two intervals before a schedule counts as overdue, for slow exports.
+const SCHEDULE_GRACE_SECS: i64 = 900;
+
+/// Alert when a schedule has produced nothing usable for two intervals. This looks at results, not
+/// runs, so it also covers jobs that start and then fail, and a scheduler that is not running.
+async fn evaluate_schedules(pool: &AnyPool) -> Result<()> {
+    use atlas_inventory::schedules;
+    for sched in schedules::list(pool, None).await? {
+        let id = schedules::overdue_alert_id(&sched.id);
+        if !sched.enabled {
+            schedules::resolve_alerts(pool, &sched.id).await?;
+            continue;
+        }
+        let newest_success = if sched.kind == "backup" {
+            atlas_inventory::backups::list_backups(pool, Some(&sched.volume_id))
+                .await?
+                .into_iter()
+                .filter(|b| sched.bucket_id.as_deref() == Some(b.bucket_id.as_str()))
+                .filter(|b| matches!(b.state.as_str(), "verified" | "completed"))
+                .find_map(|b| b.created_at)
+        } else {
+            atlas_inventory::snapshots::list_snapshots(pool, Some(&sched.volume_id))
+                .await?
+                .into_iter()
+                .filter(|s| s.name.contains(schedules::SCHEDULED_SNAPSHOT_MARKER))
+                .filter(|s| s.state == "ready")
+                .find_map(|s| s.created_at)
+        };
+        // A schedule that has never succeeded is measured from when it was created.
+        let since = newest_success.clone().or_else(|| sched.created_at.clone());
+        let Some(since) = since.and_then(|t| chrono::DateTime::parse_from_rfc3339(&t).ok()) else {
+            continue;
+        };
+        let age = (chrono::Utc::now() - since.with_timezone(&chrono::Utc)).num_seconds();
+        let limit = sched
+            .interval_secs
+            .saturating_mul(2)
+            .saturating_add(SCHEDULE_GRACE_SECS);
+        if age > limit {
+            atlas_inventory::alerts::upsert_open(
+                pool,
+                &id,
+                if sched.kind == "backup" {
+                    "critical"
+                } else {
+                    "warning"
+                },
+                "monitor",
+                "schedule",
+                &sched.id,
+                &format!("Scheduled {} is overdue", sched.kind),
+                &format!(
+                    "No successful {} of volume {} for {} minutes (schedule runs every {} minutes)",
+                    sched.kind,
+                    sched.volume_id,
+                    age / 60,
+                    sched.interval_secs / 60
+                ),
+                &json!({ "volume_id": sched.volume_id, "last_success": newest_success }),
+            )
+            .await?;
+        } else {
+            atlas_inventory::alerts::resolve(pool, &id).await?;
+        }
+    }
     Ok(())
 }
 

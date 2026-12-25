@@ -34,8 +34,49 @@ pub fn spawn_scheduler(pool: AnyPool, jobs: JobEngine, tick_secs: u64, is_leader
     });
 }
 
-/// Marker embedded in scheduled snapshot names so retention only prunes scheduler-created snapshots.
-const SCHED_MARKER: &str = "-sched-";
+use atlas_inventory::schedules::SCHEDULED_SNAPSHOT_MARKER as SCHED_MARKER;
+
+/// A run that could not be started: log it, raise an alert and leave an audit record. Without this
+/// the schedule shows a fresh `last_run_at` and nothing says that no job exists.
+async fn report_failure(pool: &AnyPool, sched: &atlas_api_types::SnapshotSchedule, error: &str) {
+    tracing::warn!("schedule {}: {} failed: {error}", sched.id, sched.kind);
+    let evidence = serde_json::json!({ "volume_id": sched.volume_id, "error": error });
+    if let Err(e) = atlas_inventory::alerts::upsert_open(
+        pool,
+        &atlas_inventory::schedules::failed_alert_id(&sched.id),
+        "critical",
+        "scheduler",
+        "schedule",
+        &sched.id,
+        &format!("Scheduled {} could not start", sched.kind),
+        &format!("Volume {}: {error}", sched.volume_id),
+        &evidence,
+    )
+    .await
+    {
+        tracing::warn!("schedule {}: raising the alert failed: {e:#}", sched.id);
+    }
+    let _ = atlas_inventory::audit::record(
+        pool,
+        Some(&sched.tenant_id),
+        "scheduler",
+        "schedule.run",
+        "schedule",
+        &sched.id,
+        "failure",
+        Some(evidence),
+        None,
+    )
+    .await;
+}
+
+/// The run was started: close the alert from an earlier failure to start.
+async fn report_started(pool: &AnyPool, schedule_id: &str) {
+    let id = atlas_inventory::schedules::failed_alert_id(schedule_id);
+    if let Err(e) = atlas_inventory::alerts::resolve(pool, &id).await {
+        tracing::warn!("schedule {schedule_id}: resolving the alert failed: {e:#}");
+    }
+}
 
 async fn run_due_schedules(pool: &AnyPool, jobs: &JobEngine) -> Result<()> {
     let due = atlas_inventory::schedules::due(pool).await?;
@@ -48,18 +89,20 @@ async fn run_due_schedules(pool: &AnyPool, jobs: &JobEngine) -> Result<()> {
         let vol = match atlas_inventory::get_volume(pool, &sched.volume_id).await {
             Ok(Some(v)) => v,
             _ => {
-                tracing::warn!("schedule {}: volume {} gone", sched.id, sched.volume_id);
+                report_failure(pool, &sched, "the volume no longer exists").await;
                 continue;
             }
         };
         let (Some(namespace), Some(pvc_name)) =
             (vol.kubernetes_namespace.clone(), vol.pvc_name.clone())
         else {
+            report_failure(pool, &sched, "the volume has no PVC").await;
             continue;
         };
         if sched.kind == "backup" {
-            if let Err(e) = run_backup_schedule(pool, jobs, &sched, &namespace, &pvc_name).await {
-                tracing::warn!("schedule {}: backup failed: {e:#}", sched.id);
+            match run_backup_schedule(pool, jobs, &sched, &namespace, &pvc_name).await {
+                Ok(()) => report_started(pool, &sched.id).await,
+                Err(e) => report_failure(pool, &sched, &format!("{e:#}")).await,
             }
             continue;
         }
@@ -78,9 +121,10 @@ async fn run_due_schedules(pool: &AnyPool, jobs: &JobEngine) -> Result<()> {
             .enqueue(&job_id, &sched.tenant_id, "scheduler", spec, None)
             .await
         {
-            tracing::warn!("schedule {}: enqueue snapshot failed: {e:#}", sched.id);
+            report_failure(pool, &sched, &format!("enqueue snapshot: {e:#}")).await;
             continue;
         }
+        report_started(pool, &sched.id).await;
         prune_scheduled_snapshots(pool, jobs, &sched.volume_id, sched.keep).await;
     }
     Ok(())
