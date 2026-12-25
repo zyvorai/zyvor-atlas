@@ -292,7 +292,7 @@ fn prune_after_good<'a>(
     }
     states
         .enumerate()
-        .filter(|(_, state)| good(*state))
+        .filter(|(_, state)| good(state))
         .nth((keep - 1) as usize)
         .map(|(index, _)| index + 1)
 }
