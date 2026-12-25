@@ -875,6 +875,14 @@ async fn expand_rejects_smaller_size() {
         reqwest::StatusCode::ACCEPTED,
         "expand must accept a strictly larger size"
     );
+    let audited: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM storage_audit_logs
+          WHERE action = 'volume.expand.requested' AND resource_id = 'vol_expand'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(audited, 1, "only the accepted expand is audited");
 }
 
 #[tokio::test]

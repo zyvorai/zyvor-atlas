@@ -961,7 +961,11 @@ pub async fn upsert_discovery_since(
                  state, health, kubernetes_namespace, pvc_name, storage_class_name, updated_at)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
              ON CONFLICT(id) DO UPDATE SET
-                cluster_id=excluded.cluster_id, pool_id=excluded.pool_id, name=excluded.name, kind=excluded.kind,
+                cluster_id=excluded.cluster_id, pool_id=excluded.pool_id, kind=excluded.kind,
+                -- An RBD listing only knows the image's own name: keep the name the volume was
+                -- created under.
+                name=CASE WHEN excluded.backend_native_id LIKE 'rbd:%/' || excluded.name
+                          THEN storage_volumes.name ELSE excluded.name END,
                 backend_native_id=excluded.backend_native_id,
                 -- NULL means this pass could not measure usage: keep the last measurement.
                 used_bytes=COALESCE(excluded.used_bytes, storage_volumes.used_bytes),

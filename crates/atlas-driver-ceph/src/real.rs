@@ -406,6 +406,8 @@ impl StorageDriver for RealCephDriver {
         let mut volumes = Vec::new();
         for pool in pools.iter().filter(|p| p.kind == "rbd") {
             let mut vols = self.list_volumes(&pool.name).await.unwrap_or_default();
+            // Images behind CSI snapshots are not volumes: they are tracked as snapshots.
+            vols.retain(|v| !is_csi_snapshot_image(&v.name));
             for v in &mut vols {
                 v.pool_id = Some(pool.id.clone());
                 v.cluster_id = Some(cluster.id.clone());
@@ -616,8 +618,26 @@ fn pool_kind_from_name(name: &str) -> String {
     }
 }
 
+/// Whether `name` is an image ceph-csi made to hold a volume snapshot: `csi-snap-<uuid>`.
+fn is_csi_snapshot_image(name: &str) -> bool {
+    name.strip_prefix("csi-snap-")
+        .is_some_and(|id| id.len() == 36 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_ceph_csi_snapshot_images_are_left_out_of_volumes() {
+        use super::is_csi_snapshot_image;
+        assert!(is_csi_snapshot_image(
+            "csi-snap-9d9976c3-87d0-48bc-860c-7c654744b153"
+        ));
+        assert!(!is_csi_snapshot_image(
+            "csi-vol-9d9976c3-87d0-48bc-860c-7c654744b153"
+        ));
+        assert!(!is_csi_snapshot_image("csi-snap-backup"));
+    }
+
     use super::*;
 
     #[test]

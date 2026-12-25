@@ -216,3 +216,29 @@ async fn an_unmeasured_listing_keeps_the_last_usage() {
         assert_eq!(found.expect("still listed").used_bytes, expected);
     }
 }
+
+#[tokio::test]
+async fn discovery_keeps_the_name_an_rbd_volume_was_created_under() {
+    let pool = inventory("names").await;
+    let mut created = block("img-1");
+    created.id = "vol_created".into();
+    created.name = "orders-db".into();
+    record(&pool, &created).await;
+
+    let listed_at = mark().await;
+    atlas_inventory::upsert_discovery_since(
+        &pool,
+        BACKEND,
+        &listing(vec![block("img-1")]),
+        true,
+        &listed_at,
+    )
+    .await
+    .unwrap();
+
+    let names: Vec<String> = sqlx::query_scalar("SELECT name FROM storage_volumes")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(names, vec!["orders-db".to_string()]);
+}
