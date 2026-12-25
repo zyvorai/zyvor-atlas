@@ -155,6 +155,10 @@ spec:
             - name: ATLAS_TENANT_NAMESPACES
               value: {{ . | quote }}
             {{- end }}
+            {{- if .Values.appRecovery.hooks.enabled }}
+            - name: ATLAS_APP_HOOKS_FILE
+              value: /etc/atlas-app-hooks/hooks.json
+            {{- end }}
             {{- with .Values.tenantEndpointDeny }}
             - name: ATLAS_TENANT_ENDPOINT_DENY
               value: {{ . | quote }}
@@ -418,6 +422,11 @@ spec:
               mountPath: /etc/atlas-postgres-ca
               readOnly: true
             {{- end }}
+            {{- if .Values.appRecovery.hooks.enabled }}
+            - name: app-hooks
+              mountPath: /etc/atlas-app-hooks
+              readOnly: true
+            {{- end }}
             {{- if .Values.s3.caSecretName }}
             - name: s3-ca
               mountPath: /etc/atlas-s3-ca
@@ -462,6 +471,11 @@ spec:
         - name: postgres-ca
           secret:
             secretName: {{ .Values.database.caSecretName }}
+        {{- end }}
+        {{- if .Values.appRecovery.hooks.enabled }}
+        - name: app-hooks
+          configMap:
+            name: {{ include "atlas.fullname" . }}-app-hooks
         {{- end }}
         {{- if .Values.s3.caSecretName }}
         - name: s3-ca

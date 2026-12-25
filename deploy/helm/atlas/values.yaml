@@ -321,6 +321,16 @@ native:
 # Tenant operators also need their namespaces listed in ATLAS_TENANT_NAMESPACES.
 appRecovery:
   enabled: false
+  # Pre/post snapshot hooks run inside the application's pods. Also off by default: it grants the
+  # gateway pod exec, in the listed namespaces only.
+  hooks:
+    enabled: false
+    namespaces: []
+    # Rendered to the gateway's hook file. Never put credentials in a command; use the pod's own
+    # environment. See docs/APPLICATION_RECOVERY.md.
+    config:
+      max_frozen_seconds: 60
+      hooks: []
 
 # Raw-disk provisioning from the console's Disks page: wipe + `zpool create` / `zpool destroy`
 # (ZFS) and the Ceph-OSD-via-Rook path. Renders a PRIVILEGED gateway pod with hostPath mounts of the

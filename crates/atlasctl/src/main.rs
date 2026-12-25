@@ -687,6 +687,35 @@ enum Command {
     DrPoolMirroring { pool: String },
     /// PUT /api/atlas/v1/dr/pools/{pool}/mirroring — set the pool mode (`image` or `pool`)
     DrSetPoolMirroring { pool: String, mode: String },
+    /// GET /api/atlas/v1/app-recovery-points — application recovery points
+    RecoveryPoints,
+    /// GET /api/atlas/v1/app-recovery-points/{id} — also finishes a pending point
+    RecoveryPoint { id: String },
+    /// POST /api/atlas/v1/app-recovery-points — snapshot a namespace's PVCs and manifests
+    RecoveryPointCreate {
+        name: String,
+        namespace: String,
+        /// Run the administrator's pre/post snapshot hooks for the namespace.
+        #[arg(long)]
+        application_consistent: bool,
+        #[arg(long)]
+        snapshot_class: Option<String>,
+    },
+    /// POST /api/atlas/v1/app-recovery-points/{id}/restore — into a new namespace
+    RecoveryPointRestore {
+        id: String,
+        target_namespace: String,
+        /// Keep the captured replica counts instead of restoring scaled to zero.
+        #[arg(long)]
+        start_workloads: bool,
+    },
+    /// DELETE /api/atlas/v1/app-recovery-points/{id} — and its snapshots, needs `--yes`
+    RecoveryPointDelete {
+        id: String,
+        /// Confirm destroying the snapshots.
+        #[arg(long)]
+        yes: bool,
+    },
     /// GET /api/atlas/v1/volume-groups
     VolumeGroups,
     /// POST /api/atlas/v1/volume-groups — consistency group from direct-RBD volumes
@@ -1764,6 +1793,45 @@ async fn main() -> Result<()> {
             format!("/api/atlas/v1/dr/pools/{pool}/mirroring"),
             Some(serde_json::json!({ "mode": mode })),
         ),
+        Command::RecoveryPoints => ("GET", "/api/atlas/v1/app-recovery-points".to_string(), None),
+        Command::RecoveryPoint { id } => (
+            "GET",
+            format!("/api/atlas/v1/app-recovery-points/{id}"),
+            None,
+        ),
+        Command::RecoveryPointCreate {
+            name,
+            namespace,
+            application_consistent,
+            snapshot_class,
+        } => (
+            "POST",
+            "/api/atlas/v1/app-recovery-points".to_string(),
+            Some(serde_json::json!({
+                "name": name, "namespace": namespace,
+                "application_consistent": application_consistent,
+                "snapshot_class": snapshot_class
+            })),
+        ),
+        Command::RecoveryPointRestore {
+            id,
+            target_namespace,
+            start_workloads,
+        } => (
+            "POST",
+            format!("/api/atlas/v1/app-recovery-points/{id}/restore"),
+            Some(serde_json::json!({
+                "target_namespace": target_namespace, "start_workloads": start_workloads
+            })),
+        ),
+        Command::RecoveryPointDelete { id, yes } => {
+            anyhow::ensure!(*yes, "this destroys the snapshots; repeat with --yes");
+            (
+                "DELETE",
+                format!("/api/atlas/v1/app-recovery-points/{id}"),
+                None,
+            )
+        }
         Command::VolumeGroups => ("GET", "/api/atlas/v1/volume-groups".to_string(), None),
         Command::VolumeGroupCreate { name, volume_ids } => (
             "POST",

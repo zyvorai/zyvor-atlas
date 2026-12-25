@@ -1,0 +1,56 @@
+# Copyright (c) 2026 ZyvorAI Labs Private Limited.
+# SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
+# Application snapshot hooks (docs/APPLICATION_RECOVERY.md). Off by default: pod exec lets the
+# gateway run any command in the pods of the listed namespaces, so it is granted per namespace and
+# never cluster wide.
+{{- if .Values.appRecovery.hooks.enabled }}
+{{- if not .Values.appRecovery.enabled }}
+{{- fail "appRecovery.hooks.enabled needs appRecovery.enabled=true" }}
+{{- end }}
+{{- if not .Values.appRecovery.hooks.namespaces }}
+{{- fail "appRecovery.hooks.enabled needs appRecovery.hooks.namespaces" }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "atlas.fullname" . }}-app-hooks
+  namespace: {{ include "atlas.namespace" . }}
+  labels:
+    {{- include "atlas.labels" . | nindent 4 }}
+data:
+  hooks.json: {{ .Values.appRecovery.hooks.config | toJson | quote }}
+{{- range .Values.appRecovery.hooks.namespaces }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "atlas.clusterRoleName" $ }}-app-hooks
+  namespace: {{ . }}
+  labels:
+    {{- include "atlas.labels" $ | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  # `get` for the websocket upgrade, `create` as newer API servers require.
+  - apiGroups: [""]
+    resources: ["pods/exec"]
+    verbs: ["get", "create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "atlas.clusterRoleName" $ }}-app-hooks
+  namespace: {{ . }}
+  labels:
+    {{- include "atlas.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "atlas.clusterRoleName" $ }}-app-hooks
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "atlas.name" $ }}-gateway
+    namespace: {{ include "atlas.namespace" $ }}
+{{- end }}
+{{- end }}

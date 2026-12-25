@@ -108,6 +108,7 @@ secrets.
 | Variable | Type | Default | Required | Meaning |
 |---|---|---|---|---|
 | `ATLAS_TENANT_NAMESPACES` | `tenant=ns1,ns2;tenant2=ns3` | unset | for tenant DataBridge Secrets | The Kubernetes namespaces that belong to each tenant. Records and actors of the `global` tenant, and admins creating `global` records, are not restricted. |
+| `ATLAS_APP_HOOKS_FILE` | path | unset | for application-consistent recovery points | JSON file of pre/post snapshot hooks, read on each request. Administrator-controlled: its commands run in application pods (`docs/APPLICATION_RECOVERY.md`). |
 | `ATLAS_TENANT_ENDPOINT_DENY` | comma-separated CIDRs | unset | no | Networks no tenant's DataBridge endpoint may resolve into, typically the cluster's pod and service networks. An entry that cannot be parsed refuses every tenant endpoint. |
 
 For a tenant other than `global`:

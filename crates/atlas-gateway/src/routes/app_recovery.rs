@@ -1,10 +1,11 @@
 // Copyright (c) 2026 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! Application recovery points: a namespace's manifests plus one CSI VolumeSnapshot per PVC, and a
-//! restore into a namespace that does not exist yet (docs/APPLICATION_RECOVERY.md). No hooks run, so
-//! every point is crash consistent. Secrets are never captured.
+//! restore into a namespace that does not exist yet (docs/APPLICATION_RECOVERY.md). A point is crash
+//! consistent unless the request opts into the administrator's snapshot hooks (`app_hooks`).
+//! Secrets are never captured.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use axum::{
@@ -19,8 +20,9 @@ use atlas_api_types::tenancy::{listed_namespaces, RESERVED_NAMESPACES, TENANT_NA
 use atlas_common::{AppError, AppResult};
 use atlas_driver_k8s::app_recovery::{SnapshotContent, SnapshotProgress};
 use atlas_driver_k8s::{K8sDriver, K8sError};
-use atlas_inventory::app_recovery::{self as catalog, RecoveryPoint};
+use atlas_inventory::app_recovery::{self as catalog, HookRun, RecoveryPoint};
 
+use super::app_hooks::{self, Target};
 use super::util::{check_pvc_namespace, confined_tenant, validate_k8s_name};
 use crate::auth::Actor;
 use crate::state::AppState;
@@ -32,9 +34,18 @@ const MAX_MANIFEST_BYTES: usize = 4 * 1024 * 1024;
 /// How long a create request waits for the snapshots before returning the point as `pending`.
 const READY_POLLS: u32 = 15;
 const READY_POLL_INTERVAL: Duration = Duration::from_secs(2);
+/// How often the frozen application's snapshots are checked.
+const CUT_POLL_INTERVAL: Duration = Duration::from_millis(500);
+/// A point still `creating` after this was left behind by a stopped gateway.
+const CREATING_STALE_SECONDS: i64 = 600;
 
 const CONSISTENCY_NOTE: &str = "crash consistent: no application hooks run, and each volume is \
      snapshotted separately, so there is no single point in time across volumes";
+const HOOKED_NOTE: &str = "application hooks ran around the snapshots: every snapshot was taken \
+     after the pre hooks succeeded and before the post hooks. How consistent the data is depends on \
+     what those hooks do";
+const UNUSABLE_NOTE: &str = "the hooked capture did not complete, so this point holds no usable \
+     snapshots";
 
 #[derive(Debug, Serialize, Deserialize, Default)]
 struct Manifests {
@@ -42,6 +53,18 @@ struct Manifests {
     pvcs: Vec<Value>,
     namespace_labels: BTreeMap<String, String>,
     skipped: Vec<String>,
+    /// Names of the snapshot hooks this point was taken with; empty when none were asked for.
+    #[serde(default)]
+    hooks: Vec<String>,
+}
+
+/// The `consistency` and `consistency_note` a point can honestly claim.
+fn consistency(status: &str, hooks: &[String]) -> (&'static str, &'static str) {
+    match status {
+        _ if hooks.is_empty() => ("crash", CONSISTENCY_NOTE),
+        "pending" | "ready" => ("application", HOOKED_NOTE),
+        _ => ("none", UNUSABLE_NOTE),
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -137,9 +160,11 @@ fn view(p: &RecoveryPoint) -> Value {
         .iter()
         .map(|v| json!({ "pvc": v.pvc, "snapshot": v.snapshot, "ready": v.content_name.is_some() }))
         .collect();
+    let (level, note) = consistency(&p.status, &manifests.hooks);
     json!({
         "id": p.id, "name": p.name, "tenant_id": p.tenant_id, "namespace": p.namespace,
-        "status": p.status, "consistency": "crash", "consistency_note": CONSISTENCY_NOTE,
+        "status": p.status, "consistency": level, "consistency_note": note,
+        "hooks": manifests.hooks,
         "secrets_included": false, "objects": objects, "volumes": volumes,
         "skipped": manifests.skipped, "error": p.error,
         "created_by": p.created_by, "created_at": p.created_at,
@@ -208,6 +233,53 @@ pub(crate) struct CreateBody {
     snapshot_class: Option<String>,
     /// Owner of the point; only a platform caller may name another than its own.
     tenant_id: Option<String>,
+    /// Run the snapshot hooks the administrator configured for the namespace. The request cannot
+    /// say what they run.
+    #[serde(default)]
+    application_consistent: bool,
+}
+
+/// What a hooked capture needs, resolved before anything is frozen.
+struct Hooked {
+    run: HookRun,
+    targets: Vec<Target>,
+    max_frozen: Duration,
+}
+
+/// The configured hooks of `namespace`, each resolved to the pods it will run in.
+async fn plan_hooks(k8s: &K8sDriver, namespace: &str) -> AppResult<(Vec<Target>, Duration)> {
+    let config = app_hooks::load_config()
+        .map_err(|e| AppError::Unavailable(format!("snapshot hook configuration: {e}")))?;
+    let none = || {
+        AppError::Validation(format!(
+            "no snapshot hooks are configured for namespace '{namespace}'"
+        ))
+    };
+    let config = config.ok_or_else(none)?;
+    let mut targets = Vec::new();
+    for hook in config.hooks.iter().filter(|h| h.namespace == namespace) {
+        let pods = k8s
+            .running_pods(namespace, &hook.pod_selector, &hook.container)
+            .await
+            .map_err(kube_error)?;
+        if pods.is_empty() {
+            return Err(AppError::Conflict(format!(
+                "hook {}: no running pod with container '{}' matches '{}'",
+                hook.name, hook.container, hook.pod_selector
+            )));
+        }
+        targets.extend(pods.into_iter().map(|pod| hook.target(pod)));
+    }
+    if targets.is_empty() {
+        return Err(none());
+    }
+    if targets.len() > app_hooks::MAX_TARGETS {
+        return Err(AppError::Validation(format!(
+            "the hooks match more than {} pods",
+            app_hooks::MAX_TARGETS
+        )));
+    }
+    Ok((targets, Duration::from_secs(config.max_frozen_seconds)))
 }
 
 /// `POST /app-recovery-points` (operator). `201` when every snapshot is ready, `202` when some are
@@ -287,6 +359,17 @@ pub(crate) async fn create_app_recovery_point(
         )));
     }
 
+    let plan = if body.application_consistent {
+        if capture.pvcs.is_empty() {
+            return Err(AppError::Validation(
+                "the namespace has no PVCs, so there is nothing to run hooks around".into(),
+            ));
+        }
+        Some(plan_hooks(kube(&s)?, &body.namespace).await?)
+    } else {
+        None
+    };
+
     let key = uuid::Uuid::new_v4().simple().to_string();
     let id = format!("arp_{key}");
     let volumes: Vec<Volume> = capture
@@ -307,6 +390,12 @@ pub(crate) async fn create_app_recovery_point(
         pvcs: capture.pvcs.into_iter().map(|p| p.manifest).collect(),
         namespace_labels: capture.namespace_labels,
         skipped: capture.skipped,
+        hooks: plan
+            .iter()
+            .flat_map(|(targets, _)| targets.iter().map(|t| t.hook.clone()))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect(),
     })
     .map_err(internal)?;
     if manifests.len() > MAX_MANIFEST_BYTES {
@@ -326,7 +415,29 @@ pub(crate) async fn create_app_recovery_point(
         created_by: actor.id.clone(),
         created_at: String::new(),
     };
+    // One hooked capture of a namespace at a time: one's post hook would thaw under another.
+    let hooked = match plan {
+        Some((targets, max_frozen)) => {
+            let run = app_hooks::new_run(&body.namespace, &id, &tenant, &actor.id);
+            if !catalog::claim_hook_run(&s.pool, &run).await? {
+                return Err(AppError::Conflict(format!(
+                    "another capture of namespace '{}' is running its hooks, or its post hooks \
+                     have not succeeded yet",
+                    body.namespace
+                )));
+            }
+            Some(Hooked {
+                run,
+                targets,
+                max_frozen,
+            })
+        }
+        None => None,
+    };
     if let Err(e) = catalog::insert(&s.pool, &point).await {
+        if let Some(h) = &hooked {
+            catalog::finish_hook_run(&s.pool, &h.run.namespace, &h.run.owner).await?;
+        }
         // Lost a race on the unique name.
         if catalog::name_exists(&s.pool, &tenant, &body.name).await? {
             return Err(conflict());
@@ -340,7 +451,8 @@ pub(crate) async fn create_app_recovery_point(
         "app_recovery.create",
         &id,
         "accepted",
-        json!({ "name": body.name, "namespace": body.namespace }),
+        json!({ "name": body.name, "namespace": body.namespace,
+                "application_consistent": body.application_consistent }),
     )
     .await;
 
@@ -348,7 +460,7 @@ pub(crate) async fn create_app_recovery_point(
         .snapshot_class
         .unwrap_or_else(|| DEFAULT_SNAPSHOT_CLASS.into());
     // On its own task, so a client that disconnects does not leave the point half created.
-    let task = tokio::spawn(take_snapshots(s.clone(), point, volumes, class));
+    let task = tokio::spawn(take_snapshots(s.clone(), point, volumes, class, hooked));
     let point = task.await.map_err(internal)??;
     let code = if point.status == "ready" {
         StatusCode::CREATED
@@ -358,44 +470,84 @@ pub(crate) async fn create_app_recovery_point(
     Ok((code, Json(view(&point))))
 }
 
+async fn create_snapshots(
+    k8s: &K8sDriver,
+    point: &RecoveryPoint,
+    volumes: &[Volume],
+    class: &str,
+) -> Result<(), String> {
+    for v in volumes {
+        k8s.create_volume_snapshot(&point.namespace, &v.snapshot, &v.pvc, class, &point.id)
+            .await
+            .map_err(|e| format!("snapshot of {}: {e}", v.pvc))?;
+    }
+    Ok(())
+}
+
+/// Wait until every snapshot has been taken, after which the application may write again. The
+/// caller bounds the wait.
+async fn wait_cut(k8s: &K8sDriver, namespace: &str, volumes: &[Volume]) -> Result<(), String> {
+    for v in volumes {
+        while !k8s
+            .snapshot_cut(namespace, &v.snapshot)
+            .await
+            .map_err(|e| format!("snapshot of {}: {e}", v.pvc))?
+        {
+            tokio::time::sleep(CUT_POLL_INTERVAL).await;
+        }
+    }
+    Ok(())
+}
+
 async fn take_snapshots(
     s: AppState,
     mut point: RecoveryPoint,
     volumes: Vec<Volume>,
     class: String,
+    hooked: Option<Hooked>,
 ) -> AppResult<RecoveryPoint> {
     let k8s = kube(&s)?;
-    for (i, v) in volumes.iter().enumerate() {
-        if let Err(e) = k8s
-            .create_volume_snapshot(&point.namespace, &v.snapshot, &v.pvc, &class, &point.id)
-            .await
-        {
-            // Only the snapshots this request made.
-            for made in &volumes[..i] {
-                if let Err(e) = k8s
-                    .delete_volume_snapshot(&point.namespace, &made.snapshot)
-                    .await
-                {
-                    tracing::warn!("cleanup of VolumeSnapshot {}: {e}", made.snapshot);
-                }
-            }
-            let message = format!("snapshot of {}: {e}", v.pvc);
-            catalog::update(&s.pool, &point.id, "failed", &point.volumes, Some(&message)).await?;
-            audit(
-                &s,
-                &point.tenant_id,
-                &point.created_by,
-                "app_recovery.create",
-                &point.id,
-                "failed",
-                json!({ "error": message }),
-            )
-            .await;
-            return Err(AppError::Driver(message));
+    let taken = match &hooked {
+        None => create_snapshots(k8s, &point, &volumes, &class).await,
+        Some(h) => {
+            let work = async {
+                create_snapshots(k8s, &point, &volumes, &class).await?;
+                wait_cut(k8s, &point.namespace, &volumes).await
+            };
+            app_hooks::run_hooked(&s.pool, k8s, &h.run, &h.targets, h.max_frozen, work).await
         }
+    };
+    if let Err(message) = taken {
+        // The names are unique to this point, so this removes only what this request made.
+        for v in &volumes {
+            if let Err(e) = k8s
+                .delete_volume_snapshot(&point.namespace, &v.snapshot)
+                .await
+            {
+                tracing::warn!("cleanup of VolumeSnapshot {}: {e}", v.snapshot);
+            }
+        }
+        catalog::update(&s.pool, &point.id, "failed", &point.volumes, Some(&message)).await?;
+        if let Some(h) = &hooked {
+            catalog::finish_hook_run(&s.pool, &h.run.namespace, &h.run.owner).await?;
+        }
+        audit(
+            &s,
+            &point.tenant_id,
+            &point.created_by,
+            "app_recovery.create",
+            &point.id,
+            "failed",
+            json!({ "error": message }),
+        )
+        .await;
+        return Err(AppError::Driver(message));
     }
     catalog::update(&s.pool, &point.id, "pending", &point.volumes, None).await?;
     point.status = "pending".into();
+    if let Some(h) = &hooked {
+        catalog::finish_hook_run(&s.pool, &h.run.namespace, &h.run.owner).await?;
+    }
     for poll in 0..READY_POLLS {
         if poll > 0 {
             tokio::time::sleep(READY_POLL_INTERVAL).await;
@@ -430,6 +582,66 @@ pub(crate) async fn get_app_recovery_point(
         point = refresh(&s, k8s, point).await?;
     }
     Ok(Json(view(&point)))
+}
+
+/// Whether a `creating` point may still have a request working on it.
+fn recently_created(created_at: &str) -> bool {
+    chrono::DateTime::parse_from_rfc3339(created_at)
+        .is_ok_and(|t| chrono::Utc::now().timestamp() - t.timestamp() < CREATING_STALE_SECONDS)
+}
+
+/// `DELETE /app-recovery-points/{id}` (admin): the storage snapshots, then the catalog entry. A
+/// failure keeps the entry, so the request can be repeated.
+pub(crate) async fn delete_app_recovery_point(
+    State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
+    Path(id): Path<String>,
+) -> AppResult<StatusCode> {
+    crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_ADMIN)?;
+    let point = visible_point(&s, &actor, &id).await?;
+    if point.status == "creating"
+        && (recently_created(&point.created_at)
+            || catalog::hook_run_active(&s.pool, &id, chrono::Utc::now().timestamp()).await?)
+    {
+        return Err(AppError::Conflict(format!(
+            "recovery point {id} is still being created"
+        )));
+    }
+    let volumes: Vec<Volume> = serde_json::from_str(&point.volumes).map_err(internal)?;
+    let mut result = Ok(());
+    if !volumes.is_empty() {
+        let k8s = kube(&s)?;
+        for v in &volumes {
+            result = k8s
+                .delete_point_snapshot(&point.namespace, &v.snapshot, v.content_name.as_deref())
+                .await
+                .map_err(kube_error);
+            if result.is_err() {
+                break;
+            }
+        }
+    }
+    if result.is_ok() {
+        result = catalog::delete(&s.pool, &id).await.map_err(Into::into);
+    }
+    let (status, detail) = match &result {
+        Ok(()) => ("succeeded", json!({ "name": point.name })),
+        Err(e) => (
+            "failed",
+            json!({ "name": point.name, "error": e.to_string() }),
+        ),
+    };
+    audit(
+        &s,
+        &point.tenant_id,
+        &actor.id,
+        "app_recovery.delete",
+        &id,
+        status,
+        detail,
+    )
+    .await;
+    result.map(|()| StatusCode::NO_CONTENT)
 }
 
 #[derive(Debug, Deserialize)]
@@ -496,11 +708,13 @@ pub(crate) async fn restore_app_recovery_point(
         )
         .await;
         result.map(|()| {
+            let manifests: Manifests = serde_json::from_str(&point.manifests).unwrap_or_default();
+            let (level, note) = consistency(&point.status, &manifests.hooks);
             json!({
                 "recovery_point_id": point.id,
                 "target_namespace": body.target_namespace,
                 "workloads_started": body.start_workloads,
-                "consistency": "crash", "consistency_note": CONSISTENCY_NOTE,
+                "consistency": level, "consistency_note": note,
                 "secrets_included": false,
                 "note": "objects were created; check that the PVCs bind. Secrets must be \
                          recreated by hand",
@@ -588,7 +802,22 @@ async fn restore(s: &AppState, point: &RecoveryPoint, body: &RestoreBody) -> App
 
 #[cfg(test)]
 mod tests {
-    use super::tenant_owns_namespace;
+    use super::{consistency, recently_created, tenant_owns_namespace};
+
+    #[test]
+    fn a_failed_hooked_point_claims_no_consistency() {
+        let hooks = vec!["db".to_string()];
+        assert_eq!(consistency("ready", &[]).0, "crash");
+        assert_eq!(consistency("ready", &hooks).0, "application");
+        assert_eq!(consistency("failed", &hooks).0, "none");
+        assert_eq!(consistency("creating", &hooks).0, "none");
+    }
+
+    #[test]
+    fn only_a_fresh_creating_point_is_protected() {
+        assert!(recently_created(&chrono::Utc::now().to_rfc3339()));
+        assert!(!recently_created("2020-01-01T00:00:00.000Z"));
+    }
 
     #[test]
     fn a_tenant_needs_an_explicit_grant() {
