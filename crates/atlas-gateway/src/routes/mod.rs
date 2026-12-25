@@ -257,6 +257,14 @@ pub fn router(state: AppState) -> Router {
             "/kubernetes/volume-group-snapshots/{namespace}/{name}",
             get(group_snapshots::get_one).delete(group_snapshots::delete_one),
         )
+        .route(
+            "/kubernetes/volume-group-snapshot-schedules",
+            get(group_snapshots::list_schedules).post(group_snapshots::create_schedule),
+        )
+        .route(
+            "/kubernetes/volume-group-snapshot-schedules/{id}",
+            axum::routing::delete(group_snapshots::delete_schedule),
+        )
         .route("/volumes", get(list_volumes).post(create_volume))
         .route("/volumes.csv", get(volumes_csv))
         .route("/volumes/{id}", get(get_volume).delete(delete_volume))

@@ -57,6 +57,22 @@ pub enum JobSpec {
         namespace: String,
         name: String,
     },
+    /// A scheduled `VolumeGroupSnapshot` (docs/SNAPSHOTS.md).
+    #[serde(rename = "volume_group_snapshot.create")]
+    GroupSnapshotCreate {
+        schedule_id: String,
+        namespace: String,
+        name: String,
+        class: String,
+        match_labels: std::collections::BTreeMap<String, String>,
+    },
+    /// Retention of a schedule: deletes only a group snapshot labelled with that schedule.
+    #[serde(rename = "volume_group_snapshot.delete")]
+    GroupSnapshotDelete {
+        schedule_id: String,
+        namespace: String,
+        name: String,
+    },
     /// Provision an RGW bucket via an ObjectBucketClaim and record its endpoint/credentials-ref.
     #[serde(rename = "bucket.create")]
     BucketCreate {
@@ -580,6 +596,8 @@ impl JobSpec {
             JobSpec::SnapshotDelete { .. } => "snapshot.delete",
             JobSpec::SnapshotClone { mode, .. } if mode == "restore" => "snapshot.restore",
             JobSpec::SnapshotClone { .. } => "snapshot.clone",
+            JobSpec::GroupSnapshotCreate { .. } => "volume_group_snapshot.create",
+            JobSpec::GroupSnapshotDelete { .. } => "volume_group_snapshot.delete",
             JobSpec::BucketCreate { .. } => "bucket.create",
             JobSpec::BucketCreateRustfs { .. } => "bucket.create.rustfs",
             JobSpec::BackupCreate { .. } => "backup.create",

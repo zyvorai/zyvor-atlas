@@ -12,13 +12,14 @@
 
 mod dispatch;
 mod engine;
+mod group_scheduler;
 mod pending;
 mod scheduler;
 mod spec;
 
 pub use engine::{recover, recover_since, JobEngine, JobEngineOptions};
 pub use pending::{reconcile_pending_volumes, spawn_pending_volume_reconciler};
-pub use scheduler::{prune_from, spawn_scheduler};
+pub use scheduler::{prune_from, run_schedules_once, spawn_scheduler};
 pub use spec::{JobSpec, OwnerRef};
 
 #[cfg(test)]

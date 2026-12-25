@@ -109,6 +109,26 @@ are refused for everyone. A create is refused when the selector matches no PVC, 
 that is not Bound. For a CephFS selection pass `"class": "zyvor-cephfs-groupsnapclass"`; a group
 holds volumes of one CSI driver.
 
+### Schedules and console
+
+| Route (under `/api/atlas/v1/kubernetes`) | Role | |
+|---|---|---|
+| `GET /volume-group-snapshot-schedules` | operator | a tenant sees its own |
+| `POST /volume-group-snapshot-schedules` `{ namespace, name, match_labels, class?, interval_secs, keep? }` | operator | 201; checked like a create; `interval_secs` 60 or more, `name` up to 40 characters |
+| `DELETE /volume-group-snapshot-schedules/{id}` | operator | its snapshots stay |
+
+The protection-schedule worker (`ATLAS_SNAPSHOT_TICK_SECS`, leader only) enqueues a
+`volume_group_snapshot.create` job per run; a run that fails shows on the Jobs page. Snapshots are
+named `<name>-<time>-<id>` and labelled `zyvor.dev/schedule=<schedule id>`.
+
+Retention (`keep`, 0 keeps all) deletes only snapshots carrying both that label and
+`zyvor.dev/managed-by-atlas`: those older than the `keep` newest **ready** ones. While fewer than
+`keep` are ready nothing is deleted, so snapshots that keep failing accumulate and need removing by
+hand. Deleting a schedule ends its retention too.
+
+The console page **Data protection → Volume group snapshots** lists, creates, shows members,
+deletes (admin, typed name) and manages schedules, and says when the CRDs or a class are missing.
+
 Restore a member like any VolumeSnapshot, with a PVC whose `dataSource` names it:
 
 ```yaml
@@ -116,7 +136,7 @@ dataSource: { apiGroup: snapshot.storage.k8s.io, kind: VolumeSnapshot, name: <me
 ```
 
 Limits: Kubernetes is the only record, so group snapshots are not in `GET /snapshots`, are not
-counted against Atlas quotas, and have no schedule, `atlasctl` command or console page. No
+counted against Atlas quotas, and have no `atlasctl` command. No
 application hooks run, so they are crash consistent. **Tested against a stand-in API server and a
 stand-in `kubectl` only; not yet run against a real cluster or Ceph.**
 

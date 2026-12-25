@@ -27,6 +27,7 @@ import {
   GitBranch,
   Globe,
   HardDrive,
+  Images,
   HeartPulse,
   KeyRound,
   Layers,
@@ -54,6 +55,7 @@ import ReviewDetail from "../views/ReviewDetail";
 import Schedules from "../views/Schedules";
 import Backups from "../views/Backups";
 import VolumeGroups from "../views/VolumeGroups";
+import GroupSnapshots from "../views/GroupSnapshots";
 import Buckets from "../views/Buckets";
 import ProtectionStatus from "../views/ProtectionStatus";
 import Alerts from "../views/Alerts";
@@ -147,6 +149,7 @@ export const MODULES: NavModule[] = [
   { id: "backups", codename: "hades", label: "Backups", path: "/backups", icon: Archive, section: "DATA PROTECTION", minRole: "operator", element: Backups },
   { id: "schedules", codename: "chronos", label: "Schedules", path: "/schedules", icon: Timer, section: "DATA PROTECTION", minRole: "operator", element: Schedules },
   { id: "volume-groups", codename: "moirai", label: "Consistency groups", path: "/volume-groups", icon: Combine, section: "DATA PROTECTION", minRole: "operator", element: VolumeGroups },
+  { id: "group-snapshots", codename: "pleiades", label: "Volume group snapshots", aka: "VolumeGroupSnapshot", path: "/group-snapshots", icon: Images, section: "DATA PROTECTION", minRole: "operator", element: GroupSnapshots },
   { id: "dr", codename: "styx", label: "Disaster recovery", path: "/dr", icon: GitBranch, section: "DATA PROTECTION", minRole: "admin", element: DR },
 
   { id: "cloud-databases", codename: "prometheus", label: "Source databases", aka: "DataBridge cloud databases", path: "/databridge/sources", icon: CloudCog, section: "DATABRIDGE", minRole: "operator", element: Sources },

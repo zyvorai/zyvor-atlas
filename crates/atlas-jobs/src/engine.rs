@@ -32,6 +32,7 @@ type DriverCell = Arc<OnceLock<Arc<DriverRegistry>>>;
 /// Handle used by the gateway to enqueue jobs.
 #[derive(Clone)]
 pub struct JobEngine {
+    k8s: Option<Arc<K8sDriver>>,
     pool: AnyPool,
     tx: mpsc::UnboundedSender<String>,
     /// Maintenance pause: when set, the worker holds jobs (leaves them `queued`) until resumed.
@@ -104,6 +105,7 @@ impl JobEngine {
         );
         let lease = opts.lease;
         let worker_pool = pool.clone();
+        let worker_k8s = k8s.clone();
         let worker_tx = tx.clone();
         let worker_paused = paused.clone();
         let worker_current = current.clone();
@@ -113,7 +115,7 @@ impl JobEngine {
         tokio::spawn(async move {
             run_worker(
                 worker_pool,
-                k8s,
+                worker_k8s,
                 rx,
                 worker_tx,
                 worker_paused,
@@ -158,6 +160,7 @@ impl JobEngine {
         }
 
         Self {
+            k8s,
             pool,
             tx,
             paused,
@@ -266,6 +269,11 @@ impl JobEngine {
         atlas_inventory::jobs::get_job(&self.pool, job_id)
             .await?
             .ok_or_else(|| anyhow!("job disappeared after insert"))
+    }
+
+    /// The cluster the jobs run against, for schedules that read before they enqueue.
+    pub(crate) fn k8s(&self) -> Option<&K8sDriver> {
+        self.k8s.as_deref()
     }
 
     /// Cancel a job: if it's the one currently occupying the worker, signal it directly (the

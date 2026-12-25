@@ -312,3 +312,45 @@ export const useIoHeatmap = () => useApiQuery<IoHeatmapReport>(["io-heatmap"], "
 
 /** True once this tab has seen the gateway refuse a write for lack of a Kubernetes cluster. */
 export const useKubeUnavailable = () => useSyncExternalStore(onKubeUnavailable, kubeUnavailable, () => false);
+
+// Kubernetes VolumeGroupSnapshots (docs/SNAPSHOTS.md); not the RBD volume groups above.
+export type GroupSnapshotClass = { name: string; driver: string; deletion_policy: string };
+export type GroupSnapshot = {
+  namespace: string;
+  name: string;
+  class: string | null;
+  match_labels: Record<string, string>;
+  ready: boolean | null;
+  created_at: string | null;
+  requested_at: string | null;
+  error: string | null;
+  managed_by_atlas: boolean;
+  schedule_id: string | null;
+};
+export type GroupSnapshotDetail = {
+  group_snapshot: GroupSnapshot;
+  members: { snapshot: string; pvc: string | null; ready: boolean | null; restore_size: string | null }[];
+};
+export type GroupSnapshotSchedule = {
+  id: string;
+  namespace: string;
+  name: string;
+  class: string;
+  match_labels: Record<string, string>;
+  interval_secs: number;
+  keep: number;
+  last_run_at: string | null;
+  next_run_at: string;
+};
+export const useGroupSnapshotClasses = () =>
+  useApiQuery<GroupSnapshotClass[]>(["vgs-classes"], "/kubernetes/volume-group-snapshot-classes", 30000);
+export const useGroupSnapshots = (namespace: string) =>
+  useApiQuery<GroupSnapshot[]>(
+    ["vgs", namespace],
+    `/kubernetes/volume-group-snapshots${namespace ? "?namespace=" + encodeURIComponent(namespace) : ""}`,
+    8000,
+  );
+export const useGroupSnapshot = (namespace: string, name: string) =>
+  useApiQuery<GroupSnapshotDetail>(["vgs-one", namespace, name], `/kubernetes/volume-group-snapshots/${namespace}/${name}`, 8000);
+export const useGroupSnapshotSchedules = () =>
+  useApiQuery<GroupSnapshotSchedule[]>(["vgs-schedules"], "/kubernetes/volume-group-snapshot-schedules", 8000);

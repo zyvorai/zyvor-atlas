@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 mod databridge;
 mod dedup;
+mod group_snapshots;
 mod helpers;
 mod image_import;
 mod macos;
@@ -55,6 +56,9 @@ pub(crate) async fn dispatch(
         | JobSpec::SnapshotDelete { .. }
         | JobSpec::SnapshotClone { .. } => {
             volumes::dispatch_volumes(pool, k8s, tenant_id, spec).await
+        }
+        JobSpec::GroupSnapshotCreate { .. } | JobSpec::GroupSnapshotDelete { .. } => {
+            group_snapshots::dispatch_group_snapshots(k8s, spec).await
         }
         JobSpec::BucketCreate { .. }
         | JobSpec::BackupCreate { .. }

@@ -27,11 +27,19 @@ pub fn spawn_scheduler(pool: AnyPool, jobs: JobEngine, tick_secs: u64, is_leader
             if !is_leader.load(Ordering::Relaxed) {
                 continue;
             }
-            if let Err(e) = run_due_schedules(&pool, &jobs).await {
-                tracing::warn!("snapshot scheduler tick failed: {e:#}");
-            }
+            run_schedules_once(&pool, &jobs).await;
         }
     });
+}
+
+/// One scheduler tick: volume schedules, then volume group snapshot schedules.
+pub async fn run_schedules_once(pool: &AnyPool, jobs: &JobEngine) {
+    if let Err(e) = run_due_schedules(pool, jobs).await {
+        tracing::warn!("snapshot scheduler tick failed: {e:#}");
+    }
+    if let Err(e) = crate::group_scheduler::run_group_schedules(pool, jobs).await {
+        tracing::warn!("volume group snapshot scheduler tick failed: {e:#}");
+    }
 }
 
 use atlas_inventory::schedules::SCHEDULED_SNAPSHOT_MARKER as SCHED_MARKER;

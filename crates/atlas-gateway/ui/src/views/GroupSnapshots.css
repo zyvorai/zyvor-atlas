@@ -1,0 +1,21 @@
+/* Copyright (c) 2026 ZyvorAI Labs Private Limited.
+ * SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
+ */
+
+@layer components {
+  .gs-dim {
+    color: var(--a-ink-2);
+  }
+  .gs-bad {
+    color: var(--a-fail);
+    font-size: 12px;
+  }
+  .gs-notice {
+    background: var(--a-warn-wash);
+    border-radius: var(--a-radius-sm);
+    padding: 12px 16px;
+  }
+  .gs-filter {
+    max-width: 320px;
+  }
+}
