@@ -15,6 +15,10 @@ mod common;
 
 const SECRET: &str = "osd-replacement-test-secret-key-32-bytes";
 
+/// The gateway runs one replacement step at a time per process, and these tests share one process:
+/// those that advance a replacement take turns, or they would answer each other with 409.
+static STEPS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Spawn a gateway with auth enabled; returns its base URL and a handle to the inventory pool for
 /// seeding fixtures directly.
 async fn spawn_auth(secret: &str) -> (SocketAddr, sqlx::AnyPool) {
@@ -178,6 +182,7 @@ async fn starting_needs_the_typed_phrase_and_only_one_runs() {
 
 #[tokio::test]
 async fn an_osd_that_is_not_ok_to_stop_is_not_marked_out() {
+    let _turn = STEPS.lock().await;
     let api = admin().await;
     let (code, r) = api.start(0, "node01").await;
     assert_eq!(code, 201, "{r}");
@@ -190,6 +195,7 @@ async fn an_osd_that_is_not_ok_to_stop_is_not_marked_out() {
 
 #[tokio::test]
 async fn an_osd_that_is_still_up_never_reaches_the_purge() {
+    let _turn = STEPS.lock().await;
     let api = admin().await;
     let (_, r) = api.start(2, "node02").await;
     let id = r["id"].as_str().unwrap();
@@ -202,6 +208,7 @@ async fn an_osd_that_is_still_up_never_reaches_the_purge() {
 
 #[tokio::test]
 async fn steps_run_in_order_with_their_phrases_until_a_new_disk_appears() {
+    let _turn = STEPS.lock().await;
     let api = admin().await;
     let (_, r) = api.start(3, "node02").await;
     let id = r["id"].as_str().unwrap().to_string();
@@ -228,6 +235,7 @@ async fn steps_run_in_order_with_their_phrases_until_a_new_disk_appears() {
 
 #[tokio::test]
 async fn stop_commands_are_offered_and_destructive_steps_are_audited() {
+    let _turn = STEPS.lock().await;
     let (addr, pool) = spawn_auth(SECRET).await;
     let api = Api {
         base: format!("http://{addr}/api/atlas/v1"),

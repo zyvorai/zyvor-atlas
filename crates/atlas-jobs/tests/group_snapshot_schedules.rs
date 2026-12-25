@@ -146,16 +146,17 @@ async fn a_due_schedule_snapshots_and_retention_keeps_others() {
         groups.lock().unwrap().len() == 4
     })
     .await;
-    let g = groups.lock().unwrap();
-    let (name, made) = g.iter().find(|(n, _)| n.starts_with("nightly-")).unwrap();
-    assert_eq!(made["metadata"]["labels"]["zyvor.dev/schedule"], "sched_a");
-    assert_eq!(
-        made["spec"]["source"]["selector"]["matchLabels"],
-        json!({ "group": "db" }),
-        "{name}"
-    );
-    assert!(g.contains_key("new"), "kept until the next one is ready");
-    drop(g);
+    {
+        let g = groups.lock().unwrap();
+        let (name, made) = g.iter().find(|(n, _)| n.starts_with("nightly-")).unwrap();
+        assert_eq!(made["metadata"]["labels"]["zyvor.dev/schedule"], "sched_a");
+        assert_eq!(
+            made["spec"]["source"]["selector"]["matchLabels"],
+            json!({ "group": "db" }),
+            "{name}"
+        );
+        assert!(g.contains_key("new"), "kept until the next one is ready");
+    }
     let after = group_schedules::get(&pool, "sched_a")
         .await
         .unwrap()
