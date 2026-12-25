@@ -603,6 +603,18 @@ pub(crate) async fn expand_volume(
     };
     admit_capacity(&s.pool, &resource_tenant, &job_id, &id, body.new_size_bytes).await?;
     let job = enqueue_claimed(&s, &job_id, &resource_tenant, &actor.id, spec, None).await?;
+    let _ = atlas_inventory::audit::record(
+        &s.pool,
+        Some(&resource_tenant),
+        &actor.id,
+        "volume.expand.requested",
+        "volume",
+        &id,
+        "accepted",
+        None,
+        Some(json!({ "new_size_bytes": body.new_size_bytes })),
+    )
+    .await;
     Ok(accepted(
         &job,
         json!({ "volume_id": id, "new_size_bytes": body.new_size_bytes }),

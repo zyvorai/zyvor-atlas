@@ -9,6 +9,12 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Fixed (volume names, expand auditing, snapshot images)
+
+- Discovery no longer renames an RBD volume to its image name: the name it was created under is kept.
+- Expanding a PVC-backed volume is now audited (`volume.expand.requested`).
+- The `csi-snap-<uuid>` images behind CSI snapshots are no longer listed as volumes.
+
 ### Added (import backups from an external target)
 
 - `POST /api/atlas/v1/backup-targets/{id}/import`, `atlasctl import-backups` and **Buckets > Import
