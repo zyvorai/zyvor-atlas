@@ -22,12 +22,14 @@ fake-first tested + CI-green; where a capability needs real infra to fully verif
 - **Probes**: `GET /livez` (liveness → restart) vs `GET /readyz` (deep: DB + real driver probe + worker
   heartbeats → depool). Wire k8s livenessProbe→`/livez`, readinessProbe→`/readyz`.
 - **Self-state backup**: `ATLAS_STATE_BACKUP_SECS` + `_ENDPOINT`/`_BUCKET`/`_ACCESS_KEY`/`_SECRET_KEY`
-  (`_KEEP`, default 24) → `VACUUM INTO` snapshots of the control-plane DB to S3/RGW. Off by default.
+  (`_KEEP`, default 24) → snapshots of the control-plane DB (`VACUUM INTO` on SQLite,
+  `pg_dump` on Postgres) to S3/RGW. Off by default. A failed backup raises a critical alert, resolved
+  by the next successful one.
 - **HA**: a DB leader lease (`leader_lease`) gates the periodic workers so only one replica schedules.
   Single-replica SQLite always wins; **true multi-replica needs Postgres** (`ATLAS_DATABASE_URL`).
   The job engine is already a **durable DB queue** (poller + atomic claim + stale reclaim) — see
-  [HA.md](./ha.md). Postgres URLs are refused at connect until the sqlx port lands; lab compose is at
-  `deploy/postgres/`.
+  [HA.md](./ha.md). A `postgres://` URL selects Postgres and
+  its own migrations (`migrations-postgres/`); lab compose is at `deploy/postgres/`.
 
 ## Alerting (operator)
 Rules: cluster health, pool near-full (75/85%), OSD down, capacity forecast, OSD latency, recovery,

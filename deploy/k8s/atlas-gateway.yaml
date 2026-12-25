@@ -182,6 +182,17 @@ spec:
               cpu: 2000m
               memory: 1Gi
           env:
+            # Fast storage and Observatory read atlas-io-agent (deploy/k8s/atlas-io-agent.yaml, apply it
+            # separately). Without the agent those pages say it is unreachable.
+            # The token Secret is optional; it is the one the agent reads.
+            - name: ATLAS_IO_AGENT_URL
+              value: "http://atlas-io-agent.zyvor-system:5111"
+            - name: ATLAS_IO_AGENT_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: atlas-io-agent-auth
+                  key: token
+                  optional: true
             - name: ATLAS_BIND_ADDR
               value: "0.0.0.0:5110"
             - name: ATLAS_DATABASE_URL

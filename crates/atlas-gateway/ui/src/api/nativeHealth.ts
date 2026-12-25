@@ -94,8 +94,9 @@ export function isNativeDisabled(e: unknown): boolean {
   return (e as { response?: { status?: number } })?.response?.status === 404;
 }
 
-export const useNativeHealth = () =>
+export const useNativeHealth = (enabled = true) =>
   useQuery<NativeHealthReport>({
+    enabled,
     queryKey: ["native-health"],
     queryFn: async () => (await http.get<NativeHealthReport>("/native/health")).data,
     // A gateway without the backend answers 404 every time, so stop polling once that is known;

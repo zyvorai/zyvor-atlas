@@ -9,6 +9,19 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Fixed (day-2 gaps)
+
+- The console's Cluster page no longer requests `/native/health` (a 404) when the atlas-native
+  backend is off. `GET /backends/summary` rows now carry `driver_loaded`.
+- The Kubernetes manifests set `ATLAS_IO_AGENT_URL`, without which Fast storage and Observatory
+  always read "Unavailable". The Helm chart has a new `ioAgent.url` value (empty by default). The
+  agent itself is still applied separately (`deploy/k8s/atlas-io-agent.yaml`).
+- A snapshot schedule no longer deletes the newest ready snapshot before its replacement is ready
+  (`keep=1`). Only ready snapshots count towards `keep`.
+- A failed Atlas state backup raises an alert, resolved by the next successful one; before, it was
+  only logged.
+- The day-2 guide no longer says Postgres URLs are refused.
+
 ### Changed (backups now copy data by default)
 
 - New backups and backup schedules default to `data` mode, which exports the volume to the
