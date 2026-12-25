@@ -39,6 +39,10 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 - OSD replacement: `mark_out` is refused while Ceph reports full, nearfull, backfillfull or `PG_AVAILABILITY` checks; a stray OSD or an empty OSD tree no longer reads as purged; Ceph calls have timeouts; a step runs on its own task so a disconnect cannot interrupt it unrecorded; `verify` compares the same host name it recorded; with a real driver, a missing Kubernetes connection or CephCluster is refused.
 - Snapshot hooks: a post hook that keeps failing is no longer abandoned after 30 attempts; a pre hook that timed out gets a second, later post hook; audit writes cannot delay a thaw; the documented `fsfreeze` post hook no longer fails on an unfrozen filesystem.
 - Not compiled, not tested, not run against a cluster.
+### Fixed (group snapshots with an old csi-snapshotter)
+
+- With `GROUP_SNAPSHOTS=auto`, snapshot setup now creates no group CRDs or classes, and warns, while a Ceph CSI provisioner runs a `csi-snapshotter` older than v8.4 or of unreadable version. `docs/SNAPSHOTS.md` lists the matching versions and the Rook upgrade. Not yet run against a cluster.
+- Lab manifests: resource limits for the single-node RGW and a `CephObjectStoreUser` for Atlas's state backup, with steps in `deploy/rook-ceph-lab/single-node/README.md`. Not applied.
 
 ### Changed (group snapshot setup is opt-in)
 
