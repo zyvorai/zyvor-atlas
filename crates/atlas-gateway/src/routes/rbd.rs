@@ -162,13 +162,52 @@ pub(crate) async fn create_rbd_image(
     ))
 }
 
-/// `DELETE /rbd-images/{pool}/{image}` — delete a raw RBD image (admin).
+/// Refuse to destroy an image Kubernetes is using: the PVC's data, or the image behind a
+/// `VolumeSnapshot`. `rbd rm` itself only refuses while the image is mapped.
+async fn refuse_claimed_image(s: &AppState, pool: &str, image: &str) -> AppResult<()> {
+    if atlas_driver_ceph::is_csi_snapshot_image(image) {
+        return Err(AppError::Conflict(format!(
+            "{pool}/{image} backs a VolumeSnapshot; manage it through the snapshot"
+        )));
+    }
+    let claim = match &s.k8s {
+        // The cluster is the authority: an inventory row keeps its claim name after the PV is gone.
+        Some(k8s) => k8s
+            .rbd_image_owners()
+            .await
+            .map_err(|e| {
+                AppError::Unavailable(format!(
+                    "cannot check whether a claim uses {pool}/{image}, so it was left unchanged: {e}"
+                ))
+            })?
+            .remove(image)
+            .map(|o| (o.namespace, o.pvc_name)),
+        None => {
+            let native = format!("rbd:{pool}/{image}");
+            atlas_inventory::list_volumes(&s.pool)
+                .await?
+                .into_iter()
+                .filter(|v| v.backend_native_id.as_deref() == Some(native.as_str()))
+                .find_map(|v| Some((v.kubernetes_namespace?, v.pvc_name?)))
+        }
+    };
+    match claim {
+        Some((ns, pvc)) => Err(AppError::Conflict(format!(
+            "{pool}/{image} belongs to PVC {ns}/{pvc}; manage it through its volume"
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// `DELETE /rbd-images/{pool}/{image}` — delete a raw RBD image (admin). `409` for an image that
+/// backs a PVC or a `VolumeSnapshot`.
 pub(crate) async fn delete_rbd_image(
     State(s): State<AppState>,
     Extension(actor): Extension<Actor>,
     Path((pool_name, image)): Path<(String, String)>,
 ) -> AppResult<(StatusCode, Json<Value>)> {
     crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_ADMIN)?;
+    refuse_claimed_image(&s, &pool_name, &image).await?;
     // Best-effort: resolve the recorded volume row (by native id) so we clean up inventory too.
     let native = format!("rbd:{pool_name}/{image}");
     let volume_id = atlas_inventory::list_volumes(&s.pool)
@@ -326,7 +365,8 @@ pub(crate) struct ResizeRbdBody {
 }
 
 /// `POST /rbd-images/{pool}/{image}/resize` — resize a raw RBD image (operator). Grow by default;
-/// shrink requires `allow_shrink: true`.
+/// shrink requires `allow_shrink: true`, which is refused (`409`) for an image that backs a PVC or a
+/// `VolumeSnapshot`.
 pub(crate) async fn resize_rbd_image(
     State(s): State<AppState>,
     Extension(actor): Extension<Actor>,
@@ -352,6 +392,10 @@ pub(crate) async fn resize_rbd_image(
         format!("rbd image {pool_name}/{image}"),
     )?;
     validate_volume_size("size_bytes", body.size_bytes)?;
+    // Growing is safe on a claimed image; permission to shrink is not.
+    if body.allow_shrink {
+        refuse_claimed_image(&s, &pool_name, &image).await?;
+    }
     let job_id = ids::job_id();
     // A grow takes more of the tenant's quota.
     let grows = atlas_inventory::get_volume(&s.pool, &volume_id)
@@ -403,7 +447,7 @@ pub(crate) struct MigrateQuery {
 }
 
 /// `POST /rbd-images/{pool}/{image}/migrate?dest_pool=<pool>` — live-migrate an RBD image to another
-/// pool (operator; `rbd migration prepare→execute→commit`).
+/// pool (operator; `rbd migration prepare→execute→commit`). `409` for a claimed image.
 pub(crate) async fn migrate_rbd_image(
     State(s): State<AppState>,
     Extension(actor): Extension<Actor>,
@@ -430,6 +474,7 @@ pub(crate) async fn migrate_rbd_image(
         &resource_tenant,
         format!("rbd image {pool_name}/{image}"),
     )?;
+    refuse_claimed_image(&s, &pool_name, &image).await?;
     let job_id = ids::job_id();
     let spec = JobSpec::RbdMigrate {
         volume_id,
@@ -606,6 +651,7 @@ pub(crate) async fn create_rbd_snap(
 }
 
 /// `POST /rbd-images/{pool}/{image}/rollback` — roll a raw image back to a snapshot (admin).
+/// `409` for a claimed image.
 pub(crate) async fn rollback_rbd_image(
     State(s): State<AppState>,
     Extension(actor): Extension<Actor>,
@@ -616,6 +662,7 @@ pub(crate) async fn rollback_rbd_image(
     if body.name.trim().is_empty() {
         return Err(AppError::Validation("name is required".into()));
     }
+    refuse_claimed_image(&s, &pool_name, &image).await?;
     let job_id = ids::job_id();
     let spec = JobSpec::RbdRollback {
         pool: pool_name.clone(),

@@ -29,4 +29,4 @@ pub use cmd::{
 };
 pub use endpoint::CephEndpoint;
 pub use fake::FakeCephDriver;
-pub use real::RealCephDriver;
+pub use real::{is_csi_snapshot_image, RealCephDriver};
