@@ -71,10 +71,26 @@ The console has the same under **Buckets → KV cache**.
 
 - **Eviction** removes objects written longer ago than `max_age_secs`, then the oldest of the rest until the
   location is within `max_bytes`. S3 records write times, not read times, so this is not LRU.
-- **Cleanup is manual and a dry run by default.** Atlas runs no schedule for it; run it from your own cron if
-  you want one. One call deletes at most 1000 objects; repeat until `remaining_planned` is 0.
-- **The size limit is enforced only by cleanup.** The engine writes straight to S3, so a location can exceed
-  it between runs. For a hard cap use the bucket's `max_size` quota when creating the bucket.
+- **Manual cleanup is a dry run by default.** One call deletes at most 1000 objects; repeat until
+  `remaining_planned` is 0.
+- **Scheduled cleanup is opt-in per location and off by default**
+  (`atlasctl kv-cache-set kvc_... --auto-cleanup true --cleanup-interval-secs 3600`). It deletes without
+  asking, so run the dry run first. The first run is one interval after switching it on. Each run deletes at
+  most 1000 objects, so a large backlog takes several intervals. Only the leader replica runs it. A run that
+  deletes is audited before (`kv_cache.cleanup.started`, without which nothing is deleted) and after
+  (`kv_cache.cleanup`, actor `system:kv-cache-cleanup`); a failed run is audited too. A run that finds nothing
+  to delete writes no record. Switching it off stops runs that have not started deleting.
+- **`max_bytes` is a cleanup target, not a limit on writes.** The engine writes straight to S3, so Atlas is not
+  in the write path and a location can exceed it between runs.
+- **A hard limit is the RGW quota of the whole bucket**, not of the prefix
+  (`atlasctl kv-cache-hard-limit-set kvc_... --max-bytes N`, platform admin). RGW then refuses writes over it;
+  what an engine does with that error has not been tested. Atlas sets it only on a Ceph RGW bucket with exactly
+  this one location and no backups, then reads it back and fails if RGW does not report it. Other objects in
+  the bucket count against it, a location registered later shares it, RGW may overshoot briefly, and a tier
+  full to the cap rejects new blocks until cleanup frees room, so set it well above `max_bytes`.
+  `kv-cache-hard-limit` reads the quota live, because Rook or an operator can change it outside Atlas;
+  `kv-cache-hard-limit-remove` switches the bucket quota off, including one set at bucket creation.
+  Setting it has not been run against a real RGW. Other S3 backends get no hard limit from Atlas.
 - **Scope.** Only keys under the registered prefix are deleted. The prefix cannot be empty or overlap another
   location, keys with `.` or `..` segments or backslashes are skipped (a URL would resolve them elsewhere),
   and a bucket holding Atlas backups is refused. On a versioned bucket a delete leaves the old version and

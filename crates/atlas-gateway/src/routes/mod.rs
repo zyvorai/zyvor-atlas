@@ -22,7 +22,7 @@ pub(crate) mod governance;
 mod group_snapshots;
 mod image_import;
 pub(crate) mod inventory;
-mod kv_cache;
+pub(crate) mod kv_cache;
 mod macos;
 mod meta;
 pub mod native_health;
@@ -311,6 +311,12 @@ pub fn router(state: AppState) -> Router {
         .route("/kv-cache/{id}/usage", get(kv_cache_usage))
         .route("/kv-cache/{id}/hit-rate", get(kv_cache_hit_rate))
         .route("/kv-cache/{id}/cleanup", post(kv_cache_cleanup))
+        .route(
+            "/kv-cache/{id}/hard-limit",
+            get(get_kv_cache_hard_limit)
+                .put(set_kv_cache_hard_limit)
+                .delete(delete_kv_cache_hard_limit),
+        )
         .route("/buckets/{id}/stats", get(bucket_stats))
         .route(
             "/buckets/{id}/objects",

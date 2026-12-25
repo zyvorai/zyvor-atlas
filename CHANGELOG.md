@@ -20,6 +20,11 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 - `Dockerfile` and `Dockerfile.ceph` install `pg_dump` 18 (build arg `POSTGRES_CLIENT_MAJOR`) from the PostgreSQL apt repository, so the state backup can work with Postgres.
 - Not verified against a TLS Postgres, a real identity provider, separate pods, or a built image.
 
+### Added (KV cache scheduled cleanup and hard limit)
+
+- KV-cache locations can opt in to scheduled cleanup (`auto_cleanup`, off by default), with the existing prefix checks, the 1000-object cap per run and audit records. Migration 0054.
+- `/api/atlas/v1/kv-cache/{id}/hard-limit` sets, reads and removes the Ceph RGW quota of the location's whole bucket. There is no per-prefix limit. Not yet run against a real RGW. See `docs/AI_INFERENCE.md`.
+
 ### Changed (backups now copy data by default)
 
 - New backups and backup schedules default to `data` mode, which exports the volume to the
