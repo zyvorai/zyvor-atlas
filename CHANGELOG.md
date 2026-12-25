@@ -9,6 +9,26 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Changed (backups now copy data by default)
+
+- New backups and backup schedules default to `data` mode, which exports the volume to the
+  bucket. `manifest` mode copies no data and must now be chosen. Data backups take longer and use
+  more bucket space. Filesystem volumes support `manifest` only, and say so instead of accepting
+  a data backup. An unknown mode is now refused. **Existing schedules keep their stored mode**:
+  recreate any `manifest` schedule you rely on.
+
+### Fixed (schedules could fail without anyone being told)
+
+- A schedule that cannot start a run raises an alert and an audit record. A schedule with no
+  successful backup or snapshot for two intervals (plus 15 minutes) raises an overdue alert.
+
+### Fixed (backup pruning could delete the last good backup)
+
+- Scheduled pruning kept `keep - 1` backups, so `keep=1` queued deletion of the backup just taken.
+  Manual `POST /backup-jobs` with `keep` counted the still-pending new backup, so it could delete
+  every good copy before the new one had succeeded. Both now keep the newest `keep` successful
+  backups; pending and failed ones do not count.
+
 ### Added (volume group snapshots) - behaviour change
 
 - `/api/atlas/v1/kubernetes/volume-group-snapshots` creates, reads and deletes Kubernetes `VolumeGroupSnapshot`s (one snapshot of every PVC a label selector matches), and `.../volume-group-snapshot-classes` lists the classes. The gateway ClusterRole gains the matching `groupsnapshot.storage.k8s.io` rules.

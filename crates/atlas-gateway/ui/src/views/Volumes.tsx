@@ -607,8 +607,8 @@ export default function Volumes() {
                     name: "mode",
                     label: "Mode (backup)",
                     options: [
-                      { value: "manifest", label: "manifest" },
-                      { value: "data", label: "data" },
+                      { value: "data", label: "data (full copy)" },
+                      { value: "manifest", label: "manifest (metadata only, no data)" },
                     ],
                   },
                 ]
