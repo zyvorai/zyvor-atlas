@@ -954,11 +954,31 @@ pub(crate) async fn prune_backups_by_age(
     }
 }
 
+/// The mode a new backup or backup schedule runs in. It defaults to `data`: a `manifest` backup
+/// copies no volume data, so it has to be asked for by name.
+pub(crate) fn backup_mode(
+    requested: Option<&str>,
+    kind: atlas_api_types::VolumeKind,
+) -> Result<String, AppError> {
+    match requested.unwrap_or("data") {
+        "manifest" => Ok("manifest".into()),
+        "data" if kind == atlas_api_types::VolumeKind::Block => Ok("data".into()),
+        "data" => Err(AppError::Validation(
+            "data backups support block volumes only; mode \"manifest\" records metadata and \
+             copies no data"
+                .into(),
+        )),
+        other => Err(AppError::Validation(format!(
+            "mode must be data or manifest, not {other:?}"
+        ))),
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub(crate) struct CreateBackupBody {
     volume_id: String,
     bucket_id: String,
-    /// "manifest" (default) or "data" (also exports the RBD image data to S3).
+    /// "data" (default; exports the RBD image to S3) or "manifest" (metadata only).
     #[serde(default)]
     mode: Option<String>,
     /// Retain only the most recent `keep` backups for this volume (0/absent = config default).
@@ -994,6 +1014,8 @@ pub(crate) async fn create_backup(
         .pvc_name
         .clone()
         .ok_or_else(|| AppError::Validation("volume has no pvc".into()))?;
+
+    let mode = backup_mode(body.mode.as_deref(), vol.kind)?;
 
     let bucket = atlas_inventory::buckets::get_bucket(&s.pool, &body.bucket_id)
         .await?
@@ -1077,7 +1099,7 @@ pub(crate) async fn create_backup(
         bucket_endpoint,
         bucket_name,
         bucket_region,
-        mode: body.mode.unwrap_or_else(|| "manifest".into()),
+        mode,
     };
     let job = s
         .jobs

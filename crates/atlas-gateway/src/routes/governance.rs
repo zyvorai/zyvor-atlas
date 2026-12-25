@@ -46,7 +46,7 @@ pub(crate) struct ScheduleBody {
     /// Target bucket id (required for backup schedules).
     #[serde(default)]
     bucket_id: Option<String>,
-    /// Backup mode ("manifest" default, or "data"); ignored for snapshot schedules.
+    /// Backup mode ("data" default, or "manifest"); ignored for snapshot schedules.
     #[serde(default)]
     mode: Option<String>,
 }
@@ -90,7 +90,12 @@ pub(crate) async fn create_schedule(
             "volume {id} has no PVC — schedules require a PVC-backed (CSI) volume"
         )));
     }
-    let mode = body.mode.as_deref().unwrap_or("manifest");
+    // Snapshot schedules ignore the mode; the column is NOT NULL.
+    let mode = if kind == "backup" {
+        super::object_store::backup_mode(body.mode.as_deref(), vol.kind)?
+    } else {
+        "manifest".into()
+    };
     if kind == "backup" {
         let bucket_id = body
             .bucket_id
@@ -118,7 +123,7 @@ pub(crate) async fn create_schedule(
         &id,
         kind,
         body.bucket_id.as_deref(),
-        mode,
+        &mode,
         body.interval_secs,
         body.keep,
     )
@@ -159,6 +164,7 @@ pub(crate) async fn delete_schedule(
     if !atlas_inventory::schedules::delete(&s.pool, &id).await? {
         return Err(missing());
     }
+    atlas_inventory::schedules::resolve_alerts(&s.pool, &id).await?;
     Ok(Json(json!({ "deleted": id })))
 }
 

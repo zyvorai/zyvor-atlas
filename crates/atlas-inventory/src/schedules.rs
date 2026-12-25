@@ -137,3 +137,22 @@ pub async fn mark_ran(pool: &AnyPool, id: &str) -> Result<()> {
         .await?;
     Ok(())
 }
+
+/// Marker embedded in scheduled snapshot names, telling them apart from manual snapshots.
+pub const SCHEDULED_SNAPSHOT_MARKER: &str = "-sched-";
+
+/// Alert raised by the scheduler when it could not start a schedule's run.
+pub fn failed_alert_id(schedule_id: &str) -> String {
+    format!("alert_schedule_failed_{schedule_id}")
+}
+
+/// Alert raised by the monitor when a schedule has had no successful result for too long.
+pub fn overdue_alert_id(schedule_id: &str) -> String {
+    format!("alert_schedule_overdue_{schedule_id}")
+}
+
+/// Close both alerts of a schedule (it was deleted or disabled).
+pub async fn resolve_alerts(pool: &AnyPool, schedule_id: &str) -> Result<()> {
+    crate::alerts::resolve(pool, &failed_alert_id(schedule_id)).await?;
+    crate::alerts::resolve(pool, &overdue_alert_id(schedule_id)).await
+}
