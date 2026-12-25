@@ -260,6 +260,14 @@ secretsBackend:
     tokenSecretKey: token
     secretPath: "secret/data/atlas/gateway-auth"
 
+# Storage I/O sensor read by the Fast storage and Observatory pages. The chart does not install it:
+# apply deploy/k8s/atlas-io-agent.yaml, then set url to http://atlas-io-agent.zyvor-system:5111.
+ioAgent:
+  url: ""
+  # Optional Secret, in the gateway's namespace, holding the agent's bearer token.
+  tokenSecretName: atlas-io-agent-auth
+  tokenSecretKey: token
+
 # Distributed tracing (OpenTelemetry OTLP/HTTP exporter) — off by default; see docs/TRACING.md.
 # Port 4318 (OTLP/HTTP), not 4317 (OTLP/gRPC, which this doesn't use) — just the collector's base
 # URL, Atlas appends /v1/traces itself.

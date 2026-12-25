@@ -34,10 +34,11 @@ const NODE: Record<NativeNodeState, { word: string; kind: "success" | "warning" 
 
 const REASON: Record<string, string> = { no_space: "disk full", storage_error: "storage error" };
 
-export function NativeCluster() {
-  const { data, isLoading, isError, error, refetch } = useNativeHealth();
+/** `enabled`: whether the gateway runs the native backend; `null` while that is not yet known. */
+export function NativeCluster({ enabled = true }: { enabled?: boolean | null }) {
+  const { data, isLoading, isError, error, refetch } = useNativeHealth(enabled === true);
 
-  if (isError && isNativeDisabled(error)) {
+  if (enabled === false || (isError && isNativeDisabled(error))) {
     return (
       <section className="at-panel nc-note" aria-label="Native cluster">
         <h2 className="at-caption nc-title">Native cluster</h2>

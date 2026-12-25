@@ -201,8 +201,14 @@ export function Cluster() {
   const { data: nodes } = useNodes();
   const { data: allPools } = usePools();
   const { data: allOsds, isLoading: osdsLoading } = useOsds();
-  const { data: backends } = useBackendsSummary();
+  const { data: backends, isError: backendsFailed } = useBackendsSummary();
   const { data: cephDf } = useCephDf();
+  // Ask for native health only when the gateway runs that backend; a gateway without it answers 404.
+  const nativeEnabled = backends
+    ? backends.some((b) => b.backend_id === "bkd_native" && b.driver_loaded !== false)
+    : backendsFailed
+      ? true
+      : null;
   // `?cluster=<id>` (from Fleet and Overview) focuses one cluster. An id we don't know is ignored,
   // so the page falls back to speaking for every cluster.
   const wanted = params.get("cluster");
@@ -293,7 +299,7 @@ export function Cluster() {
         </div>
       </div>
 
-      <NativeCluster />
+      <NativeCluster enabled={nativeEnabled} />
 
       <div className="at-stack">
         <Table

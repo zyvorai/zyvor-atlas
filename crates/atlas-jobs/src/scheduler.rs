@@ -139,7 +139,8 @@ async fn run_due_schedules(pool: &AnyPool, jobs: &JobEngine) -> Result<()> {
     Ok(())
 }
 
-/// Delete the volume's scheduler-created snapshots beyond the newest `keep` (enqueues delete jobs).
+/// Delete the volume's scheduler-created snapshots older than its `keep`-th newest ready one
+/// (enqueues delete jobs).
 async fn prune_scheduled_snapshots(pool: &AnyPool, jobs: &JobEngine, volume_id: &str, keep: i64) {
     if keep <= 0 {
         return;
@@ -154,15 +155,16 @@ async fn prune_scheduled_snapshots(pool: &AnyPool, jobs: &JobEngine, volume_id: 
         .flatten()
         .and_then(|v| v.kubernetes_namespace)
         .unwrap_or_else(|| "default".into());
-    // Newest-first. This runs right after enqueuing a new snapshot that isn't persisted yet, so we
-    // retain `keep - 1` already-stored snapshots; together with the in-flight one the steady state
-    // is exactly `keep`.
+    // Newest-first.
     let scheduled: Vec<_> = snaps
         .into_iter()
         .filter(|s| s.name.contains(SCHED_MARKER))
         .collect();
-    let retain = (keep - 1).max(0) as usize;
-    for old in scheduled.into_iter().skip(retain) {
+    let Some(first_old) = prune_snapshots_from(scheduled.iter().map(|s| s.state.as_str()), keep)
+    else {
+        return;
+    };
+    for old in scheduled.into_iter().skip(first_old) {
         let spec = JobSpec::SnapshotDelete {
             snapshot_id: old.id.clone(),
             namespace: namespace.clone(),
@@ -268,12 +270,29 @@ async fn run_backup_schedule(
 /// backup that is still running, or never finishes, cannot push out the last good copy. Right after
 /// a tick this leaves one more than `keep`; the next tick removes it once the new one has succeeded.
 pub fn prune_from<'a>(states: impl Iterator<Item = &'a str>, keep: i64) -> Option<usize> {
+    prune_after_good(states, keep, |state| {
+        matches!(state, "verified" | "completed")
+    })
+}
+
+/// The same rule for scheduled snapshots, where only a `ready` one counts: the newest ready
+/// snapshot is never pruned, and one still being created cannot push it out.
+fn prune_snapshots_from<'a>(states: impl Iterator<Item = &'a str>, keep: i64) -> Option<usize> {
+    prune_after_good(states, keep, |state| state == "ready")
+}
+
+/// Index of the first entry after the `keep`-th one `good` accepts.
+fn prune_after_good<'a>(
+    states: impl Iterator<Item = &'a str>,
+    keep: i64,
+    good: impl Fn(&str) -> bool,
+) -> Option<usize> {
     if keep <= 0 {
         return None;
     }
     states
         .enumerate()
-        .filter(|(_, state)| matches!(*state, "verified" | "completed"))
+        .filter(|(_, state)| good(*state))
         .nth((keep - 1) as usize)
         .map(|(index, _)| index + 1)
 }
@@ -339,7 +358,7 @@ async fn prune_scheduled_backups(pool: &AnyPool, jobs: &JobEngine, volume_id: &s
 
 #[cfg(test)]
 mod prune_tests {
-    use super::{prunable_beyond_keep, prune_from, BackupRecord};
+    use super::{prunable_beyond_keep, prune_from, prune_snapshots_from, BackupRecord};
 
     #[test]
     fn keep_count_spares_the_parents_of_a_kept_incremental() {
@@ -367,6 +386,36 @@ mod prune_tests {
             .map(|b| b.id.as_str())
             .collect();
         assert_eq!(pruned, ["f1"]);
+    }
+
+    fn pruned_snapshots<'a>(states: &[&'a str], keep: i64) -> Vec<&'a str> {
+        match prune_snapshots_from(states.iter().copied(), keep) {
+            Some(first) => states[first..].to_vec(),
+            None => Vec::new(),
+        }
+    }
+
+    #[test]
+    fn keep_one_holds_the_ready_snapshot_until_the_next_is_ready() {
+        // The new snapshot is not stored yet, or is still being created.
+        assert!(pruned_snapshots(&["ready"], 1).is_empty());
+        assert!(pruned_snapshots(&["creating", "ready"], 1).is_empty());
+        assert_eq!(pruned_snapshots(&["ready", "ready"], 1), ["ready"]);
+        assert_eq!(
+            pruned_snapshots(&["creating", "ready", "ready"], 1),
+            ["ready"]
+        );
+    }
+
+    #[test]
+    fn snapshots_that_are_not_ready_do_not_count_towards_keep() {
+        assert!(pruned_snapshots(&["creating", "creating", "ready"], 1).is_empty());
+        assert!(pruned_snapshots(&["ready", "creating", "ready"], 2).is_empty());
+        assert_eq!(
+            pruned_snapshots(&["ready", "ready", "creating"], 2),
+            ["creating"]
+        );
+        assert!(pruned_snapshots(&["ready", "ready"], 0).is_empty());
     }
 
     fn pruned<'a>(states: &[&'a str], keep: i64) -> Vec<&'a str> {

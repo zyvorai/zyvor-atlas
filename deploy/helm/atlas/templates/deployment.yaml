@@ -264,6 +264,18 @@ spec:
             - name: ATLAS_VAULT_SECRET_PATH
               value: {{ .Values.secretsBackend.vault.secretPath | quote }}
             {{- end }}
+            {{- if .Values.ioAgent.url }}
+            - name: ATLAS_IO_AGENT_URL
+              value: {{ .Values.ioAgent.url | quote }}
+            {{- with .Values.ioAgent.tokenSecretName }}
+            - name: ATLAS_IO_AGENT_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ . }}
+                  key: {{ $.Values.ioAgent.tokenSecretKey }}
+                  optional: true
+            {{- end }}
+            {{- end }}
             {{- if .Values.tracing.enabled }}
             - name: ATLAS_OTEL_EXPORTER_ENDPOINT
               value: {{ .Values.tracing.otlpEndpoint | quote }}

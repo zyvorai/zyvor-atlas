@@ -69,6 +69,13 @@ describe("NativeCluster", () => {
     expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
   });
 
+  it("makes no request when the gateway does not run the native backend", () => {
+    const get = vi.spyOn(http, "get");
+    renderView(<NativeCluster enabled={false} />);
+    expect(screen.getByText("The atlas-native backend is not enabled on this gateway.")).toBeInTheDocument();
+    expect(get).not.toHaveBeenCalled();
+  });
+
   it("shows an error with Retry that refetches", async () => {
     const get = vi.spyOn(http, "get").mockRejectedValue({ response: { status: 502, data: { error: { message: "no atlas-native endpoint accepted" } } } });
     renderView(<NativeCluster />);

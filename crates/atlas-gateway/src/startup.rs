@@ -1126,6 +1126,8 @@ fn spawn_state_backup(
                 Ok(s) => s,
                 Err(e) => {
                     tracing::error!("state backup disabled: invalid S3 target: {e:#}");
+                    let error = format!("invalid S3 target: {e:#}");
+                    report_state_backup(&pool, Some(&error)).await;
                     return;
                 }
             };
@@ -1135,9 +1137,14 @@ fn spawn_state_backup(
         loop {
             tick.tick().await;
             workers.beat("state_backup");
-            if let Err(e) = backup_state_once(&pool, &database_url, &s3, &prefix, keep).await {
-                tracing::warn!("state backup failed: {e:#}");
-            }
+            let error = match backup_state_once(&pool, &database_url, &s3, &prefix, keep).await {
+                Ok(()) => None,
+                Err(e) => {
+                    tracing::warn!("state backup failed: {e:#}");
+                    Some(format!("{e:#}"))
+                }
+            };
+            report_state_backup(&pool, error.as_deref()).await;
         }
     });
 }
@@ -1159,6 +1166,32 @@ fn pg_dump_root_cert(
         || database_url.contains("ssl-root-cert=")
         || database_url.contains("ssl-ca=");
     (verifies && !has_root).then_some("/etc/ssl/certs/ca-certificates.crt")
+}
+
+const STATE_BACKUP_ALERT_ID: &str = "alert_state_backup_failed";
+
+/// Raise the alert for a failed state backup, or resolve it after a successful one.
+async fn report_state_backup(pool: &sqlx::AnyPool, error: Option<&str>) {
+    let result = match error {
+        Some(error) => {
+            atlas_inventory::alerts::upsert_open(
+                pool,
+                STATE_BACKUP_ALERT_ID,
+                "critical",
+                "state_backup",
+                "gateway",
+                "state_backup",
+                "Atlas state backup failed",
+                error,
+                &serde_json::json!({ "error": error }),
+            )
+            .await
+        }
+        None => atlas_inventory::alerts::resolve(pool, STATE_BACKUP_ALERT_ID).await,
+    };
+    if let Err(e) = result {
+        tracing::warn!("state backup: updating the alert failed: {e:#}");
+    }
 }
 
 /// One state-backup pass: snapshot the live control-plane DB, upload it, prune to the newest
@@ -1296,6 +1329,36 @@ fn rate_limit_rpm(raw: Option<std::ffi::OsString>) -> Result<u32> {
             "ATLAS_RATE_LIMIT_RPM must be a whole number of requests per minute (0 = off), got {raw:?}"
         )
     })
+}
+
+#[cfg(test)]
+mod state_backup_alert_tests {
+    use super::{report_state_backup, STATE_BACKUP_ALERT_ID};
+
+    #[tokio::test]
+    async fn a_failure_opens_the_alert_and_a_success_resolves_it() {
+        let db = std::env::temp_dir().join(format!(
+            "atlas-state-backup-alert-{}.db",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&db);
+        let url = format!("sqlite://{}?mode=rwc", db.display());
+        let pool = atlas_inventory::connect(&url).await.unwrap();
+        atlas_inventory::migrate(&pool, &url).await.unwrap();
+
+        report_state_backup(&pool, Some("upload snapshot: refused")).await;
+        let open = atlas_inventory::alerts::list(&pool, Some("open"))
+            .await
+            .unwrap();
+        assert!(open.iter().any(|a| a.id == STATE_BACKUP_ALERT_ID));
+
+        report_state_backup(&pool, None).await;
+        let open = atlas_inventory::alerts::list(&pool, Some("open"))
+            .await
+            .unwrap();
+        assert!(!open.iter().any(|a| a.id == STATE_BACKUP_ALERT_ID));
+        let _ = std::fs::remove_file(&db);
+    }
 }
 
 #[cfg(test)]
