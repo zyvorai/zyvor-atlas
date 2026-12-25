@@ -13,6 +13,13 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 - **Snapshots** > Delete and Delete selected sent `?force=true`: operators were refused with `403`, and admins silently deleted snapshots that had clones. Both now delete without force and show the gateway's reason; an admin refused because of dependent volumes is asked separately whether to force.
 
+### Fixed (multi-replica blockers) - behaviour change
+
+- Postgres connections can use TLS (rustls). Without `sslmode` in the URL the gateway now uses TLS whenever the server offers it; `require`, `verify-ca` and `verify-full` now work. The DataBridge MySQL source connector gains TLS the same way, following the source's `tls_mode`. Helm: `database.caSecretName` for a private CA. `doctor` `production_database` is `ok` with `verify-ca` or `verify-full`.
+- SSO login state is stored in the database (migration 0052) instead of pod memory, so the callback may reach any replica. `doctor` no longer warns about SSO with several replicas. The migration means rolling back needs the pre-upgrade database backup (`docs/DAY2.md`).
+- `Dockerfile` and `Dockerfile.ceph` install `pg_dump` 18 (build arg `POSTGRES_CLIENT_MAJOR`) from the PostgreSQL apt repository, so the state backup can work with Postgres.
+- Not verified against a TLS Postgres, a real identity provider, separate pods, or a built image.
+
 ### Changed (backups now copy data by default)
 
 - New backups and backup schedules default to `data` mode, which exports the volume to the

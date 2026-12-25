@@ -17,7 +17,7 @@ Run it on a cluster you may disrupt, not one already serving users.
 |---|---|
 | Cluster | At least three schedulable nodes in separate failure domains, and Rook Ceph. |
 | Postgres | HA, with a tested failover and backups. Allow `max_connections` for 10 per replica plus one surge pod. |
-| Network | This build has **no Postgres TLS**. A URL with `sslmode=require` or stricter will not connect. If your policy requires TLS, stop here or put a TLS-originating proxy next to the gateway. |
+| Network | TLS to Postgres with `sslmode=verify-full` in the database URL (and `database.caSecretName` for a private CA), see [HA.md](HA.md#postgres-tls). It has not been verified against a real server: record that yours connects. |
 | Identity provider | An https issuer, a client whose redirect URI is `https://<host>/api/atlas/v1/auth/oidc/callback`, a `groups` claim, and groups for admins and operators. |
 | Image | A release that contains the production checks. Older images ignore `ATLAS_DEPLOYMENT_PROFILE`, and the script fails them. |
 
@@ -30,7 +30,7 @@ with every result.
    [`values-production.yaml`](../deploy/helm/atlas/values-production.yaml). Use a random JWT secret
    (`openssl rand -base64 48`) and a random database password.
 2. Write `my-site.yaml` with `oidc.issuerUrl`, `oidc.clientId` and `oidc.redirectUrl`, and your
-   ingress or Gateway settings with **sticky sessions**.
+   ingress or Gateway settings (with sticky sessions if the image predates shared SSO login state).
 3. Install:
 
    ```bash
@@ -55,7 +55,7 @@ see through the Service or ingress, so do step 1 below as well. It exits non-zer
 prints what it skipped.
 
 `doctor` warnings are not failures, but explain each one in your record. `production_database`
-always warns (no Postgres TLS).
+warns unless the database URL has `sslmode=verify-ca` or `verify-full`.
 
 ## Manual checks
 
@@ -63,7 +63,7 @@ always warns (no Postgres TLS).
 |---|---|---|
 | 1 | Poll `https://<host>/readyz` once a second from outside the cluster, then `kubectl drain` one gateway node (`--ignore-daemonsets --delete-emptydir-data`), then uncordon. | The drain completes, the pod is rescheduled after uncordon, and you have recorded the failed requests. |
 | 2 | Power off a node running a gateway pod. | The other replicas keep serving; record how long requests failed. With three nodes and required anti-affinity the third pod stays Pending until the node returns. |
-| 3 | Sign in with SSO twenty times as an admin, an operator and a user in neither group. | Every attempt succeeds with the expected role. A sporadic "unknown or expired login attempt" means stickiness is not working. |
+| 3 | Sign in with SSO twenty times as an admin, an operator and a user in neither group. | Every attempt succeeds with the expected role. A sporadic "unknown or expired login attempt" means replicas are not sharing login state (an image older than migration 0052 needs sticky sessions) or their clocks differ. |
 | 4 | Create a volume, snapshot it, then delete the pod running the job while it is `running`. | The job ends in a definite state (an interrupted job is reported `failed`, see [HA.md](HA.md)); no duplicate volume or snapshot exists. |
 | 5 | With a snapshot schedule due every few minutes, delete gateway pods for half an hour. | Each due run happened once. |
 | 6 | Trigger a Postgres failover while creating volumes. | The gateways recover without a restart; record failed requests and check every job. |

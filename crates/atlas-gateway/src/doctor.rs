@@ -358,6 +358,8 @@ async fn state_backup_check() -> Check {
 #[derive(Debug, Default)]
 struct ProductionInput {
     database_url: String,
+    /// `PGSSLMODE`, used when the URL has no `sslmode`.
+    pg_sslmode_env: Option<String>,
     auth_required: bool,
     jwt_previous_set: bool,
     bootstrap_token_set: bool,
@@ -429,12 +431,27 @@ fn database_check(input: &ProductionInput) -> Check {
         )
         .fix("Give the Atlas database role its own random password.");
     }
-    check(
-        ID,
-        Status::Warn,
-        "the database is Postgres, but this build has no Postgres TLS, so the connection is not encrypted; whether the server is highly available is not checked",
-    )
-    .fix("Keep the database traffic on a trusted or encrypted network (NetworkPolicy, encrypted CNI, or a TLS-originating proxy such as PgBouncer as a sidecar).")
+    let mode =
+        atlas_inventory::postgres_sslmode(&input.database_url, input.pg_sslmode_env.as_deref());
+    match mode.as_deref() {
+        Some("verify-ca" | "verify-full") => check(
+            ID,
+            Status::Ok,
+            "Postgres over TLS with the server certificate verified; whether the server is highly available is not checked",
+        ),
+        Some("require") => check(
+            ID,
+            Status::Warn,
+            "the Postgres connection is encrypted but the server certificate is not verified (sslmode=require)",
+        )
+        .fix("Use sslmode=verify-full in the database URL, with sslrootcert for a private CA (Helm: database.caSecretName)."),
+        _ => check(
+            ID,
+            Status::Warn,
+            "the Postgres connection is not required to use TLS, so it may be unencrypted and the server is not verified",
+        )
+        .fix("Add sslmode=verify-full to the database URL, with sslrootcert for a private CA (Helm: database.caSecretName)."),
+    }
 }
 
 fn auth_check(input: &ProductionInput) -> Check {
@@ -524,14 +541,6 @@ fn oidc_check(input: &ProductionInput) -> Check {
             "no admin group is mapped, so nobody can be an admin through SSO",
         )
         .fix("Set ATLAS_OIDC_ADMIN_GROUP (Helm: oidc.adminGroup).");
-    }
-    if input.replicas > 1 {
-        return check(
-            ID,
-            Status::Warn,
-            "an SSO login in progress is held in one replica's memory; the callback fails if it reaches another",
-        )
-        .fix("Keep client affinity to one pod (Helm: service.sessionAffinity=ClientIP, or sticky sessions at the ingress).");
     }
     check(ID, Status::Ok, "OIDC is configured")
 }
@@ -636,6 +645,7 @@ fn production_input(s: &AppState) -> ProductionInput {
         .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join("pg_dump").is_file()));
     ProductionInput {
         database_url: c.database_url.clone(),
+        pg_sslmode_env: env_value("PGSSLMODE"),
         auth_required: c.auth_required,
         jwt_previous_set: c.jwt_secret_previous.is_some(),
         bootstrap_token_set: c.bootstrap_admin_token.is_some(),
@@ -817,7 +827,7 @@ mod tests {
 
     #[test]
     fn a_good_production_setup_has_no_failures() {
-        // The database stays a warning: there is no Postgres TLS in this build.
+        // The database stays a warning: the URL does not require TLS.
         for c in production_checks(&production()) {
             let expected = if c.id == "production_database" {
                 Status::Warn
@@ -847,6 +857,17 @@ mod tests {
         assert_eq!(of(&p, "production_auth"), Status::Fail);
 
         let mut p = production();
+        p.database_url = "postgres://atlas:k3Jd9fQ2@db/atlas?sslmode=require".into();
+        assert_eq!(of(&p, "production_database"), Status::Warn);
+        p.pg_sslmode_env = Some("verify-full".into());
+        assert_eq!(of(&p, "production_database"), Status::Warn, "the URL wins");
+        p.database_url = "postgres://atlas:k3Jd9fQ2@db/atlas".into();
+        assert_eq!(of(&p, "production_database"), Status::Ok);
+        p.database_url.push_str("?sslmode=VERIFY-FULL");
+        p.pg_sslmode_env = None;
+        assert_eq!(of(&p, "production_database"), Status::Ok);
+
+        let mut p = production();
         p.fake_backends = vec!["ceph"];
         assert_eq!(of(&p, "production_drivers"), Status::Fail);
 
@@ -856,7 +877,7 @@ mod tests {
     }
 
     #[test]
-    fn oidc_must_be_remote_https_and_replicas_need_affinity() {
+    fn oidc_must_be_remote_https() {
         for url in [
             "http://idp.example.com",
             "https://localhost:5556/dex",
@@ -872,7 +893,7 @@ mod tests {
         assert_eq!(of(&p, "production_oidc"), Status::Fail);
         let mut p = production();
         p.replicas = 3;
-        assert_eq!(of(&p, "production_oidc"), Status::Warn);
+        assert_eq!(of(&p, "production_oidc"), Status::Ok);
     }
 
     #[test]
