@@ -5,7 +5,7 @@
 ## Prerequisites
 
 Exact install commands for Ubuntu/Debian, Fedora, the RHEL 9 family and macOS are in the
-[README](../README.md#from-source), together with the container and Helm installs.
+[install guide](INSTALL.md#from-source), together with the container and Helm installs.
 
 - Rust: the toolchain is pinned in `rust-toolchain.toml`; rustup selects it automatically.
 - A C/C++ compiler, `make` and CMake.
@@ -14,7 +14,7 @@ Exact install commands for Ubuntu/Debian, Fedora, the RHEL 9 family and macOS ar
   Use npm 11 or later: older distribution packages of Node.js are too old.
 - No database server needed — Atlas uses **SQLite** (file created automatically).
 - No Kubernetes/Ceph needed to run the fake path. Creating volumes, snapshots, buckets and backups
-  does need a Kubernetes cluster ([what works without one](../README.md#without-a-cluster)).
+  does need a Kubernetes cluster ([what works without one](INSTALL.md#without-a-cluster)).
 
 ### Optional packages
 
@@ -90,7 +90,7 @@ Expected fake inventory: 3 pools (`rbd-nvme-prod`, `cephfs-data0`, `.rgw.root`),
 
 ## Sign in from the CLI or API
 
-When authentication is on (the [container and Helm installs](../README.md#install)), exchange the
+When authentication is on (the [container and Helm installs](INSTALL.md)), exchange the
 admin password for a token. Set `ATLAS_ADMIN_PASSWORD` in your shell to that password first.
 
 ```bash

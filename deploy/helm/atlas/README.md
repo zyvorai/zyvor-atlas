@@ -11,7 +11,7 @@ the "apply these YAML files directly" step, not the Rook/Ceph prerequisites).
 
 The default image is a locally built `localhost/atlas-gateway:dev` (`scripts/deploy-remote.sh` builds it).
 To use a published release image instead, add `--set image.repository=ghcr.io/zyvorai/atlas --set image.tag=0.13.7`
-(amd64 only; `values-release.yaml` still pins 0.5.0). Full steps: [README](../../../README.md#kubernetes-helm).
+(amd64 only; `values-release.yaml` still pins 0.5.0). Full steps: [README](../../../docs/INSTALL.md#kubernetes-helm).
 
 ```bash
 helm install atlas ./deploy/helm/atlas \

@@ -55,7 +55,7 @@ The script builds `localhost/atlas-gateway:dev` on the host (chart `appVersion` 
 Published images are separate: [`deploy/helm/atlas/values-release.yaml`](../deploy/helm/atlas/values-release.yaml)
 still pins `ghcr.io/zyvorai/atlas:0.5.0`, so pass `--set image.tag=0.13.7` for the newest published tag
 (`ghcr.io/zyvorai/atlas-ceph` is the real-Ceph image; both are amd64 only). Container and Helm install
-commands are in the [README](../README.md#install).
+commands are in the [install guide](INSTALL.md).
 Do not deploy the floating `:latest` tag. What that build is allowed to claim is
 [STATUS.md](STATUS.md).
 
