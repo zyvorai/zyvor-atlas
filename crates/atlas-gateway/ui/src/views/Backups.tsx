@@ -162,8 +162,8 @@ export default function Backups() {
             name: "mode",
             label: "Mode",
             options: [
-              { value: "manifest", label: "manifest" },
-              { value: "data", label: "data (rbd export-diff)" },
+              { value: "data", label: "data (full copy)" },
+              { value: "manifest", label: "manifest (metadata only, no data)" },
             ],
           },
           { name: "keep", label: "Keep (0=all)", type: "number", value: "0", min: 0 },
