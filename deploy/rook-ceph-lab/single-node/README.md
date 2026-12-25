@@ -75,7 +75,8 @@ kubectl -n rook-ceph rollout status deploy/atlas-gateway-ceph
 Verify:
 
 ```sh
-kubectl -n rook-ceph get cephobjectstore,cephobjectstoreuser,pods -l app=rook-ceph-rgw
+kubectl -n rook-ceph get cephobjectstore,cephobjectstoreuser
+kubectl -n rook-ceph get pods -l app=rook-ceph-rgw
 kubectl -n rook-ceph exec deploy/rook-ceph-tools -- ceph -s
 kubectl -n rook-ceph logs deploy/atlas-gateway-ceph | grep -i 'state backup'   # no new failure
 kubectl -n rook-ceph exec deploy/rook-ceph-tools -- radosgw-admin bucket stats --bucket=atlas-self-state
