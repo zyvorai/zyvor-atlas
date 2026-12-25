@@ -150,8 +150,10 @@ snapshots:
     image: docker.io/alpine/kubectl:1.33.4  # the Job's image: needs /bin/sh and kubectl
     rbdClass: zyvor-rbd-snapclass  # the name Atlas asks for when a request names no class
     cephfsClass: zyvor-cephfs-snapclass
-    # VolumeGroupSnapshot CRDs and Ceph group classes. The sidecar side is Rook's (docs/SNAPSHOTS.md).
-    groupSnapshots: true
+    # VolumeGroupSnapshot CRDs and Ceph group classes. Off by default: Rook switches its CSI sidecars
+    # to group snapshots once the CRDs exist, and an older sidecar then stops taking any snapshot.
+    # Check the sidecar version first (docs/SNAPSHOTS.md).
+    groupSnapshots: false
     rbdGroupClass: zyvor-rbd-groupsnapclass  # the name Atlas asks for when a request names no class
     cephfsGroupClass: zyvor-cephfs-groupsnapclass
     rbdGroupPool: ""  # empty = the pool the RBD StorageClasses name, if they name only one

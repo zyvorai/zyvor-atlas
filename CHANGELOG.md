@@ -9,6 +9,13 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Changed (group snapshot setup is opt-in)
+
+- Snapshot setup no longer installs the VolumeGroupSnapshot CRDs or classes unless asked
+  (`snapshots.setup.groupSnapshots=true`, or `GROUP_SNAPSHOTS=auto`). Installing them led Rook to
+  switch on group snapshots in a CSI sidecar too old for them, which stopped all snapshots.
+  Clusters that already have the CRDs are not changed: see `docs/SNAPSHOTS.md`.
+
 ### Added (alerts for volume group snapshot schedules)
 
 - A volume group snapshot schedule raises the same critical alert as other schedules when a run could not be started, and a warning when it has had no ready snapshot for two intervals plus 15 minutes (migration 0059). Not compiled or run.

@@ -59,6 +59,13 @@ Merge this into your existing values. The classes assume Rook's default driver n
 
 ## Volume group snapshots
 
+Atlas does not set these up unless you ask: `snapshots.setup.groupSnapshots=true` in the chart, or
+`GROUP_SNAPSHOTS=auto` for the script. Once the group CRDs exist, Rook can switch its
+`csi-snapshotter` sidecars to group snapshots. A sidecar too old for the installed CRDs (seen with
+v8.0.1, which looks for `v1alpha1`) then stops handling **every** snapshot, RBD and CephFS. Check the
+sidecar version before opting in. To recover, set `CSI_ENABLE_VOLUME_GROUP_SNAPSHOT: "false"` in
+`rook-ceph-operator-config`.
+
 A `VolumeGroupSnapshot` (`groupsnapshot.storage.k8s.io/v1`, GA with Kubernetes 1.36) takes one
 snapshot of every PVC a label selector matches. This is separate from `/volume-groups`
 ([DR.md](DR.md)), which groups direct RBD images that have no PVC.
@@ -74,7 +81,7 @@ Three things have to be in place:
 3. **A `VolumeGroupSnapshotClass`.** The RBD one needs a `pool`, the CephFS one an `fsName`. Atlas
    takes each from the driver's StorageClasses when they name exactly one; otherwise set
    `snapshots.setup.rbdGroupPool` / `cephfsGroupFsName` (`RBD_GROUP_POOL` / `CEPHFS_GROUP_FSNAME`
-   for the script). `snapshots.setup.groupSnapshots=false` skips CRDs and classes.
+   for the script). By default the CRDs and classes are skipped.
 
 Ceph-CSI support, as published at v3.18.2: the
 [support matrix](https://github.com/ceph/ceph-csi/blob/v3.18.2/README.md#support-matrix) lists

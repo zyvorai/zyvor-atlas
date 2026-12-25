@@ -12,7 +12,7 @@
        "ROOK_NAMESPACE" (.Values.ceph.rookNamespace | default "rook-ceph")
        "RBD_CLASS" ($setup.rbdClass | default "zyvor-rbd-snapclass")
        "CEPHFS_CLASS" ($setup.cephfsClass | default "zyvor-cephfs-snapclass")
-       "GROUP_SNAPSHOTS" (ternary "skip" "auto" (and (hasKey $setup "groupSnapshots") (not $setup.groupSnapshots)))
+       "GROUP_SNAPSHOTS" (ternary "auto" "skip" (eq (toString $setup.groupSnapshots) "true"))
        "RBD_GROUP_CLASS" ($setup.rbdGroupClass | default "zyvor-rbd-groupsnapclass")
        "CEPHFS_GROUP_CLASS" ($setup.cephfsGroupClass | default "zyvor-cephfs-groupsnapclass")
        "RBD_GROUP_POOL" ($setup.rbdGroupPool | default "")
