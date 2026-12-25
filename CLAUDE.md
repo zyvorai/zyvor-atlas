@@ -95,8 +95,8 @@ replayed the peer's demotion (`GET /dr/mirrors/{id}/status`) — `docs/DR.md`,
 
 **Observe-first storage I/O sensor** (`docs/IO_EBPF.md`): `atlas-io` is a separate, optional node
 agent (`atlas-io-agent`, own Dockerfile.io/DaemonSet, `deploy/k8s/atlas-io-agent.yaml`) — kept out of
-`atlas-gateway` specifically so the main gateway never needs `CAP_BPF`/`CAP_PERFMON`. Fake bio source
-by default (zero external dependency, same fake-first pattern as the storage drivers); device-map
+`atlas-gateway` specifically so the main gateway never needs `CAP_BPF`/`CAP_PERFMON`. Live bio source
+by default in the binary, image and DaemonSet; `--mode fake` (synthetic) is for development; device-map
 attribution, log2-µs histograms, per-cgroup/pid workload accounting, RCA verdicts, and fail-open
 leased write-freezes are all live-verified over HTTP/`/metrics` and `atlasctl io`. **Real
 block-layer attach** (`bpf` feature: `crates/atlas-io/bpf/atlas_bio.bpf.c`, CO-RE, loaded with

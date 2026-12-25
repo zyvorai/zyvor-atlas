@@ -37,16 +37,24 @@ pub fn router_with_gpu(
     token: Option<String>,
     gpu: Arc<GpuMonitor>,
 ) -> Router {
-    let app = Router::new()
-        .route("/health", get(health))
-        .route("/io/health", get(health))
-        .route("/io/summary", get(summary))
+    // Views of observed I/O. Without attached programs they answer 503 instead of an empty
+    // list or a "healthy" level.
+    let measured = Router::new()
         .route("/io/histograms", get(histograms))
         .route("/io/heatmap", get(heatmap))
         .route("/io/workloads", get(workloads))
         .route("/io/rca", get(rca))
         .route("/io/ai", get(ai_shapes))
         .route("/io/risk", get(risk))
+        .route_layer(axum::middleware::from_fn_with_state(
+            collector.clone(),
+            require_measuring,
+        ));
+    let app = Router::new()
+        .merge(measured)
+        .route("/health", get(health))
+        .route("/io/health", get(health))
+        .route("/io/summary", get(summary))
         .route("/io/leases", get(leases).post(grant_lease))
         .route("/io/coverage", get(coverage))
         .route("/io/native", get(native))
@@ -73,6 +81,23 @@ pub fn router_with_gpu(
         )),
         None => app,
     }
+}
+
+async fn require_measuring(
+    State(collector): State<Arc<Collector>>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    if collector.measuring() {
+        return next.run(req).await;
+    }
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(serde_json::json!({
+            "error": "block-layer programs not attached; nothing is measured (see /io/health)"
+        })),
+    )
+        .into_response()
 }
 
 /// Constant-time equality (length is not secret: tokens are fixed-size in practice).
@@ -377,9 +402,12 @@ async fn prom(State(st): State<AppState>) -> impl IntoResponse {
             ));
         }
     }
-    out.push_str("# HELP atlas_io_risk_level Risk from RCA (0 healthy, 1 elevated, 2 critical)\n# TYPE atlas_io_risk_level gauge\n");
-    let level = score(&st.collector.rca(None), None);
-    out.push_str(&format!("atlas_io_risk_level {}\n", level as u8));
+    // Omitted when nothing is measured, so an alert never reads an unattached sensor as healthy.
+    if st.collector.measuring() {
+        out.push_str("# HELP atlas_io_risk_level Risk from RCA (0 healthy, 1 elevated, 2 critical)\n# TYPE atlas_io_risk_level gauge\n");
+        let level = score(&st.collector.rca(None), None);
+        out.push_str(&format!("atlas_io_risk_level {}\n", level as u8));
+    }
     let gpu = st.gpu.report();
     if gpu.mode != "off" {
         out.push_str("# HELP atlas_gpu_up 1 when the GPU source answered, 0 on error\n# TYPE atlas_gpu_up gauge\n");

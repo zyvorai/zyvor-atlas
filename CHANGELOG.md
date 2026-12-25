@@ -9,6 +9,18 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Changed (the I/O agent measures the host by default) - behaviour change
+
+- `deploy/k8s/atlas-io-agent.yaml`, the `Dockerfile.io` image and the `atlas-io-agent` binary ran in
+  fake mode, so an install showed synthetic latency as measured. All three now default to live. The
+  DaemonSet therefore needs uid 0, `CAP_BPF` + `CAP_PERFMON`, an Unconfined seccomp profile and the
+  host tracefs. Re-apply the manifest to change an existing install.
+- `deploy/k8s/atlas-io-agent-live.yaml` is removed; it is now `atlas-io-agent.yaml`.
+- `--mode fake` must be asked for, and an unknown mode is refused instead of being read as fake.
+- A live agent that could not attach answers 503 on its measurement routes (MCP tools say
+  `unavailable`) and drops `atlas_io_risk_level`, instead of reporting empty results as healthy.
+  Needs an agent image built from this release. Not compiled or run.
+
 ### Changed (group snapshot setup is opt-in)
 
 - Snapshot setup no longer installs the VolumeGroupSnapshot CRDs or classes unless asked

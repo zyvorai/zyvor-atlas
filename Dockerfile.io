@@ -23,6 +23,6 @@ COPY --from=builder /build/target/release/atlas-io-agent /usr/local/bin/atlas-io
 USER atlas-io
 WORKDIR /var/lib/atlas-io
 ENV ATLAS_IO_BIND=0.0.0.0:5111 \
-    ATLAS_IO_MODE=fake
+    ATLAS_IO_MODE=live
 EXPOSE 5111
 ENTRYPOINT ["/usr/local/bin/atlas-io-agent"]

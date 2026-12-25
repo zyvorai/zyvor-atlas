@@ -151,6 +151,15 @@ impl Collector {
         )
     }
 
+    /// Whether block-layer events are being observed. `false` when live mode could not attach:
+    /// empty histograms then mean "not measured", not "idle" or "healthy".
+    pub fn measuring(&self) -> bool {
+        self.health()
+            .programs_loaded
+            .iter()
+            .any(|p| p == "atlas_bio")
+    }
+
     /// Atlas Native I/O with device names resolved; `None` when the native maps are not loaded.
     pub fn native(&self) -> Option<IoNative> {
         let g = self.inner.lock().expect("collector lock");
