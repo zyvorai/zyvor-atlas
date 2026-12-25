@@ -33,7 +33,7 @@ owns sockets; this agent owns **bio / NFS / ZFS / io_uring**.
 | Write-freeze leases, fail-open, 15m cap | implemented |
 | HTTP + Prometheus text | implemented (`:5111`) |
 | `atlasctl io …` | implemented (incl. `atlasctl io native`) |
-| DaemonSet manifest | implemented, fake mode (live settings in its header) |
+| DaemonSet manifest | implemented, live mode (`deploy/k8s/atlas-io-agent.yaml`) |
 | Live block-layer attach (`aya`, CO-RE) | implemented behind the `bpf` feature; verified live (below) |
 | Scheduler queue time (`block_rq_insert`) | implemented; verified live (below) |
 | Atlas Native maps (`/io/native`, pinned under `/sys/fs/bpf/atlas/native`) | implemented; verified live against a real native cluster (below) |
@@ -43,10 +43,22 @@ owns sockets; this agent owns **bio / NFS / ZFS / io_uring**.
 ## Run
 
 ```bash
-cargo run -p atlas-io --bin atlas-io-agent
+cargo run -p atlas-io --bin atlas-io-agent -- --mode fake   # synthetic data
 # http://127.0.0.1:5111/io/histograms
 cargo run -p atlasctl -- io rca --volume vol_vm_web01
 ```
+
+## Modes
+
+`live` is the default of the binary, the `Dockerfile.io` image and the DaemonSet. `fake` serves
+scripted, synthetic events for development and demos; it has to be asked for (`--mode fake` or
+`ATLAS_IO_MODE=fake`), and any other value is refused. The gateway and console do not mark data from
+a fake agent as synthetic, so never point a real install at one.
+
+When live mode cannot attach, `/io/histograms`, `/io/workloads`, `/io/heatmap`, `/io/rca`,
+`/io/ai` and `/io/risk` (and the matching MCP tools) report unavailable (HTTP 503) and
+`atlas_io_risk_level` is not exported, so the gateway shows the I/O layer as not assessed.
+`/health` stays 200 and names the missing programs.
 
 ## Live mode
 
@@ -70,6 +82,10 @@ uid 0 with `CAP_BPF` + `CAP_PERFMON`, a seccomp profile that allows `perf_event_
 containerd's default only allows it with `CAP_SYS_ADMIN`, so `Unconfined`), and the host tracefs at
 `/sys/kernel/tracing`. If attaching fails the agent logs why and keeps serving with the programs
 reported missing — it never fabricates events.
+
+`deploy/k8s/atlas-io-agent.yaml` carries these settings. They were verified with the image under
+podman on a kernel 7.0 host; hosts that enforce SELinux, other distributions and older kernels have
+not been tried (below 5.11 the BPF maps also count against the memlock limit).
 
 ### Atlas Native view
 
@@ -172,8 +188,7 @@ operation names are whitelisted on the way through; the colour is the busiest bu
 - `ATLAS_IO_TOKEN` (environment only): when set, every route except `/health` and `/io/health`
   requires `Authorization: Bearer <token>` (constant-time compare). Unset keeps the API open, which
   is only acceptable on loopback; the agent logs a warning if it is bound elsewhere without a token.
-  `deploy/k8s/atlas-io-agent.yaml` (and the live-BPF variant `deploy/k8s/atlas-io-agent-live.yaml`, which
-  is what the lab runs) read it from the optional Secret `atlas-io-agent-auth`.
+  `deploy/k8s/atlas-io-agent.yaml` reads it from the optional Secret `atlas-io-agent-auth`.
 - The gateway sends `ATLAS_IO_AGENT_TOKEN` (same value) when it fetches `/io/risk` for the Ops
   Advisor and the `io_risk` MCP tool.
 - Built with `--features mcp` (`Dockerfile.io` does), the agent serves a read-only MCP endpoint at
