@@ -21,6 +21,12 @@ spec:
   gateway:
     port: 80
     instances: 1
+    resources:
+      requests:
+        cpu: 250m
+        memory: 256Mi
+      limits:
+        memory: 1Gi
 ---
 # Bucket provisioning StorageClass (Rook's bucket provisioner). ObjectBucketClaims reference this.
 apiVersion: storage.k8s.io/v1

@@ -9,6 +9,11 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Fixed (group snapshots with an old csi-snapshotter)
+
+- With `GROUP_SNAPSHOTS=auto`, snapshot setup now creates no group CRDs or classes, and warns, while a Ceph CSI provisioner runs a `csi-snapshotter` older than v8.4 or of unreadable version. `docs/SNAPSHOTS.md` lists the matching versions and the Rook upgrade. Not yet run against a cluster.
+- Lab manifests: resource limits for the single-node RGW and a `CephObjectStoreUser` for Atlas's state backup, with steps in `deploy/rook-ceph-lab/single-node/README.md`. Not applied.
+
 ### Changed (group snapshot setup is opt-in)
 
 - Snapshot setup no longer installs the VolumeGroupSnapshot CRDs or classes unless asked
