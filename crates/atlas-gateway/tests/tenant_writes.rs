@@ -480,7 +480,7 @@ async fn tenants_cannot_provision_into_platform_or_foreign_namespaces() {
             )
             .await;
         assert_eq!(status, 202, "{verb}: {body}");
-        assert_eq!(body["resource"]["namespace"], "ten-a", "{verb}: {body}");
+        assert_eq!(body["resource"]["namespace"], "ns-a", "{verb}: {body}");
     }
 }
 

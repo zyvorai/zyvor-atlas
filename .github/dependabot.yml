@@ -17,6 +17,9 @@ updates:
       # fuser 0.23 changed the Filesystem trait; atlas-native-fuse needs porting first.
       - dependency-name: "fuser"
         versions: [">=0.22"]
+      # libublk 0.5 changed the queue API; atlas-native-ublk needs porting first.
+      - dependency-name: "libublk"
+        versions: [">=0.5"]
 
   - package-ecosystem: npm
     directory: "/crates/atlas-gateway/ui"
