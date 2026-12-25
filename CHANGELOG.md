@@ -9,6 +9,93 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Added (alerts for volume group snapshot schedules)
+
+- A volume group snapshot schedule raises the same critical alert as other schedules when a run could not be started, and a warning when it has had no ready snapshot for two intervals plus 15 minutes (migration 0059). Not compiled or run.
+
+### Fixed (console snapshot delete always forced)
+
+- **Snapshots** > Delete and Delete selected sent `?force=true`: operators were refused with `403`, and admins silently deleted snapshots that had clones. Both now delete without force and show the gateway's reason; an admin refused because of dependent volumes is asked separately whether to force.
+
+### Fixed (multi-replica blockers) - behaviour change
+
+- Postgres connections can use TLS (rustls). Without `sslmode` in the URL the gateway now uses TLS whenever the server offers it; `require`, `verify-ca` and `verify-full` now work. The DataBridge MySQL source connector gains TLS the same way, following the source's `tls_mode`. Helm: `database.caSecretName` for a private CA. `doctor` `production_database` is `ok` with `verify-ca` or `verify-full`.
+- SSO login state is stored in the database (migration 0052) instead of pod memory, so the callback may reach any replica. `doctor` no longer warns about SSO with several replicas. The migration means rolling back needs the pre-upgrade database backup (`docs/DAY2.md`).
+- `Dockerfile` and `Dockerfile.ceph` install `pg_dump` 18 (build arg `POSTGRES_CLIENT_MAJOR`) from the PostgreSQL apt repository, so the state backup can work with Postgres.
+- Not verified against a TLS Postgres, a real identity provider, separate pods, or a built image.
+
+### Added (KV cache scheduled cleanup and hard limit)
+
+- KV-cache locations can opt in to scheduled cleanup (`auto_cleanup`, off by default), with the existing prefix checks, the 1000-object cap per run and audit records. Migration 0054.
+- `/api/atlas/v1/kv-cache/{id}/hard-limit` sets, reads and removes the Ceph RGW quota of the location's whole bucket. There is no per-prefix limit. Not yet run against a real RGW. See `docs/AI_INFERENCE.md`.
+
+### Added (incremental backups)
+
+- Backups and backup schedules accept `mode: "incremental"`, which uploads only what changed since
+  the previous data backup. Retention never deletes a backup that a kept incremental depends on.
+
+### Fixed (day-2 gaps)
+
+- The console's Cluster page no longer requests `/native/health` (a 404) when the atlas-native
+  backend is off. `GET /backends/summary` rows now carry `driver_loaded`.
+- The Kubernetes manifests set `ATLAS_IO_AGENT_URL`, without which Fast storage and Observatory
+  always read "Unavailable". The Helm chart has a new `ioAgent.url` value (empty by default). The
+  agent itself is still applied separately (`deploy/k8s/atlas-io-agent.yaml`).
+- A snapshot schedule no longer deletes the newest ready snapshot before its replacement is ready
+  (`keep=1`). Only ready snapshots count towards `keep`.
+- A failed Atlas state backup raises an alert, resolved by the next successful one; before, it was
+  only logged.
+- The day-2 guide no longer says Postgres URLs are refused.
+
+### Added (console: actions that were API-only)
+
+- Cancel a queued or running job (Jobs, admin). List revoked tokens and revoke a token (Users and
+  tokens). Add and remove storage backends, and run discovery on the chosen backend instead of
+  always `bkd_ceph_lab`. A Ransomware protection page assesses native filesystem volumes, takes
+  locked snapshots, locks snapshots, and requests and confirms two-admin unlocks.
+
+### Added (volume-full alerts)
+
+- A volume at 85% of its size raises a warning alert, at 95% a critical one. The alert clears when
+  the volume recovers or is deleted. Nothing is expanded automatically. Volumes without a size
+  limit (native filesystems, ZFS datasets) are not evaluated.
+- Volume usage of external Ceph, NFS, ZFS, SAN, cloud block, Longhorn and WEKA backends is now
+  refreshed periodically (every monitor interval, at least 5 minutes); before, only at startup or
+  on request.
+
+### Added (support bundle)
+
+- `GET /api/atlas/v1/support-bundle` (admin) and `atlasctl support-bundle [--output FILE]` collect
+  versions, install checks, component health, recent failed jobs, open alerts and a settings
+  summary into one JSON document with secrets redacted. Review it before sending it.
+
+### Added (external backup targets)
+
+- `POST /backup-targets` registers an existing bucket on an S3-compatible service outside the
+  cluster, so losing the Ceph cluster no longer takes the backups with it. Manual backups,
+  schedules, restore, delete and pruning work with it, and the console has a form for it. The
+  credentials stay in a Kubernetes Secret. TLS is required unless explicitly allowed. Unregistering
+  never deletes the external bucket or its objects. Migration `0056`. See `docs/API.md`.
+
+### Fixed (S3 errors could include signed URLs)
+
+- Errors from the S3 client no longer include the presigned request URL, and the access key id is
+  masked in server error bodies.
+
+### Added (application-consistent recovery points)
+
+- Opt-in pre/post snapshot hooks: `application_consistent: true` on `POST /app-recovery-points` runs the commands an administrator configured for the namespace (`ATLAS_APP_HOOKS_FILE`) in the application's pods. Requests cannot supply commands. Timeouts are bounded, post hooks run after failures and gateway restarts, a failed hook fails the point, and each execution is audited. Pod exec RBAC is off by default and per namespace (Helm `appRecovery.hooks`, or `deploy/k8s/atlas-app-recovery-hooks-rbac.yaml`). Migration `0057`. Not yet run against a cluster.
+- `DELETE /app-recovery-points/{id}` (admin) removes a point and its snapshots. Re-apply the application recovery RBAC: it now needs `delete` on `volumesnapshotcontents`.
+- `atlasctl recovery-points`, `recovery-point`, `recovery-point-create`, `recovery-point-restore` and `recovery-point-delete`.
+
+### Added (guided failed-disk replacement)
+
+- A staged, resumable OSD replacement for host-based Rook clusters: API (`/osd-replacements`),
+  `atlasctl osd-replace-*` and a **Replace a disk** console page (admin). Each step re-asks Ceph
+  (`ok-to-stop`, `safe-to-destroy`), destructive steps need a typed confirmation, one replacement
+  runs at a time, and each step is audited. Atlas never wipes a device. See
+  `docs/OSD_REPLACEMENT.md`.
+
 ### Changed (backups now copy data by default)
 
 - New backups and backup schedules default to `data` mode, which exports the volume to the
@@ -110,7 +197,7 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 - The gateway now lists 58 read-only tools.
 ### Added (application recovery points)
 
-- `POST /app-recovery-points` backs up a Kubernetes namespace (ServiceAccounts, ConfigMaps, Services, Deployments, StatefulSets, PVCs) with a CSI VolumeSnapshot of each PVC under one name; `GET /app-recovery-points[/{id}]` lists them; `POST /app-recovery-points/{id}/restore` (admin) restores into a namespace that does not exist yet, with workloads scaled to zero unless `start_workloads`. Secrets are never captured. Crash consistent only: no hooks, and volumes are snapshotted one by one. Tenant operators need the namespace listed in `ATLAS_TENANT_NAMESPACES`. Audited. Migration `0047`. Needs extra RBAC, off by default: Helm `appRecovery.enabled` or `deploy/k8s/atlas-app-recovery-rbac.yaml`. Not yet run against a cluster. No UI, `atlasctl`, MCP or delete endpoint.
+- `POST /app-recovery-points` backs up a Kubernetes namespace (ServiceAccounts, ConfigMaps, Services, Deployments, StatefulSets, PVCs) with a CSI VolumeSnapshot of each PVC under one name; `GET /app-recovery-points[/{id}]` lists them; `POST /app-recovery-points/{id}/restore` (admin) restores into a namespace that does not exist yet, with workloads scaled to zero unless `start_workloads`. Secrets are never captured. Crash consistent unless hooks are asked for (below), and volumes are snapshotted one by one. Tenant operators need the namespace listed in `ATLAS_TENANT_NAMESPACES`. Audited. Migration `0047`. Needs extra RBAC, off by default: Helm `appRecovery.enabled` or `deploy/k8s/atlas-app-recovery-rbac.yaml`. Not yet run against a cluster. No UI or MCP.
 
 
 

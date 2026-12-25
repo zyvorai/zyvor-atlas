@@ -85,7 +85,9 @@ serde_json = "1"
 serde_yaml = "0.9"
 
 # Storage
-sqlx = { version = "0.9", features = ["runtime-tokio", "any", "sqlite", "postgres", "chrono", "json", "migrate"] }
+# `tls-rustls-ring-native-roots`: TLS to Postgres (and the DataBridge MySQL source), verified against the
+# system trust store plus `sslrootcert`. `ring` is the provider `main()` installs.
+sqlx = { version = "0.9", features = ["runtime-tokio", "any", "sqlite", "postgres", "chrono", "json", "migrate", "tls-rustls-ring-native-roots"] }
 
 # Kubernetes
 kube = { version = "5.1", features = ["runtime", "derive"] }

@@ -925,6 +925,26 @@ pub async fn build_state(config: Config, opts: BuildOptions) -> Result<AppState>
                 state.config.monitor_interval_secs,
             );
         }
+        // The other backends are only discovered at startup, so their volume usage (which the
+        // volume-full alerts read) is refreshed separately. Nothing else about them changes.
+        atlas_monitor::volumes::spawn_usage_refresh(
+            state.pool.clone(),
+            [
+                &external_ceph,
+                &nfs_driver,
+                &zfs_driver,
+                &san_driver,
+                &cloudblock_driver,
+                &longhorn_driver,
+                &weka_driver,
+            ]
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect(),
+            state.config.monitor_interval_secs,
+            is_leader.clone(),
+        );
         // Protection-schedule worker: periodic snapshots + retention (shares the job engine).
         atlas_jobs::spawn_scheduler(
             state.pool.clone(),
@@ -932,6 +952,8 @@ pub async fn build_state(config: Config, opts: BuildOptions) -> Result<AppState>
             state.config.snapshot_tick_secs,
             is_leader.clone(),
         );
+        // Scheduled KV-cache cleanup, for locations that opted in (docs/AI_INFERENCE.md).
+        crate::routes::kv_cache::spawn_scheduled_cleanup(state.clone(), is_leader.clone());
         // Metrics-history sampler: append a capacity/IO/job time-series row each monitor tick,
         // pruning to a 48h window, so the Overview trend charts survive restarts + reloads. It also
         // heartbeats so /readyz can observe the periodic-worker cadence is alive.
@@ -986,6 +1008,9 @@ pub async fn build_state(config: Config, opts: BuildOptions) -> Result<AppState>
         replica_id,
         rate_limit_sync_secs,
     );
+
+    // Post snapshot hooks a stopped or failed capture still owes (docs/APPLICATION_RECOVERY.md).
+    crate::routes::spawn_hook_recovery(state.clone());
 
     Ok(state)
 }
@@ -1124,6 +1149,8 @@ fn spawn_state_backup(
                 Ok(s) => s,
                 Err(e) => {
                     tracing::error!("state backup disabled: invalid S3 target: {e:#}");
+                    let error = format!("invalid S3 target: {e:#}");
+                    report_state_backup(&pool, Some(&error)).await;
                     return;
                 }
             };
@@ -1133,11 +1160,61 @@ fn spawn_state_backup(
         loop {
             tick.tick().await;
             workers.beat("state_backup");
-            if let Err(e) = backup_state_once(&pool, &database_url, &s3, &prefix, keep).await {
-                tracing::warn!("state backup failed: {e:#}");
-            }
+            let error = match backup_state_once(&pool, &database_url, &s3, &prefix, keep).await {
+                Ok(()) => None,
+                Err(e) => {
+                    tracing::warn!("state backup failed: {e:#}");
+                    Some(format!("{e:#}"))
+                }
+            };
+            report_state_backup(&pool, error.as_deref()).await;
         }
     });
+}
+
+/// The root bundle to hand `pg_dump`, when it needs one. The gateway verifies a Postgres certificate
+/// against the system trust store, but libpq only reads `sslrootcert`, so `verify-ca`/`verify-full`
+/// against a publicly signed server would connect in the gateway and fail in `pg_dump`.
+fn pg_dump_root_cert(
+    database_url: &str,
+    env_mode: Option<&str>,
+    env_root_cert_set: bool,
+) -> Option<&'static str> {
+    let verifies = matches!(
+        atlas_inventory::postgres_sslmode(database_url, env_mode).as_deref(),
+        Some("verify-ca" | "verify-full")
+    );
+    let has_root = env_root_cert_set
+        || database_url.contains("sslrootcert=")
+        || database_url.contains("ssl-root-cert=")
+        || database_url.contains("ssl-ca=");
+    (verifies && !has_root).then_some("/etc/ssl/certs/ca-certificates.crt")
+}
+
+const STATE_BACKUP_ALERT_ID: &str = "alert_state_backup_failed";
+
+/// Raise the alert for a failed state backup, or resolve it after a successful one.
+async fn report_state_backup(pool: &sqlx::AnyPool, error: Option<&str>) {
+    let result = match error {
+        Some(error) => {
+            atlas_inventory::alerts::upsert_open(
+                pool,
+                STATE_BACKUP_ALERT_ID,
+                "critical",
+                "state_backup",
+                "gateway",
+                "state_backup",
+                "Atlas state backup failed",
+                error,
+                &serde_json::json!({ "error": error }),
+            )
+            .await
+        }
+        None => atlas_inventory::alerts::resolve(pool, STATE_BACKUP_ALERT_ID).await,
+    };
+    if let Err(e) = result {
+        tracing::warn!("state backup: updating the alert failed: {e:#}");
+    }
 }
 
 /// One state-backup pass: snapshot the live control-plane DB, upload it, prune to the newest
@@ -1164,7 +1241,15 @@ async fn backup_state_once(
     let ext = if is_postgres { "dump" } else { "db" };
     let snap = std::env::temp_dir().join(format!("atlas-state-{ts}.{ext}"));
     if is_postgres {
-        let status = tokio::process::Command::new("pg_dump")
+        let mut pg_dump = tokio::process::Command::new("pg_dump");
+        if let Some(bundle) = pg_dump_root_cert(
+            database_url,
+            std::env::var("PGSSLMODE").ok().as_deref(),
+            std::env::var_os("PGSSLROOTCERT").is_some(),
+        ) {
+            pg_dump.env("PGSSLROOTCERT", bundle);
+        }
+        let status = pg_dump
             .arg("--format=custom")
             .arg("--file")
             .arg(&snap)
@@ -1270,6 +1355,36 @@ fn rate_limit_rpm(raw: Option<std::ffi::OsString>) -> Result<u32> {
 }
 
 #[cfg(test)]
+mod state_backup_alert_tests {
+    use super::{report_state_backup, STATE_BACKUP_ALERT_ID};
+
+    #[tokio::test]
+    async fn a_failure_opens_the_alert_and_a_success_resolves_it() {
+        let db = std::env::temp_dir().join(format!(
+            "atlas-state-backup-alert-{}.db",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&db);
+        let url = format!("sqlite://{}?mode=rwc", db.display());
+        let pool = atlas_inventory::connect(&url).await.unwrap();
+        atlas_inventory::migrate(&pool, &url).await.unwrap();
+
+        report_state_backup(&pool, Some("upload snapshot: refused")).await;
+        let open = atlas_inventory::alerts::list(&pool, Some("open"))
+            .await
+            .unwrap();
+        assert!(open.iter().any(|a| a.id == STATE_BACKUP_ALERT_ID));
+
+        report_state_backup(&pool, None).await;
+        let open = atlas_inventory::alerts::list(&pool, Some("open"))
+            .await
+            .unwrap();
+        assert!(!open.iter().any(|a| a.id == STATE_BACKUP_ALERT_ID));
+        let _ = std::fs::remove_file(&db);
+    }
+}
+
+#[cfg(test)]
 mod rate_limit_rpm_tests {
     use super::rate_limit_rpm;
 
@@ -1282,5 +1397,25 @@ mod rate_limit_rpm_tests {
         for text in ["600rpm", "6e2", "-1", "1.5", "off", "1_000", "4294967296"] {
             assert!(rate_limit_rpm(Some(text.into())).is_err(), "{text:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod pg_dump_tls_tests {
+    use super::pg_dump_root_cert;
+
+    #[test]
+    fn the_system_bundle_is_passed_only_to_a_verifying_connection_without_its_own() {
+        let url = "postgres://atlas@db/atlas";
+        let verify = "postgres://atlas@db/atlas?sslmode=verify-full";
+        assert!(pg_dump_root_cert(verify, None, false).is_some());
+        assert!(pg_dump_root_cert(url, Some("verify-ca"), false).is_some());
+        assert!(pg_dump_root_cert(url, None, false).is_none());
+        assert!(pg_dump_root_cert(verify, None, true).is_none());
+        let own = format!("{verify}&sslrootcert=/ca.crt");
+        assert!(pg_dump_root_cert(&own, None, false).is_none());
+        // libpq treats `require` with a root certificate as `verify-ca`, so leave it alone.
+        let require = "postgres://atlas@db/atlas?sslmode=require";
+        assert!(pg_dump_root_cert(require, None, false).is_none());
     }
 }

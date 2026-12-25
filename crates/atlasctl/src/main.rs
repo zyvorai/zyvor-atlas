@@ -40,6 +40,12 @@ enum Command {
     Ready,
     /// GET /doctor — operator one-pager (ready + inventory + alerts + jobs)
     Doctor,
+    /// GET /api/atlas/v1/support-bundle (admin) — redacted diagnostics as one JSON document
+    SupportBundle {
+        /// Write to this file instead of stdout. It must not exist yet; only you can read it.
+        #[arg(long, short)]
+        output: Option<std::path::PathBuf>,
+    },
     /// GET /version
     Version,
     /// GET /api/atlas/v1/backends
@@ -57,6 +63,36 @@ enum Command {
     Pools,
     /// GET /api/atlas/v1/osds
     Osds,
+    /// GET /api/atlas/v1/osd-replacements/plan — which OSD, host and device a replacement affects
+    OsdReplacePlan { osd_id: i64 },
+    /// POST /api/atlas/v1/osd-replacements — start a guided disk replacement (admin)
+    OsdReplaceStart {
+        osd_id: i64,
+        /// Typed phrase from `osd-replace-plan`: "replace osd.N on HOST"
+        #[arg(long)]
+        confirm: String,
+    },
+    /// GET /api/atlas/v1/osd-replacements
+    OsdReplacements,
+    /// GET /api/atlas/v1/osd-replacements/{id} — current step, instructions and safety check
+    OsdReplaceShow { id: String },
+    /// POST /api/atlas/v1/osd-replacements/{id}/advance — run or acknowledge the current step
+    OsdReplaceAdvance {
+        id: String,
+        /// The step `osd-replace-show` reports
+        #[arg(long)]
+        step: String,
+        /// Typed phrase, for steps that need one
+        #[arg(long, default_value = "")]
+        confirm: String,
+    },
+    /// POST /api/atlas/v1/osd-replacements/{id}/abort — stop a replacement (undoes nothing)
+    OsdReplaceAbort {
+        id: String,
+        /// "abort osd.N"
+        #[arg(long)]
+        confirm: String,
+    },
     /// GET /api/atlas/v1/volumes (--limit 1-1000 / --offset page it; a footer on stderr shows N of TOTAL)
     Volumes {
         /// Page size, 1-1000 (default: the whole list)
@@ -461,7 +497,23 @@ enum Command {
         max_age_secs: Option<i64>,
         #[arg(long)]
         metrics_url: Option<String>,
+        /// Turn scheduled cleanup on or off (off by default).
+        #[arg(long)]
+        auto_cleanup: Option<bool>,
+        /// Seconds between scheduled runs (300 to 2592000).
+        #[arg(long)]
+        cleanup_interval_secs: Option<i64>,
     },
+    /// GET /api/atlas/v1/kv-cache/{id}/hard-limit  (the RGW bucket quota, if any)
+    KvCacheHardLimit { id: String },
+    /// PUT /api/atlas/v1/kv-cache/{id}/hard-limit  (caps the whole bucket; platform admin)
+    KvCacheHardLimitSet {
+        id: String,
+        #[arg(long)]
+        max_bytes: i64,
+    },
+    /// DELETE /api/atlas/v1/kv-cache/{id}/hard-limit  (switches the bucket quota off)
+    KvCacheHardLimitRemove { id: String },
     /// DELETE /api/atlas/v1/kv-cache/{id}  (forgets the location; keeps its objects)
     KvCacheRemove { id: String },
     /// GET /api/atlas/v1/kv-cache/{id}/usage
@@ -596,7 +648,8 @@ enum Command {
         volume_id: String,
         #[arg(long)]
         bucket_id: String,
-        /// "data" (default; exports the RBD image to S3) or "manifest" (metadata only).
+        /// "data" (default; exports the RBD image to S3), "incremental" (changes only) or
+        /// "manifest" (metadata only).
         #[arg(long, default_value = "data")]
         mode: String,
         /// Retain only the most recent N backups for this volume (0 = config default).
@@ -664,6 +717,35 @@ enum Command {
     DrPoolMirroring { pool: String },
     /// PUT /api/atlas/v1/dr/pools/{pool}/mirroring — set the pool mode (`image` or `pool`)
     DrSetPoolMirroring { pool: String, mode: String },
+    /// GET /api/atlas/v1/app-recovery-points — application recovery points
+    RecoveryPoints,
+    /// GET /api/atlas/v1/app-recovery-points/{id} — also finishes a pending point
+    RecoveryPoint { id: String },
+    /// POST /api/atlas/v1/app-recovery-points — snapshot a namespace's PVCs and manifests
+    RecoveryPointCreate {
+        name: String,
+        namespace: String,
+        /// Run the administrator's pre/post snapshot hooks for the namespace.
+        #[arg(long)]
+        application_consistent: bool,
+        #[arg(long)]
+        snapshot_class: Option<String>,
+    },
+    /// POST /api/atlas/v1/app-recovery-points/{id}/restore — into a new namespace
+    RecoveryPointRestore {
+        id: String,
+        target_namespace: String,
+        /// Keep the captured replica counts instead of restoring scaled to zero.
+        #[arg(long)]
+        start_workloads: bool,
+    },
+    /// DELETE /api/atlas/v1/app-recovery-points/{id} — and its snapshots, needs `--yes`
+    RecoveryPointDelete {
+        id: String,
+        /// Confirm destroying the snapshots.
+        #[arg(long)]
+        yes: bool,
+    },
     /// GET /api/atlas/v1/volume-groups
     VolumeGroups,
     /// POST /api/atlas/v1/volume-groups — consistency group from direct-RBD volumes
@@ -931,6 +1013,47 @@ async fn doctor_request(client: &reqwest::Client, base: &str, token: Option<&str
     Ok(())
 }
 
+/// `atlasctl support-bundle`: print the bundle, or save it for attaching to a support request.
+async fn support_bundle_request(
+    client: &reqwest::Client,
+    base: &str,
+    token: Option<&str>,
+    output: Option<&std::path::Path>,
+) -> Result<()> {
+    let url = format!("{base}/api/atlas/v1/support-bundle");
+    let mut req = client.get(&url);
+    if let Some(t) = token {
+        req = req.bearer_auth(t);
+    }
+    let resp = req
+        .send()
+        .await
+        .with_context(|| format!("request to {url}"))?;
+    let status = resp.status();
+    let body = resp.text().await.context("reading the response")?;
+    if !status.is_success() {
+        anyhow::bail!("request failed: HTTP {status}: {body}");
+    }
+    let bundle: serde_json::Value =
+        serde_json::from_str(&body).context("the support bundle was not JSON")?;
+    let text = serde_json::to_string_pretty(&bundle)?;
+    let Some(path) = output else {
+        println!("{text}");
+        return Ok(());
+    };
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options
+        .open(path)
+        .with_context(|| format!("creating {}", path.display()))?;
+    std::io::Write::write_all(&mut file, text.as_bytes())
+        .with_context(|| format!("writing {}", path.display()))?;
+    eprintln!("wrote {}", path.display());
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     // reqwest is built with `rustls-no-provider` (see Cargo.toml); install ring before any client.
@@ -955,6 +1078,11 @@ async fn main() -> Result<()> {
         return doctor_request(&client, base, cli.token.as_deref()).await;
     }
 
+    if let Command::SupportBundle { output } = &cli.command {
+        return support_bundle_request(&client, base, cli.token.as_deref(), output.as_deref())
+            .await;
+    }
+
     if let Command::Io { cmd } = &cli.command {
         return io_request(&client, &cli.io_url, cli.token.as_deref(), cmd).await;
     }
@@ -962,7 +1090,7 @@ async fn main() -> Result<()> {
     let (method, path, body): (&str, String, Option<serde_json::Value>) = match &cli.command {
         Command::Health => ("GET", "/health".to_string(), None),
         Command::Ready => ("GET", "/readyz".to_string(), None),
-        Command::Doctor => unreachable!("handled above"),
+        Command::Doctor | Command::SupportBundle { .. } => unreachable!("handled above"),
         Command::Version => ("GET", "/version".to_string(), None),
         Command::Backends => ("GET", "/api/atlas/v1/backends".to_string(), None),
         Command::BackendsSummary => ("GET", "/api/atlas/v1/backends/summary".to_string(), None),
@@ -974,6 +1102,30 @@ async fn main() -> Result<()> {
         Command::Clusters => ("GET", "/api/atlas/v1/clusters".to_string(), None),
         Command::Pools => ("GET", "/api/atlas/v1/pools".to_string(), None),
         Command::Osds => ("GET", "/api/atlas/v1/osds".to_string(), None),
+        Command::OsdReplacePlan { osd_id } => (
+            "GET",
+            format!("/api/atlas/v1/osd-replacements/plan?osd_id={osd_id}"),
+            None,
+        ),
+        Command::OsdReplaceStart { osd_id, confirm } => (
+            "POST",
+            "/api/atlas/v1/osd-replacements".to_string(),
+            Some(serde_json::json!({ "osd_id": osd_id, "confirm": confirm })),
+        ),
+        Command::OsdReplacements => ("GET", "/api/atlas/v1/osd-replacements".to_string(), None),
+        Command::OsdReplaceShow { id } => {
+            ("GET", format!("/api/atlas/v1/osd-replacements/{id}"), None)
+        }
+        Command::OsdReplaceAdvance { id, step, confirm } => (
+            "POST",
+            format!("/api/atlas/v1/osd-replacements/{id}/advance"),
+            Some(serde_json::json!({ "step": step, "confirm": confirm })),
+        ),
+        Command::OsdReplaceAbort { id, confirm } => (
+            "POST",
+            format!("/api/atlas/v1/osd-replacements/{id}/abort"),
+            Some(serde_json::json!({ "confirm": confirm })),
+        ),
         Command::Volumes { limit, offset } => (
             "GET",
             paged_path("/api/atlas/v1/volumes", None, *limit, *offset),
@@ -1444,12 +1596,30 @@ async fn main() -> Result<()> {
             max_bytes,
             max_age_secs,
             metrics_url,
+            auto_cleanup,
+            cleanup_interval_secs,
         } => (
             "PUT",
             format!("/api/atlas/v1/kv-cache/{id}"),
             Some(serde_json::json!({
-                "max_bytes": max_bytes, "max_age_secs": max_age_secs, "metrics_url": metrics_url
+                "max_bytes": max_bytes, "max_age_secs": max_age_secs, "metrics_url": metrics_url,
+                "auto_cleanup": auto_cleanup, "cleanup_interval_secs": cleanup_interval_secs
             })),
+        ),
+        Command::KvCacheHardLimit { id } => (
+            "GET",
+            format!("/api/atlas/v1/kv-cache/{id}/hard-limit"),
+            None,
+        ),
+        Command::KvCacheHardLimitSet { id, max_bytes } => (
+            "PUT",
+            format!("/api/atlas/v1/kv-cache/{id}/hard-limit"),
+            Some(serde_json::json!({ "max_bytes": max_bytes })),
+        ),
+        Command::KvCacheHardLimitRemove { id } => (
+            "DELETE",
+            format!("/api/atlas/v1/kv-cache/{id}/hard-limit"),
+            None,
         ),
         Command::KvCacheRemove { id } => ("DELETE", format!("/api/atlas/v1/kv-cache/{id}"), None),
         Command::KvCacheUsage { id } => ("GET", format!("/api/atlas/v1/kv-cache/{id}/usage"), None),
@@ -1677,6 +1847,45 @@ async fn main() -> Result<()> {
             format!("/api/atlas/v1/dr/pools/{pool}/mirroring"),
             Some(serde_json::json!({ "mode": mode })),
         ),
+        Command::RecoveryPoints => ("GET", "/api/atlas/v1/app-recovery-points".to_string(), None),
+        Command::RecoveryPoint { id } => (
+            "GET",
+            format!("/api/atlas/v1/app-recovery-points/{id}"),
+            None,
+        ),
+        Command::RecoveryPointCreate {
+            name,
+            namespace,
+            application_consistent,
+            snapshot_class,
+        } => (
+            "POST",
+            "/api/atlas/v1/app-recovery-points".to_string(),
+            Some(serde_json::json!({
+                "name": name, "namespace": namespace,
+                "application_consistent": application_consistent,
+                "snapshot_class": snapshot_class
+            })),
+        ),
+        Command::RecoveryPointRestore {
+            id,
+            target_namespace,
+            start_workloads,
+        } => (
+            "POST",
+            format!("/api/atlas/v1/app-recovery-points/{id}/restore"),
+            Some(serde_json::json!({
+                "target_namespace": target_namespace, "start_workloads": start_workloads
+            })),
+        ),
+        Command::RecoveryPointDelete { id, yes } => {
+            anyhow::ensure!(*yes, "this destroys the snapshots; repeat with --yes");
+            (
+                "DELETE",
+                format!("/api/atlas/v1/app-recovery-points/{id}"),
+                None,
+            )
+        }
         Command::VolumeGroups => ("GET", "/api/atlas/v1/volume-groups".to_string(), None),
         Command::VolumeGroupCreate { name, volume_ids } => (
             "POST",

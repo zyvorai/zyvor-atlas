@@ -144,7 +144,9 @@ map offset. Unit/integration tested; byte-exact read-back and the savings report
 
 **Changed blocks** (`docs/CHANGED_BLOCKS.md`): `GET /volumes/{id}/changed-blocks` lists the extents
 between two RBD snapshots of a Ceph volume (`rbd diff`). Kubernetes `VolumeSnapshot`s are served by
-Ceph-CSI's own SnapshotMetadata sidecar, not by Atlas. Fake driver only; backups are still full.
+Ceph-CSI's own SnapshotMetadata sidecar, not by Atlas. Fake driver only. Data backups can be
+incremental (`mode: incremental`, `export-diff --from-snap` chains, `storage_backups.parent_id`);
+fake-tested only.
 
 **Dedup savings estimator** (`docs/DEDUP_ESTIMATE.md`): read-only "what would dedup save" for Ceph RBD
 pools (hashes allocated extents from `rbd export-diff`, bounded by a byte budget, reported as a lower

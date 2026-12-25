@@ -22,11 +22,13 @@ import {
   Database,
   DatabaseZap,
   Disc,
+  Replace,
   FileClock,
   Gauge,
   GitBranch,
   Globe,
   HardDrive,
+  Images,
   HeartPulse,
   KeyRound,
   Layers,
@@ -37,6 +39,7 @@ import {
   Route as RouteIcon,
   Server,
   Settings,
+  ShieldAlert,
   ShieldCheck,
   Sparkles,
   Timer,
@@ -54,6 +57,7 @@ import ReviewDetail from "../views/ReviewDetail";
 import Schedules from "../views/Schedules";
 import Backups from "../views/Backups";
 import VolumeGroups from "../views/VolumeGroups";
+import GroupSnapshots from "../views/GroupSnapshots";
 import Buckets from "../views/Buckets";
 import ProtectionStatus from "../views/ProtectionStatus";
 import Alerts from "../views/Alerts";
@@ -74,6 +78,8 @@ import Fleet from "../views/Fleet";
 import FastStorage from "../views/FastStorage";
 import Maintenance from "../views/Maintenance";
 import DR from "../views/DR";
+import Ransomware from "../views/Ransomware";
+import OsdReplacement from "../views/OsdReplacement";
 import Sources from "../views/databridge/Sources";
 import Plans from "../views/databridge/Plans";
 import PlanDetail from "../views/databridge/PlanDetail";
@@ -147,6 +153,8 @@ export const MODULES: NavModule[] = [
   { id: "backups", codename: "hades", label: "Backups", path: "/backups", icon: Archive, section: "DATA PROTECTION", minRole: "operator", element: Backups },
   { id: "schedules", codename: "chronos", label: "Schedules", path: "/schedules", icon: Timer, section: "DATA PROTECTION", minRole: "operator", element: Schedules },
   { id: "volume-groups", codename: "moirai", label: "Consistency groups", path: "/volume-groups", icon: Combine, section: "DATA PROTECTION", minRole: "operator", element: VolumeGroups },
+  { id: "group-snapshots", codename: "pleiades", label: "Volume group snapshots", aka: "VolumeGroupSnapshot", path: "/group-snapshots", icon: Images, section: "DATA PROTECTION", minRole: "operator", element: GroupSnapshots },
+  { id: "ransomware", codename: "argus", label: "Ransomware protection", aka: "WORM snapshot lock", path: "/ransomware", icon: ShieldAlert, section: "DATA PROTECTION", minRole: "operator", element: Ransomware },
   { id: "dr", codename: "styx", label: "Disaster recovery", path: "/dr", icon: GitBranch, section: "DATA PROTECTION", minRole: "admin", element: DR },
 
   { id: "cloud-databases", codename: "prometheus", label: "Source databases", aka: "DataBridge cloud databases", path: "/databridge/sources", icon: CloudCog, section: "DATABRIDGE", minRole: "operator", element: Sources },
@@ -166,6 +174,7 @@ export const MODULES: NavModule[] = [
   { id: "ceph", codename: "kraken", label: "Ceph", path: "/ceph", icon: Aperture, section: "INFRASTRUCTURE", minRole: "operator", pinned: true, shortcut: "C", element: Ceph },
   { id: "cluster", codename: "oracle", label: "Cluster topology", aka: "Cluster hosts OSDs", path: "/cluster", icon: Network, section: "INFRASTRUCTURE", minRole: "operator", element: Cluster },
   { id: "disks", codename: "vulcan", label: "Disk setup", aka: "Disks", path: "/disks", icon: Disc, section: "INFRASTRUCTURE", minRole: "admin", element: Disks },
+  { id: "osd-replacement", codename: "asklepios", label: "Replace a disk", aka: "OSD replacement failed disk", path: "/osd-replacement", icon: Replace, section: "INFRASTRUCTURE", minRole: "admin", element: OsdReplacement },
   { id: "fast-storage", codename: "boreas", label: "Fast storage", path: "/fast-storage", icon: Zap, section: "INFRASTRUCTURE", minRole: "operator", element: FastStorage },
   { id: "backends", codename: "gaia", label: "Storage backends", aka: "Backends", path: "/backends", icon: Server, section: "INFRASTRUCTURE", minRole: "admin", element: Backends },
   { id: "kubernetes", codename: "talos", label: "Kubernetes", path: "/kubernetes", icon: Boxes, section: "INFRASTRUCTURE", minRole: "operator", element: Kubernetes },

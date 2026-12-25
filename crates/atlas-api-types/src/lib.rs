@@ -410,6 +410,29 @@ pub struct SnapshotSchedule {
     pub created_at: Option<String>,
 }
 
+/// A volume group snapshot schedule: every `interval_secs`, one `VolumeGroupSnapshot` of the PVCs
+/// matching `match_labels`, retaining `keep` ready ones.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GroupSnapshotSchedule {
+    pub id: String,
+    pub tenant_id: String,
+    pub namespace: String,
+    /// Prefix of the snapshot names.
+    pub name: String,
+    pub class: String,
+    pub match_labels: std::collections::BTreeMap<String, String>,
+    pub interval_secs: i64,
+    /// Ready snapshots of this schedule to retain (0 = all).
+    pub keep: i64,
+    pub enabled: bool,
+    pub last_run_at: Option<String>,
+    pub next_run_at: String,
+    pub created_at: Option<String>,
+    /// When the newest ready snapshot of this schedule was requested.
+    #[serde(default)]
+    pub last_success_at: Option<String>,
+}
+
 /// A per-tenant policy override: remaps an intent to a specific placement (PDF §14).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TenantPolicy {
@@ -455,6 +478,9 @@ pub struct StorageBucket {
     pub namespace: Option<String>,
     pub state: String,
     pub created_at: Option<String>,
+    /// A registered external S3 bucket (a backup target Atlas neither provisions nor deletes).
+    #[serde(default)]
+    pub external: bool,
 }
 
 /// A backup record + manifest pointer (PDF §16.2).
@@ -470,6 +496,9 @@ pub struct BackupRecord {
     pub checksum: Option<String>,
     pub state: String,
     pub created_at: Option<String>,
+    /// The backup this incremental applies on top of; `None` for full and manifest-only ones.
+    #[serde(default)]
+    pub parent_id: Option<String>,
 }
 
 /// An alert record (PDF §15.2).

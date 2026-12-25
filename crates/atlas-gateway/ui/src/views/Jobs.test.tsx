@@ -1,9 +1,12 @@
 // Copyright (c) 2026 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
-import { fireEvent, screen } from "@testing-library/react";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushQueries, renderView, stubFetch } from "../test/renderView";
 import { http } from "../api/client";
+import { ROLE_ADMIN, ROLE_OPERATOR } from "../lib/auth";
+import { useUi } from "../store/ui";
+import { ConfirmHost } from "../ui/confirm";
 import Jobs from "./Jobs";
 
 const job = (id: string, state: string, progress_percent: number) => ({
@@ -80,5 +83,40 @@ describe("Jobs paging", () => {
     renderView(<Jobs />);
     await screen.findByText("job_0");
     expect(screen.queryByRole("navigation", { name: "Jobs pages" })).not.toBeInTheDocument();
+  });
+});
+
+describe("Jobs cancel", () => {
+  beforeEach(() => {
+    stubFetch();
+    vi.spyOn(http, "get").mockResolvedValue({ data: [job("job_a", "running", 10), job("job_b", "succeeded", 100)] } as never);
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    useUi.setState({ roleLevel: 0 });
+  });
+
+  it("cancels a running job after confirmation", async () => {
+    useUi.setState({ roleLevel: ROLE_ADMIN });
+    const send = vi.spyOn(http, "request").mockResolvedValue({ data: {} } as never);
+    renderView(
+      <>
+        <Jobs />
+        <ConfirmHost />
+      </>,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel job job_a" }));
+    expect(screen.queryByRole("button", { name: "Cancel job job_b" })).not.toBeInTheDocument();
+    expect(send).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel job" }));
+    await waitFor(() => expect(send).toHaveBeenCalledWith({ method: "post", url: "/jobs/job_a/cancel", data: null }));
+  });
+
+  it("offers no cancel below admin", async () => {
+    useUi.setState({ roleLevel: ROLE_OPERATOR });
+    renderView(<Jobs />);
+    await screen.findByText("job_a");
+    expect(screen.queryByRole("button", { name: "Cancel job job_a" })).not.toBeInTheDocument();
   });
 });

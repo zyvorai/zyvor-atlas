@@ -108,6 +108,7 @@ secrets.
 | Variable | Type | Default | Required | Meaning |
 |---|---|---|---|---|
 | `ATLAS_TENANT_NAMESPACES` | `tenant=ns1,ns2;tenant2=ns3` | unset | for tenant DataBridge Secrets | The Kubernetes namespaces that belong to each tenant. Records and actors of the `global` tenant, and admins creating `global` records, are not restricted. |
+| `ATLAS_APP_HOOKS_FILE` | path | unset | for application-consistent recovery points | JSON file of pre/post snapshot hooks, read on each request. Administrator-controlled: its commands run in application pods (`docs/APPLICATION_RECOVERY.md`). |
 | `ATLAS_TENANT_ENDPOINT_DENY` | comma-separated CIDRs | unset | no | Networks no tenant's DataBridge endpoint may resolve into, typically the cluster's pod and service networks. An entry that cannot be parsed refuses every tenant endpoint. |
 
 For a tenant other than `global`:
@@ -197,6 +198,7 @@ Intervals are seconds; `0` disables the worker unless noted. `Config` fields exc
 | `ATLAS_RATE_LIMIT_SYNC_SECS` | int | `2` | no | How often replicas share rate-limit counts through the database (also used by the MCP budgets). |
 | `ATLAS_BACKUP_KEEP` | int | `0` (unlimited) | no | Default backups retained per volume; overridable per request. |
 | `ATLAS_BACKUP_MAX_AGE_SECS` | int | `0` (no limit) | no | Default maximum backup age; overridable per request. |
+| `ATLAS_BACKUP_MAX_INCREMENTALS` | int | `6` | no | Incremental backups taken on one full backup before the next is full again; `0` makes every one full. |
 | `ATLAS_RGW_PUBLIC_ENDPOINT` | URL | unset | no | Public RGW endpoint (`http://host:port`) used to sign presigned URLs so they work off-cluster; also the second fallback for `ATLAS_S3_ENDPOINT`. |
 | `ATLAS_AUDIT_RETENTION_DAYS` | int | `0` (keep forever) | no | Prune audit rows older than this many days (checked every 6 hours). See [DAY2.md](DAY2.md). |
 | `ATLAS_AUDIT_EXPORT_URL` | URL | unset | no | With retention on, rows are exported to this URL before being pruned; if the export fails the rows are kept and retried next tick. May carry credentials. **(sensitive)** |

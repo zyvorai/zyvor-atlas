@@ -34,6 +34,11 @@ database:
   # deploy/postgres-lab/ for a throwaway lab instance.
   existingSecret: ""
   secretKey: database-url
+  # Only used when kind: postgres. A Secret with the CA that signed the Postgres server certificate
+  # (key `caSecretKey`), for a CA outside the system trust store. Sets PGSSLROOTCERT; the URL still
+  # chooses the mode (use sslmode=verify-full).
+  caSecretName: ""
+  caSecretKey: ca.crt
 
 resources:
   requests:
@@ -255,6 +260,14 @@ secretsBackend:
     tokenSecretKey: token
     secretPath: "secret/data/atlas/gateway-auth"
 
+# Storage I/O sensor read by the Fast storage and Observatory pages. The chart does not install it:
+# apply deploy/k8s/atlas-io-agent.yaml, then set url to http://atlas-io-agent.zyvor-system:5111.
+ioAgent:
+  url: ""
+  # Optional Secret, in the gateway's namespace, holding the agent's bearer token.
+  tokenSecretName: atlas-io-agent-auth
+  tokenSecretKey: token
+
 # Distributed tracing (OpenTelemetry OTLP/HTTP exporter) — off by default; see docs/TRACING.md.
 # Port 4318 (OTLP/HTTP), not 4317 (OTLP/gRPC, which this doesn't use) — just the collector's base
 # URL, Atlas appends /v1/traces itself.
@@ -308,6 +321,16 @@ native:
 # Tenant operators also need their namespaces listed in ATLAS_TENANT_NAMESPACES.
 appRecovery:
   enabled: false
+  # Pre/post snapshot hooks run inside the application's pods. Also off by default: it grants the
+  # gateway pod exec, in the listed namespaces only.
+  hooks:
+    enabled: false
+    namespaces: []
+    # Rendered to the gateway's hook file. Never put credentials in a command; use the pod's own
+    # environment. See docs/APPLICATION_RECOVERY.md.
+    config:
+      max_frozen_seconds: 60
+      hooks: []
 
 # Raw-disk provisioning from the console's Disks page: wipe + `zpool create` / `zpool destroy`
 # (ZFS) and the Ceph-OSD-via-Rook path. Renders a PRIVILEGED gateway pod with hostPath mounts of the

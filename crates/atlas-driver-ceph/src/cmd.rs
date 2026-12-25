@@ -108,6 +108,62 @@ fn interpret_ok_to_stop(
     }
 }
 
+/// Run a `ceph` command that prints nothing to parse, keeping Ceph's own message on failure.
+pub(crate) async fn ceph_plain_at(prefix: &[String], args: &[&str]) -> Result<(), DriverError> {
+    let output = cmd("ceph")
+        .args(prefix)
+        .args(args)
+        .output()
+        .await
+        .map_err(|e| DriverError::Unreachable(format!("failed to spawn `ceph`: {e}")))?;
+    if !output.status.success() {
+        return Err(DriverError::Backend(format!(
+            "ceph {}: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) async fn ceph_osd_safe_to_destroy_at(
+    prefix: &[String],
+    osd_id: i64,
+) -> Result<serde_json::Value, DriverError> {
+    let id = osd_id.to_string();
+    let output = cmd("ceph")
+        .args(prefix)
+        .args(["osd", "safe-to-destroy", &id, "--format", "json"])
+        .output()
+        .await
+        .map_err(|e| DriverError::Unreachable(format!("failed to spawn `ceph`: {e}")))?;
+    Ok(interpret_safe_to_destroy(
+        osd_id,
+        output.status.success(),
+        &output.stdout,
+        &String::from_utf8_lossy(&output.stderr),
+    ))
+}
+
+/// Fail closed: safe only when Ceph exits 0 and names this OSD in `safe_to_destroy`.
+fn interpret_safe_to_destroy(
+    osd_id: i64,
+    success: bool,
+    stdout: &[u8],
+    stderr: &str,
+) -> serde_json::Value {
+    let safe = success
+        && serde_json::from_slice::<serde_json::Value>(stdout)
+            .ok()
+            .and_then(|v| {
+                v.get("safe_to_destroy")
+                    .and_then(serde_json::Value::as_array)
+                    .map(|a| a.iter().any(|i| i.as_i64() == Some(osd_id)))
+            })
+            .unwrap_or(false);
+    serde_json::json!({ "safe_to_destroy": safe, "reason": stderr.trim() })
+}
+
 /// Run `rbd <args...> --format json` and parse stdout as JSON.
 pub async fn rbd_cmd(args: &[&str]) -> Result<serde_json::Value, DriverError> {
     rbd_cmd_at(&[], args).await
@@ -314,6 +370,18 @@ pub async fn radosgw_bucket_quota(
     ])
     .await?;
     Ok(())
+}
+
+/// Switch an RGW per-bucket quota off.
+pub async fn radosgw_bucket_quota_disable(bucket: &str) -> Result<(), DriverError> {
+    radosgw_admin(&[
+        "quota",
+        "disable",
+        "--bucket",
+        bucket,
+        "--quota-scope=bucket",
+    ])
+    .await
 }
 
 /// Run `radosgw-admin <args...> --format json` and parse stdout (e.g. `bucket stats`).
@@ -833,6 +901,28 @@ pub fn rbd_export_diff_child(
         .map_err(|e| DriverError::Unreachable(format!("failed to spawn `rbd`: {e}")))
 }
 
+/// Like [`rbd_export_diff_child`], but with `from` only the changes since that older snapshot.
+/// `--no-progress` keeps stderr small enough to read after stdout.
+pub fn rbd_export_diff_from_child(
+    pool: &str,
+    image: &str,
+    from: Option<&str>,
+    snap: &str,
+) -> Result<tokio::process::Child, DriverError> {
+    let spec = format!("{pool}/{image}@{snap}");
+    let mut command = cmd("rbd");
+    command.args(["export-diff", "--no-progress"]);
+    if let Some(from) = from {
+        command.args(["--from-snap", from]);
+    }
+    command
+        .args([&spec, "-"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| DriverError::Unreachable(format!("failed to spawn `rbd`: {e}")))
+}
+
 /// Spawn `rbd export-diff pool/image -` of the image head (no snapshot), stdout piped. Read-only;
 /// the caller reads at most what it needs and then kills the child.
 /// `prefix` is the external-cluster `--conf` / `--keyring` / `--mon-host` / `--name` argv.
@@ -889,7 +979,7 @@ pub fn rbd_import_diff_child(
 ) -> Result<tokio::process::Child, DriverError> {
     let spec = format!("{pool}/{image}");
     cmd("rbd")
-        .args(["import-diff", "-", &spec])
+        .args(["import-diff", "--no-progress", "-", &spec])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -1316,6 +1406,19 @@ mod tests {
         let older = json!({"images":[{"image":"a","used_size":7}]});
         assert_eq!(parse_du_images(&older), vec![("a".to_string(), 7)]);
         assert!(parse_du_images(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn safe_to_destroy_needs_success_and_this_osd_in_the_answer() {
+        let yes = br#"{"safe_to_destroy":[3],"active":[],"missing_stats":[]}"#;
+        let flag = |v: serde_json::Value| v["safe_to_destroy"] == true;
+        assert!(flag(super::interpret_safe_to_destroy(3, true, yes, "")));
+        assert!(!flag(super::interpret_safe_to_destroy(4, true, yes, "")));
+        assert!(!flag(super::interpret_safe_to_destroy(
+            3, false, yes, "EBUSY"
+        )));
+        assert!(!flag(super::interpret_safe_to_destroy(3, true, b"", "")));
+        assert!(!flag(super::interpret_safe_to_destroy(3, true, b"{}", "")));
     }
 
     #[test]

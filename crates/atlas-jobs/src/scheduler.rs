@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{anyhow, Result};
+use atlas_api_types::BackupRecord;
 use sqlx::AnyPool;
 
 use crate::engine::JobEngine;
@@ -27,11 +28,19 @@ pub fn spawn_scheduler(pool: AnyPool, jobs: JobEngine, tick_secs: u64, is_leader
             if !is_leader.load(Ordering::Relaxed) {
                 continue;
             }
-            if let Err(e) = run_due_schedules(&pool, &jobs).await {
-                tracing::warn!("snapshot scheduler tick failed: {e:#}");
-            }
+            run_schedules_once(&pool, &jobs).await;
         }
     });
+}
+
+/// One scheduler tick: volume schedules, then volume group snapshot schedules.
+pub async fn run_schedules_once(pool: &AnyPool, jobs: &JobEngine) {
+    if let Err(e) = run_due_schedules(pool, jobs).await {
+        tracing::warn!("snapshot scheduler tick failed: {e:#}");
+    }
+    if let Err(e) = crate::group_scheduler::run_group_schedules(pool, jobs).await {
+        tracing::warn!("volume group snapshot scheduler tick failed: {e:#}");
+    }
 }
 
 use atlas_inventory::schedules::SCHEDULED_SNAPSHOT_MARKER as SCHED_MARKER;
@@ -130,7 +139,8 @@ async fn run_due_schedules(pool: &AnyPool, jobs: &JobEngine) -> Result<()> {
     Ok(())
 }
 
-/// Delete the volume's scheduler-created snapshots beyond the newest `keep` (enqueues delete jobs).
+/// Delete the volume's scheduler-created snapshots older than its `keep`-th newest ready one
+/// (enqueues delete jobs).
 async fn prune_scheduled_snapshots(pool: &AnyPool, jobs: &JobEngine, volume_id: &str, keep: i64) {
     if keep <= 0 {
         return;
@@ -145,15 +155,16 @@ async fn prune_scheduled_snapshots(pool: &AnyPool, jobs: &JobEngine, volume_id: 
         .flatten()
         .and_then(|v| v.kubernetes_namespace)
         .unwrap_or_else(|| "default".into());
-    // Newest-first. This runs right after enqueuing a new snapshot that isn't persisted yet, so we
-    // retain `keep - 1` already-stored snapshots; together with the in-flight one the steady state
-    // is exactly `keep`.
+    // Newest-first.
     let scheduled: Vec<_> = snaps
         .into_iter()
         .filter(|s| s.name.contains(SCHED_MARKER))
         .collect();
-    let retain = (keep - 1).max(0) as usize;
-    for old in scheduled.into_iter().skip(retain) {
+    let Some(first_old) = prune_snapshots_from(scheduled.iter().map(|s| s.state.as_str()), keep)
+    else {
+        return;
+    };
+    for old in scheduled.into_iter().skip(first_old) {
         let spec = JobSpec::SnapshotDelete {
             snapshot_id: old.id.clone(),
             namespace: namespace.clone(),
@@ -259,14 +270,42 @@ async fn run_backup_schedule(
 /// backup that is still running, or never finishes, cannot push out the last good copy. Right after
 /// a tick this leaves one more than `keep`; the next tick removes it once the new one has succeeded.
 pub fn prune_from<'a>(states: impl Iterator<Item = &'a str>, keep: i64) -> Option<usize> {
+    prune_after_good(states, keep, |state| {
+        matches!(state, "verified" | "completed")
+    })
+}
+
+/// The same rule for scheduled snapshots, where only a `ready` one counts: the newest ready
+/// snapshot is never pruned, and one still being created cannot push it out.
+fn prune_snapshots_from<'a>(states: impl Iterator<Item = &'a str>, keep: i64) -> Option<usize> {
+    prune_after_good(states, keep, |state| state == "ready")
+}
+
+/// Index of the first entry after the `keep`-th one `good` accepts.
+fn prune_after_good<'a>(
+    states: impl Iterator<Item = &'a str>,
+    keep: i64,
+    good: impl Fn(&str) -> bool,
+) -> Option<usize> {
     if keep <= 0 {
         return None;
     }
     states
         .enumerate()
-        .filter(|(_, state)| matches!(*state, "verified" | "completed"))
+        .filter(|(_, state)| good(*state))
         .nth((keep - 1) as usize)
         .map(|(index, _)| index + 1)
+}
+
+/// The backups count-based retention may delete: those [`prune_from`] selects, except any that a
+/// kept incremental depends on. `all` is every backup of the volume, newest first. Children come
+/// before their parents.
+pub fn prunable_beyond_keep(all: &[BackupRecord], keep: i64) -> Vec<&BackupRecord> {
+    let Some(first_old) = prune_from(all.iter().map(|b| b.state.as_str()), keep) else {
+        return Vec::new();
+    };
+    let candidates = all[first_old..].iter().map(|b| b.id.clone()).collect();
+    atlas_inventory::backups::prunable(all, &candidates)
 }
 
 /// Delete the volume's backups older than its newest `keep` successful ones (enqueues
@@ -279,10 +318,7 @@ async fn prune_scheduled_backups(pool: &AnyPool, jobs: &JobEngine, volume_id: &s
         Ok(a) => a,
         Err(_) => return,
     };
-    let Some(first_old) = prune_from(all.iter().map(|b| b.state.as_str()), keep) else {
-        return;
-    };
-    for old in all.into_iter().skip(first_old) {
+    for old in prunable_beyond_keep(&all, keep) {
         let bucket = match atlas_inventory::buckets::get_bucket(pool, &old.bucket_id).await {
             Ok(Some(b)) if b.state == "bound" => b,
             _ => continue,
@@ -322,7 +358,65 @@ async fn prune_scheduled_backups(pool: &AnyPool, jobs: &JobEngine, volume_id: &s
 
 #[cfg(test)]
 mod prune_tests {
-    use super::prune_from;
+    use super::{prunable_beyond_keep, prune_from, prune_snapshots_from, BackupRecord};
+
+    #[test]
+    fn keep_count_spares_the_parents_of_a_kept_incremental() {
+        let backup = |id: &str, parent: Option<&str>| BackupRecord {
+            id: id.into(),
+            tenant_id: "t".into(),
+            volume_id: "v".into(),
+            snapshot_id: None,
+            bucket_id: "b".into(),
+            object_key: id.into(),
+            format: "rbd-export-diff".into(),
+            checksum: None,
+            state: "verified".into(),
+            created_at: None,
+            parent_id: parent.map(Into::into),
+        };
+        // Newest first.
+        let all = [
+            backup("i1", Some("f2")),
+            backup("f2", None),
+            backup("f1", None),
+        ];
+        let pruned: Vec<_> = prunable_beyond_keep(&all, 1)
+            .iter()
+            .map(|b| b.id.as_str())
+            .collect();
+        assert_eq!(pruned, ["f1"]);
+    }
+
+    fn pruned_snapshots<'a>(states: &[&'a str], keep: i64) -> Vec<&'a str> {
+        match prune_snapshots_from(states.iter().copied(), keep) {
+            Some(first) => states[first..].to_vec(),
+            None => Vec::new(),
+        }
+    }
+
+    #[test]
+    fn keep_one_holds_the_ready_snapshot_until_the_next_is_ready() {
+        // The new snapshot is not stored yet, or is still being created.
+        assert!(pruned_snapshots(&["ready"], 1).is_empty());
+        assert!(pruned_snapshots(&["creating", "ready"], 1).is_empty());
+        assert_eq!(pruned_snapshots(&["ready", "ready"], 1), ["ready"]);
+        assert_eq!(
+            pruned_snapshots(&["creating", "ready", "ready"], 1),
+            ["ready"]
+        );
+    }
+
+    #[test]
+    fn snapshots_that_are_not_ready_do_not_count_towards_keep() {
+        assert!(pruned_snapshots(&["creating", "creating", "ready"], 1).is_empty());
+        assert!(pruned_snapshots(&["ready", "creating", "ready"], 2).is_empty());
+        assert_eq!(
+            pruned_snapshots(&["ready", "ready", "creating"], 2),
+            ["creating"]
+        );
+        assert!(pruned_snapshots(&["ready", "ready"], 0).is_empty());
+    }
 
     fn pruned<'a>(states: &[&'a str], keep: i64) -> Vec<&'a str> {
         match prune_from(states.iter().copied(), keep) {

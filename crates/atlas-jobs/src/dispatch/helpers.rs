@@ -83,10 +83,50 @@ pub(crate) async fn build_s3_target_for_backend(
     Ok((target, connection_ref))
 }
 
+/// The S3 client for a backup's bucket. For an external target the endpoint is vetted again and the
+/// connection pinned to what was checked, and an unregistered target is not contacted at all.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn backup_s3_target(
+    pool: &AnyPool,
+    k8s: &K8sDriver,
+    backup_id: &str,
+    bucket_namespace: &str,
+    bucket_secret_ref: &str,
+    bucket_endpoint: &str,
+    bucket_region: &str,
+    bucket_name: &str,
+) -> Result<atlas_driver_rgw::S3Target> {
+    let bucket = match atlas_inventory::backups::get_backup(pool, backup_id).await? {
+        Some(b) => atlas_inventory::buckets::get_bucket(pool, &b.bucket_id).await?,
+        None => None,
+    };
+    let target = build_s3_target(
+        k8s,
+        bucket_namespace,
+        bucket_secret_ref,
+        bucket_endpoint,
+        bucket_region,
+        bucket_name,
+    )
+    .await?;
+    match bucket.filter(|b| b.external) {
+        None => Ok(target),
+        Some(b) if b.state != "bound" => Err(anyhow!("backup target {} is unregistered", b.id)),
+        Some(b) => {
+            let addresses = crate::vet_external_endpoint(&b.tenant_id, bucket_endpoint)
+                .await
+                .map_err(anyhow::Error::msg)?;
+            target.pinned(&addresses)
+        }
+    }
+}
+
 /// Read a backup manifest object back from RGW (used by restore to verify integrity).
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn read_backup_manifest(
+    pool: &AnyPool,
     k8s: &K8sDriver,
+    backup_id: &str,
     bucket_namespace: &str,
     bucket_secret_ref: &str,
     bucket_endpoint: &str,
@@ -94,8 +134,10 @@ pub(crate) async fn read_backup_manifest(
     bucket_name: &str,
     object_key: &str,
 ) -> Result<Vec<u8>> {
-    let s3 = build_s3_target(
+    let s3 = backup_s3_target(
+        pool,
         k8s,
+        backup_id,
         bucket_namespace,
         bucket_secret_ref,
         bucket_endpoint,

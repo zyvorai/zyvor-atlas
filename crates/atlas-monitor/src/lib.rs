@@ -1,7 +1,7 @@
 // Copyright (c) 2026 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! Monitor worker (PDF §15): periodically refresh inventory and evaluate alert rules
-//! (cluster unhealthy, pool near-full, OSD down) into `storage_alerts`.
+//! (cluster unhealthy, pool near-full, volume near-full, OSD down) into `storage_alerts`.
 //!
 //! Rules are deterministic and idempotent — each (rule, resource) maps to a stable alert id, so a
 //! recurring condition updates one row instead of piling up duplicates, and a cleared condition
@@ -19,6 +19,7 @@ use sqlx::{AnyPool, Row};
 pub mod audit_export;
 pub mod notify;
 pub mod prometheus;
+pub mod volumes;
 
 pub use notify::{OpsgenieConfig, PagerDutyConfig};
 
@@ -197,6 +198,7 @@ const QUOTA_CRITICAL: f64 = 0.95;
 pub async fn evaluate(pool: &AnyPool) -> Result<()> {
     evaluate_clusters(pool).await?;
     evaluate_pools(pool).await?;
+    volumes::evaluate(pool).await?;
     evaluate_osds(pool).await?;
     evaluate_capacity_forecast(pool).await?;
     // Day-2: conditions that previously failed silently.
@@ -266,6 +268,54 @@ async fn evaluate_schedules(pool: &AnyPool) -> Result<()> {
                     sched.interval_secs / 60
                 ),
                 &json!({ "volume_id": sched.volume_id, "last_success": newest_success }),
+            )
+            .await?;
+        } else {
+            atlas_inventory::alerts::resolve(pool, &id).await?;
+        }
+    }
+    evaluate_group_schedules(pool).await
+}
+
+/// The same rule for volume group snapshot schedules. The scheduler notes the newest ready
+/// snapshot on the schedule; a schedule without one is measured from when it was created.
+async fn evaluate_group_schedules(pool: &AnyPool) -> Result<()> {
+    use atlas_inventory::{group_schedules, schedules};
+    for sched in group_schedules::list(pool).await? {
+        let id = schedules::overdue_alert_id(&sched.id);
+        if !sched.enabled {
+            schedules::resolve_alerts(pool, &sched.id).await?;
+            continue;
+        }
+        let since = sched
+            .last_success_at
+            .clone()
+            .or_else(|| sched.created_at.clone());
+        let Some(since) = since.and_then(|t| chrono::DateTime::parse_from_rfc3339(&t).ok()) else {
+            continue;
+        };
+        let age = (chrono::Utc::now() - since.with_timezone(&chrono::Utc)).num_seconds();
+        let limit = sched
+            .interval_secs
+            .saturating_mul(2)
+            .saturating_add(SCHEDULE_GRACE_SECS);
+        if age > limit {
+            atlas_inventory::alerts::upsert_open(
+                pool,
+                &id,
+                "warning",
+                "monitor",
+                "schedule",
+                &sched.id,
+                "Scheduled volume group snapshot is overdue",
+                &format!(
+                    "No ready snapshot from schedule {} in {} for {} minutes (schedule runs every {} minutes)",
+                    sched.name,
+                    sched.namespace,
+                    age / 60,
+                    sched.interval_secs / 60
+                ),
+                &json!({ "namespace": sched.namespace, "last_success": sched.last_success_at }),
             )
             .await?;
         } else {

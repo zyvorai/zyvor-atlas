@@ -19,6 +19,9 @@ pub struct FakeCephDriver {
     /// Sparse stand-in for RBD images, keyed by the native id. Capped so a test cannot allocate
     /// a fixture-sized disk.
     blocks: Mutex<HashMap<String, Vec<u8>>>,
+    /// OSDs marked out and purged through this driver, so the OSD tree reflects them.
+    osds_out: Mutex<std::collections::BTreeSet<i64>>,
+    osds_purged: Mutex<std::collections::BTreeSet<i64>>,
 }
 
 const FAKE_RBD_CAP: usize = 64 * 1024 * 1024;
@@ -30,6 +33,8 @@ impl FakeCephDriver {
             cluster_id: "cls_fake0001".into(),
             backend_id,
             blocks: Mutex::new(HashMap::new()),
+            osds_out: Mutex::default(),
+            osds_purged: Mutex::default(),
         }
     }
 
@@ -415,13 +420,53 @@ impl StorageDriver for FakeCephDriver {
     }
 
     async fn ceph_osd_tree(&self) -> Result<serde_json::Value, DriverError> {
-        let osd = |id: i64, up: bool| serde_json::json!({ "id": id, "name": format!("osd.{id}"), "type": "osd", "status": if up {"up"} else {"down"}, "crush_weight": 32.7, "reweight": if up {1.0} else {0.0} });
-        Ok(serde_json::json!({ "nodes": [
+        let out = self.osds_out.lock().map(|s| s.clone()).unwrap_or_default();
+        let purged = self
+            .osds_purged
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or_default();
+        let osd = |id: i64, up: bool| serde_json::json!({ "id": id, "name": format!("osd.{id}"), "type": "osd", "status": if up {"up"} else {"down"}, "crush_weight": 32.7, "reweight": if up && !out.contains(&id) {1.0} else {0.0} });
+        let mut tree = serde_json::json!({ "nodes": [
             { "id": -1, "name": "default", "type": "root", "children": [-2, -3, -4] },
             { "id": -2, "name": "node01", "type": "host", "children": [0, 1] }, osd(0, true), osd(1, true),
             { "id": -3, "name": "node02", "type": "host", "children": [2, 3] }, osd(2, true), osd(3, false),
             { "id": -4, "name": "node03", "type": "host", "children": [4, 5] }, osd(4, true), osd(5, true)
-        ]}))
+        ]});
+        if let Some(nodes) = tree["nodes"].as_array_mut() {
+            nodes.retain(|n| {
+                n["type"] != "osd" || !n["id"].as_i64().is_some_and(|i| purged.contains(&i))
+            });
+            for node in nodes.iter_mut() {
+                if let Some(children) = node["children"].as_array_mut() {
+                    children.retain(|c| !c.as_i64().is_some_and(|i| purged.contains(&i)));
+                }
+            }
+        }
+        Ok(tree)
+    }
+
+    async fn ceph_osd_out(&self, osd_id: i64) -> Result<(), DriverError> {
+        if let Ok(mut s) = self.osds_out.lock() {
+            s.insert(osd_id);
+        }
+        Ok(())
+    }
+
+    /// An OSD is safe to destroy once it has been marked out here.
+    async fn ceph_osd_safe_to_destroy(
+        &self,
+        osd_id: i64,
+    ) -> Result<serde_json::Value, DriverError> {
+        let safe = self.osds_out.lock().is_ok_and(|s| s.contains(&osd_id));
+        Ok(serde_json::json!({ "safe_to_destroy": safe }))
+    }
+
+    async fn ceph_osd_purge(&self, osd_id: i64) -> Result<(), DriverError> {
+        if let Ok(mut s) = self.osds_purged.lock() {
+            s.insert(osd_id);
+        }
+        Ok(())
     }
 
     async fn ceph_df(&self) -> Result<serde_json::Value, DriverError> {
@@ -520,6 +565,7 @@ impl StorageDriver for FakeCephDriver {
             serde_json::json!({
                 "id": id,
                 "hostname": host,
+                "bluestore_bdev_devices": format!("nvme{}n1", id % 2),
                 "osd_objectstore": "bluestore",
                 "ceph_version": format!("ceph version {version} (squid)"),
             })

@@ -14,6 +14,14 @@ at once.
 | Opsgenie | `ATLAS_OPSGENIE_API_KEY`, `ATLAS_OPSGENIE_REGION` (`us` default or `eu`) | Alert API. Creates an alert (aliased to Atlas's alert id) and closes it on resolution. |
 | Slack (native) | `ATLAS_SLACK_WEBHOOK_URL` | A Slack incoming webhook, posting a human-readable trigger message and a follow-up "resolved" message — distinct from the generic webhook above so both can run simultaneously. |
 
+## Volume-full alerts
+
+A volume raises `alert_volume_full_<id>` when `used_bytes / size_bytes` reaches 85% (`warning`) or
+95% (`critical`), and resolves it when usage drops or the volume is deleted. A volume whose usage
+could not be measured keeps its alert. Native filesystems and ZFS datasets have no size limit and
+are skipped. For block volumes `used_bytes` is the allocated size, which can exceed what the
+filesystem inside reports until it discards freed blocks. Nothing is expanded automatically.
+
 ## Delivery tracking
 
 The generic webhook keeps its original single-sink tracking (`storage_alerts.notified_at`).

@@ -7,15 +7,24 @@ import type { StorageSnapshot } from "../api/types";
 import { Badge, Button, Copyable, FormModal } from "../ui/kit";
 import { ListPage } from "../ui/templates/ListPage";
 import { navCrumbs } from "../nav/routes";
-import { del } from "../ui/confirm";
+import { confirmThen, del } from "../ui/confirm";
 import { Table } from "../ui/Table";
 import { Pager, useClampOffset, usePager } from "../ui/Pager";
 import { stateKind, timeAgo } from "../lib/format";
 import { KUBE_DOWN_REASON, apiError, submitJob } from "../api/client";
+import { ROLE_ADMIN } from "../lib/auth";
 import { needsKubernetes, volumeActions } from "../lib/volumeActions";
 import { useUi } from "../store/ui";
 import { EmptyState } from "../graphics";
 import "./Snapshots.css";
+
+// The one refusal `force` overrides: the snapshot still has clones or restores. Any other refusal
+// (role, open review, lock) stands, so force is never offered for it.
+function dependentsReason(e: unknown): string | null {
+  const status = (e as { response?: { status?: number } })?.response?.status;
+  const reason = apiError(e);
+  return status === 409 && /dependent volume/i.test(reason) ? reason : null;
+}
 
 export default function Snapshots() {
   const nav = useNavigate();
@@ -64,11 +73,42 @@ export default function Snapshots() {
       return n;
     });
   const toggleAll = (keys: string[]) => setPicked((s) => (keys.every((k) => s.has(k)) ? new Set() : new Set(keys)));
+  // Deletes without force; submitJob toasts the gateway's reason for each refusal. An admin is then
+  // asked once, separately, whether to force the ones that were refused for having dependents.
+  const deleteSnapshots = async (targets: { id: string; name: string }[]) => {
+    const refused: { id: string; name: string; reason: string }[] = [];
+    await Promise.all(
+      targets.map((t) =>
+        submitJob("delete", `/snapshots/${t.id}`, null, "delete snapshot", refetch).catch((e) => {
+          const reason = dependentsReason(e);
+          if (reason) refused.push({ ...t, reason });
+        }),
+      ),
+    );
+    if (!refused.length || roleLevel < ROLE_ADMIN) return;
+    const what = refused.length === 1 ? `snapshot ${refused[0].name}` : `${refused.length} snapshots`;
+    await confirmThen(
+      {
+        title: `Force delete ${what}?`,
+        message: [
+          "The gateway refused:",
+          ...refused.map((r) => `${r.name}: ${r.reason}`),
+          "Force deletes even though volumes were cloned or restored from it. This cannot be undone.",
+        ].join("\n"),
+        confirmLabel: "Force delete",
+        danger: true,
+      },
+      () =>
+        refused.forEach((r) =>
+          submitJob("delete", `/snapshots/${r.id}?force=true`, null, "force delete snapshot", refetch).catch(() => {}),
+        ),
+    );
+  };
   const bulkDelete = () =>
     del(`${picked.size} snapshot(s)`, () => {
-      const ids = [...picked];
+      const targets = [...picked].map((id) => ({ id, name: data?.find((s) => s.id === id)?.name || id }));
       setPicked(new Set());
-      ids.forEach((id) => submitJob("delete", `/snapshots/${id}?force=true`, null, "delete snapshot", refetch).catch(() => {}));
+      return deleteSnapshots(targets);
     });
   const n = paged?.total ?? data?.length ?? 0;
   // Clone and restore both make a new volume, so neither asks for a typed confirmation. A namespace
@@ -159,9 +199,7 @@ export default function Snapshots() {
                 size="sm"
                 variant="danger"
                 onClick={() =>
-                  del(`snapshot ${s.name}`, () =>
-                    submitJob("delete", `/snapshots/${s.id}?force=true`, null, "delete snapshot", refetch),
-                  )
+                  del(`snapshot ${s.name}`, () => deleteSnapshots([s]))
                 }
               >
                 Delete

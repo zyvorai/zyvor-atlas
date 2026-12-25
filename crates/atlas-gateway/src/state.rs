@@ -9,6 +9,7 @@ use std::time::Instant;
 use atlas_common::Config;
 use atlas_driver_core::DriverRegistry;
 use atlas_driver_k8s::K8sDriver;
+use atlas_inventory::oidc_logins::PendingLogin;
 use openidconnect::{EndpointMaybeSet, EndpointNotSet, EndpointSet};
 use sqlx::AnyPool;
 
@@ -28,62 +29,46 @@ type DiscoveredOidcClient = openidconnect::core::CoreClient<
     EndpointMaybeSet, // HasUserInfoUrl — userinfo_endpoint is optional in the discovery doc
 >;
 
-/// OIDC login state held between the `/auth/oidc/login` redirect and the `/auth/oidc/callback`
-/// return trip, keyed by the CSRF `state` parameter. In-memory only (single-gateway-instance
-/// deployment, per the rest of this codebase's HA posture) — a login abandoned mid-flow just
-/// leaks one small entry until `sweep_expired` clears it.
-pub(crate) struct PendingOidcLogin {
-    pub nonce: String,
-    pub pkce_verifier: String,
-    pub created_at: Instant,
-}
-
-/// Runtime OIDC client, built once at startup by discovering the configured issuer. Wraps the
-/// discovered `CoreClient` plus the in-flight-login map described above. `AppState.oidc` is
-/// `None` whenever `Config.oidc` is `None` (feature not configured) or discovery failed at boot
-/// (logged as a warning — the gateway still starts, just without SSO).
+/// Runtime OIDC client, built once at startup by discovering the configured issuer. Logins in
+/// progress are not kept here: they are in the database (`atlas_inventory::oidc_logins`), so the
+/// callback may reach any replica. `AppState.oidc` is `None` whenever `Config.oidc` is `None`
+/// (feature not configured) or discovery failed at boot (logged as a warning — the gateway still
+/// starts, just without SSO).
 pub struct OidcRuntime {
     pub(crate) client: DiscoveredOidcClient,
     pub(crate) http: openidconnect::reqwest::Client,
-    pending: Mutex<HashMap<String, PendingOidcLogin>>,
 }
 
-const PENDING_LOGIN_TTL_SECS: u64 = 600;
+/// How long the user has at the identity provider before the login must be started again.
+const PENDING_LOGIN_TTL_SECS: i64 = 600;
 
-impl OidcRuntime {
-    pub(crate) fn new(client: DiscoveredOidcClient, http: openidconnect::reqwest::Client) -> Self {
-        Self {
-            client,
-            http,
-            pending: Mutex::new(HashMap::new()),
-        }
-    }
+/// The key a login is stored under: the database never holds the `state` value itself.
+fn state_hash(csrf_state: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(csrf_state.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
 
-    pub(crate) fn stash(&self, csrf_state: String, nonce: String, pkce_verifier: String) {
-        let mut g = match self.pending.lock() {
-            Ok(g) => g,
-            Err(_) => return,
-        };
-        g.retain(|_, v| v.created_at.elapsed().as_secs() < PENDING_LOGIN_TTL_SECS);
-        g.insert(
-            csrf_state,
-            PendingOidcLogin {
-                nonce,
-                pkce_verifier,
-                created_at: Instant::now(),
-            },
-        );
-    }
+/// Remember a login between `/auth/oidc/login` and `/auth/oidc/callback`.
+pub(crate) async fn stash_oidc_login(
+    pool: &AnyPool,
+    csrf_state: &str,
+    login: &PendingLogin,
+) -> anyhow::Result<()> {
+    let now = chrono::Utc::now().timestamp();
+    let expires = now + PENDING_LOGIN_TTL_SECS;
+    atlas_inventory::oidc_logins::stash(pool, &state_hash(csrf_state), login, now, expires).await
+}
 
-    /// Consume (remove) the pending login for `csrf_state`, if present and not expired.
-    pub(crate) fn take(&self, csrf_state: &str) -> Option<PendingOidcLogin> {
-        let mut g = self.pending.lock().ok()?;
-        let entry = g.remove(csrf_state)?;
-        if entry.created_at.elapsed().as_secs() >= PENDING_LOGIN_TTL_SECS {
-            return None;
-        }
-        Some(entry)
-    }
+/// Consume the pending login for `csrf_state`, if present and not expired.
+pub(crate) async fn take_oidc_login(
+    pool: &AnyPool,
+    csrf_state: &str,
+) -> anyhow::Result<Option<PendingLogin>> {
+    let now = chrono::Utc::now().timestamp();
+    atlas_inventory::oidc_logins::take(pool, &state_hash(csrf_state), now).await
 }
 
 /// Discover the configured OIDC issuer and build a runtime client. Returns `None` (logged as a
@@ -137,7 +122,7 @@ pub async fn build_oidc_runtime(cfg: &Config) -> Option<Arc<OidcRuntime>> {
     .set_redirect_uri(redirect_url);
 
     tracing::info!(issuer = %oidc_cfg.issuer_url, "OIDC/SSO login enabled");
-    Some(Arc::new(OidcRuntime::new(client, http)))
+    Some(Arc::new(OidcRuntime { client, http }))
 }
 
 /// In-process worker heartbeats: each periodic worker stamps its name every tick so `/readyz` can

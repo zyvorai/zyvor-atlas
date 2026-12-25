@@ -29,11 +29,14 @@ pub mod control_flags;
 pub mod databridge;
 pub mod dr;
 pub mod events;
+pub mod group_schedules;
 pub mod jobs;
 pub mod kv_cache;
 pub mod leader;
 pub mod mcp_confirm;
 pub mod metrics;
+pub mod oidc_logins;
+pub mod osd_replacements;
 pub mod owners;
 pub mod proposals;
 pub mod protection;
@@ -54,6 +57,20 @@ pub mod workspaces;
 pub fn is_postgres_url(database_url: &str) -> bool {
     let lower = database_url.to_ascii_lowercase();
     lower.starts_with("postgres://") || lower.starts_with("postgresql://")
+}
+
+/// The `sslmode` a Postgres connection will use, lowercased: the URL's `sslmode`/`ssl-mode` parameter
+/// (the last one wins), else `env_mode` (`PGSSLMODE`). `None` means the default, `prefer`.
+pub fn postgres_sslmode(database_url: &str, env_mode: Option<&str>) -> Option<String> {
+    let query = database_url.split_once('?').map_or("", |(_, q)| q);
+    query
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .filter(|(key, _)| matches!(*key, "sslmode" | "ssl-mode"))
+        .map(|(_, value)| value)
+        .next_back()
+        .or(env_mode)
+        .map(str::to_ascii_lowercase)
 }
 
 /// Open a backend-agnostic pool (SQLite or Postgres, chosen by `database_url`'s scheme) via
@@ -457,6 +474,28 @@ pub async fn set_volume_used(pool: &AnyPool, id: &str, used_bytes: i64) -> Resul
         .execute(pool)
         .await?;
     Ok(())
+}
+
+/// [`set_volume_used`] for the volume of `backend_id` with this native id, if it is inventoried and
+/// the value differs. Returns the rows changed. `updated_at` is left alone: discovery reads it to
+/// decide what was written since its listing.
+pub async fn set_volume_used_by_native(
+    pool: &AnyPool,
+    backend_id: &str,
+    native: &str,
+    used_bytes: i64,
+) -> Result<u64> {
+    let res = sqlx::query(
+        "UPDATE storage_volumes SET used_bytes=$1
+          WHERE backend_id=$2 AND backend_native_id=$3 AND (used_bytes IS NULL OR used_bytes != $4)",
+    )
+    .bind(used_bytes)
+    .bind(backend_id)
+    .bind(native)
+    .bind(used_bytes)
+    .execute(pool)
+    .await?;
+    Ok(res.rows_affected())
 }
 
 /// Update just the state of a volume (e.g. to `deleting`).

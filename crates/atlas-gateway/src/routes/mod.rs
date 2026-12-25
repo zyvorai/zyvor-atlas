@@ -6,6 +6,7 @@
 // pub(crate): `ai::compute_advisor`/`ai::AdvisorMode` are reused by the `ops_advisor` MCP tool
 // (crates/atlas-gateway/src/mcp.rs), gated behind the `mcp` feature.
 pub(crate) mod ai;
+mod app_hooks;
 mod app_recovery;
 pub(crate) mod backends;
 mod ceph_devices;
@@ -22,13 +23,14 @@ pub(crate) mod governance;
 mod group_snapshots;
 mod image_import;
 pub(crate) mod inventory;
-mod kv_cache;
+pub(crate) mod kv_cache;
 mod macos;
 mod meta;
 pub mod native_health;
 mod object_store;
 pub(crate) mod observability;
 mod oidc;
+mod osd_replacement;
 mod owners;
 pub(crate) mod planning;
 pub(crate) mod protection;
@@ -38,6 +40,7 @@ pub mod reduction;
 pub(crate) mod reports;
 mod rook;
 pub mod submissions;
+mod support;
 pub(crate) mod util;
 pub(crate) mod volume_groups;
 pub(crate) mod volumes;
@@ -54,6 +57,8 @@ use axum::{
 use crate::auth::auth_middleware;
 use crate::state::AppState;
 
+pub(crate) use app_hooks::spawn_hook_recovery;
+
 use ai::*;
 use app_recovery::*;
 use backends::*;
@@ -68,6 +73,7 @@ use meta::*;
 use object_store::*;
 use observability::*;
 use oidc::*;
+use osd_replacement::*;
 use owners::*;
 use protection::*;
 use rbd::*;
@@ -107,6 +113,7 @@ pub fn router(state: AppState) -> Router {
         .route("/io/gpu", get(get_io_gpu))
         .route("/io/heatmap", get(get_io_heatmap))
         .route("/doctor", get(doctor_full))
+        .route("/support-bundle", get(support::support_bundle))
         .route("/backends", get(list_backends).post(create_backend))
         .route("/backends/summary", get(backends_summary))
         .route("/backends/{id}", delete(delete_backend))
@@ -160,7 +167,10 @@ pub fn router(state: AppState) -> Router {
             "/app-recovery-points",
             get(list_app_recovery_points).post(create_app_recovery_point),
         )
-        .route("/app-recovery-points/{id}", get(get_app_recovery_point))
+        .route(
+            "/app-recovery-points/{id}",
+            get(get_app_recovery_point).delete(delete_app_recovery_point),
+        )
         .route(
             "/app-recovery-points/{id}/restore",
             post(restore_app_recovery_point),
@@ -180,6 +190,17 @@ pub fn router(state: AppState) -> Router {
         .route("/osds/{osd_id}/out", post(osd_out))
         .route("/osds/{osd_id}/in", post(osd_in))
         .route("/osds/{osd_id}/reweight", post(osd_reweight))
+        .route(
+            "/osd-replacements",
+            get(list_osd_replacements).post(start_osd_replacement),
+        )
+        .route("/osd-replacements/plan", get(plan_osd_replacement))
+        .route("/osd-replacements/{id}", get(get_osd_replacement))
+        .route(
+            "/osd-replacements/{id}/advance",
+            post(advance_osd_replacement),
+        )
+        .route("/osd-replacements/{id}/abort", post(abort_osd_replacement))
         .route("/pools", get(list_pools))
         .route("/ceph/status", get(get_ceph_status))
         .route("/ceph/osd-tree", get(get_ceph_osd_tree))
@@ -257,6 +278,14 @@ pub fn router(state: AppState) -> Router {
             "/kubernetes/volume-group-snapshots/{namespace}/{name}",
             get(group_snapshots::get_one).delete(group_snapshots::delete_one),
         )
+        .route(
+            "/kubernetes/volume-group-snapshot-schedules",
+            get(group_snapshots::list_schedules).post(group_snapshots::create_schedule),
+        )
+        .route(
+            "/kubernetes/volume-group-snapshot-schedules/{id}",
+            axum::routing::delete(group_snapshots::delete_schedule),
+        )
         .route("/volumes", get(list_volumes).post(create_volume))
         .route("/volumes.csv", get(volumes_csv))
         .route("/volumes/{id}", get(get_volume).delete(delete_volume))
@@ -311,6 +340,12 @@ pub fn router(state: AppState) -> Router {
         .route("/kv-cache/{id}/usage", get(kv_cache_usage))
         .route("/kv-cache/{id}/hit-rate", get(kv_cache_hit_rate))
         .route("/kv-cache/{id}/cleanup", post(kv_cache_cleanup))
+        .route(
+            "/kv-cache/{id}/hard-limit",
+            get(get_kv_cache_hard_limit)
+                .put(set_kv_cache_hard_limit)
+                .delete(delete_kv_cache_hard_limit),
+        )
         .route("/buckets/{id}/stats", get(bucket_stats))
         .route(
             "/buckets/{id}/objects",
@@ -417,6 +452,7 @@ pub fn router(state: AppState) -> Router {
         .route("/schedules/{id}", axum::routing::delete(delete_schedule))
         .route("/buckets", get(list_buckets).post(create_bucket))
         .route("/buckets/{id}", get(get_bucket).delete(delete_bucket))
+        .route("/backup-targets", post(register_backup_target))
         .route("/backup-jobs", post(create_backup))
         .route("/restore-jobs", post(create_restore))
         .route("/backups", get(list_backups))

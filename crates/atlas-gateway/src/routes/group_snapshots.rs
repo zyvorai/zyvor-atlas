@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 
 use atlas_api_types::tenancy::TENANT_NAMESPACES_ENV;
 use atlas_common::{AppError, AppResult};
-use atlas_driver_k8s::K8sError;
+use atlas_driver_k8s::{K8sDriver, K8sError};
 
 use super::app_recovery::{kube, kube_error, refuse_reserved, tenant_owns_namespace};
 use super::util::{check_pvc_namespace, confined_tenant, validate_k8s_name};
@@ -85,6 +85,47 @@ fn check_match_labels(labels: &BTreeMap<String, String>) -> AppResult<()> {
         }
     }
     Ok(())
+}
+
+/// The class must exist and the labels select 1 to [`MAX_PVCS`] Bound claims, whose names are
+/// returned. The controller would only report these later, on the object's status.
+async fn check_selection(
+    k8s: &K8sDriver,
+    namespace: &str,
+    class: &str,
+    match_labels: &BTreeMap<String, String>,
+) -> AppResult<Vec<String>> {
+    let classes = k8s
+        .list_volume_group_snapshot_classes()
+        .await
+        .map_err(group_error)?;
+    if !classes.iter().any(|c| c.name == class) {
+        return Err(AppError::Validation(format!(
+            "no VolumeGroupSnapshotClass named '{class}'"
+        )));
+    }
+    let pvcs = k8s
+        .list_pvcs_by_labels(namespace, match_labels)
+        .await
+        .map_err(kube_error)?;
+    if pvcs.is_empty() || pvcs.len() > MAX_PVCS {
+        return Err(AppError::Validation(format!(
+            "match_labels selects {} PVCs; a group takes 1 to {MAX_PVCS}",
+            pvcs.len()
+        )));
+    }
+    let unbound: Vec<&str> = pvcs
+        .iter()
+        .filter(|p| p.phase.as_deref() != Some("Bound"))
+        .map(|p| p.name.as_str())
+        .collect();
+    if !unbound.is_empty() {
+        return Err(AppError::Conflict(format!(
+            "PVCs not Bound, so they cannot be snapshotted: {}",
+            unbound.join(", ")
+        )));
+    }
+    Ok(pvcs.into_iter().map(|p| p.name).collect())
 }
 
 async fn audit(s: &AppState, actor: &Actor, action: &str, id: &str, status: &str, detail: Value) {
@@ -181,39 +222,9 @@ pub(crate) async fn create(
         return Err(e);
     }
     let k8s = kube(&s)?;
-    let classes = k8s
-        .list_volume_group_snapshot_classes()
-        .await
-        .map_err(group_error)?;
-    if !classes.iter().any(|c| c.name == class) {
-        return Err(AppError::Validation(format!(
-            "no VolumeGroupSnapshotClass named '{class}'"
-        )));
-    }
-    // The controller would only report these later, on the object's status.
-    let pvcs = k8s
-        .list_pvcs_by_labels(&body.namespace, &body.match_labels)
-        .await
-        .map_err(kube_error)?;
-    if pvcs.is_empty() || pvcs.len() > MAX_PVCS {
-        return Err(AppError::Validation(format!(
-            "match_labels selects {} PVCs; a group takes 1 to {MAX_PVCS}",
-            pvcs.len()
-        )));
-    }
-    let unbound: Vec<&str> = pvcs
-        .iter()
-        .filter(|p| p.phase.as_deref() != Some("Bound"))
-        .map(|p| p.name.as_str())
-        .collect();
-    if !unbound.is_empty() {
-        return Err(AppError::Conflict(format!(
-            "PVCs not Bound, so they cannot be snapshotted: {}",
-            unbound.join(", ")
-        )));
-    }
+    let pvcs = check_selection(k8s, &body.namespace, class, &body.match_labels).await?;
     let created = k8s
-        .create_volume_group_snapshot(&body.namespace, &body.name, class, &body.match_labels)
+        .create_volume_group_snapshot(&body.namespace, &body.name, class, &body.match_labels, None)
         .await
         .map_err(group_error)?;
     audit(
@@ -225,7 +236,6 @@ pub(crate) async fn create(
         detail,
     )
     .await;
-    let pvcs: Vec<&str> = pvcs.iter().map(|p| p.name.as_str()).collect();
     Ok((
         StatusCode::ACCEPTED,
         Json(json!({ "group_snapshot": created, "selected_pvcs": pvcs })),
@@ -284,6 +294,132 @@ pub(crate) async fn delete_one(
         &format!("{namespace}/{name}"),
         "succeeded",
         json!({}),
+    )
+    .await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Schedule names prefix the snapshot names, which add `-<14 digits>-<4 hex>`.
+const MAX_SCHEDULE_NAME: usize = 40;
+const MIN_INTERVAL_SECS: i64 = 60;
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ScheduleBody {
+    namespace: String,
+    name: String,
+    match_labels: BTreeMap<String, String>,
+    class: Option<String>,
+    interval_secs: i64,
+    #[serde(default)]
+    keep: i64,
+}
+
+/// `POST /kubernetes/volume-group-snapshot-schedules` (operator).
+pub(crate) async fn create_schedule(
+    State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
+    Json(body): Json<ScheduleBody>,
+) -> AppResult<(StatusCode, Json<Value>)> {
+    crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
+    validate_k8s_name(&body.name)?;
+    if body.name.len() > MAX_SCHEDULE_NAME {
+        return Err(AppError::Validation(format!(
+            "name takes up to {MAX_SCHEDULE_NAME} characters"
+        )));
+    }
+    let class = body.class.as_deref().unwrap_or(DEFAULT_CLASS);
+    validate_k8s_name(class)?;
+    check_match_labels(&body.match_labels)?;
+    if body.interval_secs < MIN_INTERVAL_SECS {
+        return Err(AppError::Validation(format!(
+            "interval_secs must be at least {MIN_INTERVAL_SECS}"
+        )));
+    }
+    if body.keep < 0 {
+        return Err(AppError::Validation("keep must be >= 0".into()));
+    }
+    let id = atlas_common::ids::schedule_id();
+    let detail = json!({ "schedule": id, "namespace": body.namespace, "class": class,
+        "match_labels": body.match_labels, "keep": body.keep });
+    let target = format!("{}/{}", body.namespace, body.name);
+    if let Err(e) = check_namespace(&s, &actor, &body.namespace) {
+        audit(
+            &s,
+            &actor,
+            "volume_group_snapshot_schedule.create",
+            &target,
+            "denied",
+            detail,
+        )
+        .await;
+        return Err(e);
+    }
+    check_selection(kube(&s)?, &body.namespace, class, &body.match_labels).await?;
+    let schedule = atlas_inventory::group_schedules::insert(
+        &s.pool,
+        &atlas_inventory::group_schedules::NewSchedule {
+            id: &id,
+            tenant_id: confined_tenant(&s, &actor).unwrap_or("global"),
+            namespace: &body.namespace,
+            name: &body.name,
+            class,
+            match_labels: &body.match_labels,
+            interval_secs: body.interval_secs,
+            keep: body.keep,
+        },
+    )
+    .await?;
+    audit(
+        &s,
+        &actor,
+        "volume_group_snapshot_schedule.create",
+        &target,
+        "succeeded",
+        detail,
+    )
+    .await;
+    Ok((StatusCode::CREATED, Json(json!(schedule))))
+}
+
+/// `GET /kubernetes/volume-group-snapshot-schedules` (operator): a tenant sees its own.
+pub(crate) async fn list_schedules(
+    State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
+) -> AppResult<Json<Value>> {
+    crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
+    let mut items = atlas_inventory::group_schedules::list(&s.pool).await?;
+    if let Some(own) = confined_tenant(&s, &actor) {
+        items.retain(|i| i.tenant_id == own);
+    }
+    Ok(Json(json!(items)))
+}
+
+/// `DELETE /kubernetes/volume-group-snapshot-schedules/{id}` (operator). Its snapshots stay.
+pub(crate) async fn delete_schedule(
+    State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
+    Path(id): Path<String>,
+) -> AppResult<StatusCode> {
+    crate::auth::require_role(s.config.auth_required, &actor, crate::auth::ROLE_OPERATOR)?;
+    let missing = || AppError::NotFound(format!("schedule {id}"));
+    let schedule = atlas_inventory::group_schedules::get(&s.pool, &id)
+        .await?
+        .ok_or_else(missing)?;
+    if confined_tenant(&s, &actor).is_some_and(|own| own != schedule.tenant_id) {
+        return Err(missing());
+    }
+    if !atlas_inventory::group_schedules::delete(&s.pool, &id).await? {
+        return Err(missing());
+    }
+    atlas_inventory::schedules::resolve_alerts(&s.pool, &id).await?;
+    audit(
+        &s,
+        &actor,
+        "volume_group_snapshot_schedule.delete",
+        &format!("{}/{}", schedule.namespace, schedule.name),
+        "succeeded",
+        json!({ "schedule": id }),
     )
     .await;
     Ok(StatusCode::NO_CONTENT)

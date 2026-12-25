@@ -73,6 +73,53 @@ pub async fn set_bound(
     Ok(())
 }
 
+/// Register an external S3 bucket as a bound backup target, or re-attach one that was
+/// unregistered while backups still referenced it (same `id`, so they are usable again). Returns
+/// false when it is already registered.
+#[allow(clippy::too_many_arguments)]
+pub async fn register_external(
+    pool: &AnyPool,
+    id: &str,
+    tenant_id: &str,
+    name: &str,
+    bucket_name: &str,
+    endpoint: &str,
+    region: &str,
+    namespace: &str,
+    secret_ref: &str,
+) -> Result<bool> {
+    let done = sqlx::query(
+        "INSERT INTO storage_buckets
+            (id, tenant_id, name, bucket_name, endpoint, region, namespace, secret_ref, state, external)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'bound', 1)
+         ON CONFLICT (id) DO UPDATE SET
+            name = excluded.name, region = excluded.region, namespace = excluded.namespace,
+            secret_ref = excluded.secret_ref, state = 'bound'
+         WHERE storage_buckets.state = 'unregistered'",
+    )
+    .bind(id)
+    .bind(tenant_id)
+    .bind(name)
+    .bind(bucket_name)
+    .bind(endpoint)
+    .bind(region)
+    .bind(namespace)
+    .bind(secret_ref)
+    .execute(pool)
+    .await?;
+    Ok(done.rows_affected() > 0)
+}
+
+/// Stop using an external target while keeping its row, so the backups that reference it stay
+/// catalogued. Nothing is sent to the external bucket.
+pub async fn set_unregistered(pool: &AnyPool, id: &str) -> Result<()> {
+    sqlx::query("UPDATE storage_buckets SET state='unregistered' WHERE id=$1 AND external=1")
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 pub async fn delete_bucket_row(pool: &AnyPool, id: &str) -> Result<()> {
     // A KV-cache location means nothing without its bucket.
     sqlx::query("DELETE FROM kv_cache_locations WHERE bucket_id=$1")
@@ -133,7 +180,7 @@ pub async fn list_buckets_page(
 // data always goes through `$N` bind parameters), so asserting the assembled SQL safe is sound.
 fn select(tail: &str) -> sqlx::AssertSqlSafe<String> {
     sqlx::AssertSqlSafe(format!(
-        "SELECT id, tenant_id, name, backend_id, bucket_name, endpoint, region, secret_ref, namespace, state, created_at
+        "SELECT id, tenant_id, name, backend_id, bucket_name, endpoint, region, secret_ref, namespace, state, created_at, external
          FROM storage_buckets {tail}"
     ))
 }
@@ -151,5 +198,6 @@ fn row_to_bucket(r: sqlx::any::AnyRow) -> StorageBucket {
         namespace: r.get("namespace"),
         state: r.get("state"),
         created_at: r.get("created_at"),
+        external: r.get::<i64, _>("external") != 0,
     }
 }

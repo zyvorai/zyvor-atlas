@@ -30,6 +30,11 @@ has "maxSurge: 0"
 has "sessionAffinity: ClientIP"
 has "ATLAS_DEPLOYMENT_PROFILE"
 lacks "kind: PersistentVolumeClaim"
+lacks "PGSSLROOTCERT"
+
+out=$(helm template rel "$CHART" "${PROD[@]}" "${SITE[@]}" --set database.caSecretName=pg-ca)
+has 'value: "/etc/atlas-postgres-ca/ca.crt"'
+has "secretName: pg-ca"
 
 # The default render is unchanged by the profile's additions.
 out=$(helm template rel "$CHART")

@@ -1,6 +1,7 @@
 // Copyright (c) 2026 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 // Compact read/light-write pages: Policies, Backends, Kubernetes, Cluster, Metrics.
+import { useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { apiError, submit } from "../api/client";
 import {
@@ -31,7 +32,10 @@ import {
   topologyFromOsds,
   type PoolUsage,
 } from "../graphics";
-import { Badge } from "../ui/kit";
+import { Badge, Button, FormModal, type FormField } from "../ui/kit";
+import { confirmThen } from "../ui/confirm";
+import { ROLE_ADMIN, ROLE_OPERATOR } from "../lib/auth";
+import { useUi } from "../store/ui";
 import { DashboardModule } from "../ui/templates/DashboardHero";
 import { ListPage } from "../ui/templates/ListPage";
 import { navCrumbs } from "../nav/routes";
@@ -83,10 +87,55 @@ const BACKEND_KIND: Record<string, "success" | "info" | "warning" | "neutral"> =
   rgw: "neutral",
 };
 
+const opts = (...values: string[]) => values.map((value) => ({ value, label: value }));
+
+/** The fields `POST /backends` reads for each backend type. */
+function backendFields(v: Record<string, string>): FormField[] {
+  const type = v.backend_type || "ceph";
+  const head: FormField[] = [
+    { name: "name", label: "Name" },
+    { name: "backend_type", label: "Type", options: opts("ceph", "nfs", "zfs", "san", "cloud_block", "kubernetes") },
+    { name: "mode", label: "Mode", options: opts("external", "managed_rook", "read_only") },
+  ];
+  if (type === "ceph")
+    return [
+      ...head,
+      { name: "mon_host", label: "Monitor hosts", optional: true, hint: "Leave all connection fields blank to register a pending row." },
+      { name: "conf_path", label: "ceph.conf path on the gateway", optional: true },
+      { name: "keyring_path", label: "Keyring path on the gateway", optional: true },
+      { name: "ceph_user", label: "Ceph user", optional: true },
+    ];
+  if (type === "kubernetes") return head;
+  const targets: FormField = {
+    name: "targets",
+    label: type === "nfs" ? "Exports" : type === "zfs" ? "Zpools" : type === "san" ? "Target IQNs" : "Volume IDs",
+    hint: "Separate several with commas.",
+  };
+  const server: FormField =
+    type === "cloud_block"
+      ? { name: "server", label: "Provider", options: opts("aws", "gcp", "azure") }
+      : { name: "server", label: type === "san" ? "iSCSI portal" : "Server host" };
+  return [...head, server, targets];
+}
+
+/** Only the fields shown for the chosen type are sent; blank ones are left out. */
+function backendBody(v: Record<string, string>) {
+  const body: Record<string, string | string[]> = {};
+  for (const { name } of backendFields(v)) {
+    const value = (v[name] ?? "").trim();
+    if (!value) continue;
+    body[name] = name === "targets" ? value.split(",").map((t) => t.trim()).filter(Boolean) : value;
+  }
+  return body;
+}
+
 export function Backends() {
   const { data } = useBackends();
   const { data: summary } = useBackendsSummary();
   const inv = useInvalidate();
+  const roleLevel = useUi((s) => s.roleLevel);
+  const [adding, setAdding] = useState(false);
+  const refresh = () => inv("backends", "backends-summary", "clusters", "pools");
   const n = data?.length || 0;
   const totals = new Map((summary || []).map((b) => [b.backend_id, b]));
   // Backends report a total, so used / total is a real fill level. 0 of 0 means "not surveyed".
@@ -100,6 +149,23 @@ export function Backends() {
       capacityBytes: total > 0 ? total : null,
     };
   });
+  const discover = (id: string) =>
+    submit("post", `/backends/${encodeURIComponent(id)}/discover`, null, `discovery of ${id}`, refresh).catch(() => {});
+  const remove = (id: string) => {
+    const volumes = totals.get(id)?.volumes ?? 0;
+    return confirmThen(
+      {
+        title: `Remove backend ${id}?`,
+        message: volumes
+          ? `Atlas still lists ${volumes} volume(s) on this backend. Removing it also drops those inventory rows. Data on the storage itself is not touched.`
+          : "Atlas forgets this backend. Data on the storage itself is not touched.",
+        confirmLabel: "Remove",
+        danger: true,
+      },
+      () =>
+        submit("delete", `/backends/${encodeURIComponent(id)}${volumes ? "?purge=true" : ""}`, null, "remove backend", refresh),
+    );
+  };
   return (
     <ListPage
       crumbs={navCrumbs("backends")}
@@ -111,17 +177,11 @@ export function Backends() {
           : "No backends registered yet."
       }
       actions={
-        <button
-          type="button"
-          className="at-btn"
-          onClick={() =>
-            submit("post", "/backends/bkd_ceph_lab/discover", null, "discovery triggered", () => inv("clusters")).catch(
-              () => {},
-            )
-          }
-        >
-          Discover
-        </button>
+        roleLevel >= ROLE_ADMIN ? (
+          <button type="button" className="at-btn primary" onClick={() => setAdding(true)}>
+            Add backend
+          </button>
+        ) : undefined
       }
     >
       <DashboardModule title="Capacity" note={summary ? `${summary.length} backends` : undefined}>
@@ -149,7 +209,33 @@ export function Backends() {
           { h: "Volumes", f: (b) => totals.get(b.id)?.volumes },
           { h: "Status", f: (b) => <Badge kind={b.status === "active" ? "success" : "neutral"}>{b.status}</Badge> },
         ]}
+        actions={
+          roleLevel >= ROLE_OPERATOR
+            ? (b) => (
+                <>
+                  <Button size="sm" aria-label={`Discover ${b.id}`} onClick={() => void discover(b.id)}>
+                    Discover
+                  </Button>
+                  {roleLevel >= ROLE_ADMIN && (
+                    <Button size="sm" variant="danger" aria-label={`Remove backend ${b.id}`} onClick={() => void remove(b.id)}>
+                      Remove
+                    </Button>
+                  )}
+                </>
+              )
+            : undefined
+        }
       />
+      {adding && (
+        <FormModal
+          open
+          onClose={() => setAdding(false)}
+          title="Add backend"
+          submitLabel="Add"
+          fields={backendFields}
+          onSubmit={(v) => submit("post", "/backends", backendBody(v), "add backend", refresh)}
+        />
+      )}
     </ListPage>
   );
 }
@@ -201,8 +287,14 @@ export function Cluster() {
   const { data: nodes } = useNodes();
   const { data: allPools } = usePools();
   const { data: allOsds, isLoading: osdsLoading } = useOsds();
-  const { data: backends } = useBackendsSummary();
+  const { data: backends, isError: backendsFailed } = useBackendsSummary();
   const { data: cephDf } = useCephDf();
+  // Ask for native health only when the gateway runs that backend; a gateway without it answers 404.
+  const nativeEnabled = backends
+    ? backends.some((b) => b.backend_id === "bkd_native" && b.driver_loaded !== false)
+    : backendsFailed
+      ? true
+      : null;
   // `?cluster=<id>` (from Fleet and Overview) focuses one cluster. An id we don't know is ignored,
   // so the page falls back to speaking for every cluster.
   const wanted = params.get("cluster");
@@ -293,7 +385,7 @@ export function Cluster() {
         </div>
       </div>
 
-      <NativeCluster />
+      <NativeCluster enabled={nativeEnabled} />
 
       <div className="at-stack">
         <Table

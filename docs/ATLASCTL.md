@@ -50,6 +50,7 @@ Read-only. `discover` is the one write: it triggers a discovery pass.
 | `atlasctl health` | - | GET `/health` |
 | `atlasctl ready` | - | GET `/readyz` (deep check: DB, driver, k8s) |
 | `atlasctl doctor` | - | GET `/doctor` (ready + inventory + alerts + jobs); with a token, `/api/atlas/v1/doctor` adds the install checks |
+| `atlasctl support-bundle [--output FILE]` | admin | GET `/api/atlas/v1/support-bundle`: redacted diagnostics as one JSON document |
 | `atlasctl version` | - | GET `/version` |
 | `atlasctl backends` | - | GET `/api/atlas/v1/backends` |
 | `atlasctl backends-summary` | - | GET `/api/atlas/v1/backends/summary` |
@@ -57,6 +58,12 @@ Read-only. `discover` is the one write: it triggers a discovery pass.
 | `atlasctl clusters` | - | GET `/api/atlas/v1/clusters` |
 | `atlasctl pools` | - | GET `/api/atlas/v1/pools` |
 | `atlasctl osds` | - | GET `/api/atlas/v1/osds` |
+| `atlasctl osd-replace-plan` | `<OSD_ID>` | GET `/api/atlas/v1/osd-replacements/plan` |
+| `atlasctl osd-replace-start` | `<OSD_ID> --confirm` | POST `/api/atlas/v1/osd-replacements` |
+| `atlasctl osd-replacements` | - | GET `/api/atlas/v1/osd-replacements` |
+| `atlasctl osd-replace-show` | `<ID>` | GET `/api/atlas/v1/osd-replacements/{id}` |
+| `atlasctl osd-replace-advance` | `<ID> --step [--confirm]` | POST `/api/atlas/v1/osd-replacements/{id}/advance` |
+| `atlasctl osd-replace-abort` | `<ID> --confirm` | POST `/api/atlas/v1/osd-replacements/{id}/abort` |
 | `atlasctl storage-classes` | - | GET `/api/atlas/v1/storage-classes` (live from Kubernetes) |
 | `atlasctl tenants` | - | GET `/api/atlas/v1/tenants` |
 | `atlasctl policies` | - | GET `/api/atlas/v1/policies` |

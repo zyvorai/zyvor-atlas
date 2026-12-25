@@ -21,8 +21,9 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use atlas_common::{AppError, AppResult};
+use atlas_inventory::oidc_logins::PendingLogin;
 
-use crate::state::AppState;
+use crate::state::{stash_oidc_login, take_oidc_login, AppState};
 
 /// `GET /auth/oidc/status` — unauthenticated, cheap check so the console only shows a "Sign in
 /// with SSO" button when the feature is actually configured.
@@ -53,11 +54,16 @@ pub(crate) async fn oidc_login(State(s): State<AppState>) -> AppResult<impl Into
         .set_pkce_challenge(pkce_challenge)
         .url();
 
-    oidc.stash(
-        csrf_token.secret().clone(),
-        nonce.secret().clone(),
-        pkce_verifier.secret().clone(),
-    );
+    let login = PendingLogin {
+        nonce: nonce.secret().clone(),
+        pkce_verifier: pkce_verifier.secret().clone(),
+    };
+    stash_oidc_login(&s.pool, csrf_token.secret(), &login)
+        .await
+        .map_err(|e| {
+            tracing::error!("could not store the SSO login state: {e:#}");
+            AppError::Unavailable("could not start SSO login".into())
+        })?;
     Ok(Redirect::to(auth_url.as_str()))
 }
 
@@ -97,8 +103,12 @@ pub(crate) async fn oidc_callback(
         .state
         .ok_or_else(|| AppError::Validation("missing state".into()))?;
 
-    let pending = oidc
-        .take(&csrf_state)
+    let pending = take_oidc_login(&s.pool, &csrf_state)
+        .await
+        .map_err(|e| {
+            tracing::error!("could not read the SSO login state: {e:#}");
+            AppError::Unavailable("could not finish SSO login".into())
+        })?
         .ok_or_else(|| AppError::Auth("unknown or expired login attempt".into()))?;
 
     let token_response = oidc

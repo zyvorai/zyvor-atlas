@@ -10,15 +10,19 @@
 //! survives process crashes without Redis/NATS. It can be swapped for a shared Postgres queue later
 //! without changing the gateway (see `docs/HA.md`).
 
+mod backup_chain;
 mod dispatch;
 mod engine;
+mod external;
+mod group_scheduler;
 mod pending;
 mod scheduler;
 mod spec;
 
 pub use engine::{recover, recover_since, JobEngine, JobEngineOptions};
+pub use external::{parse_external_endpoint, vet_external_endpoint};
 pub use pending::{reconcile_pending_volumes, spawn_pending_volume_reconciler};
-pub use scheduler::{prune_from, spawn_scheduler};
+pub use scheduler::{prunable_beyond_keep, prune_from, run_schedules_once, spawn_scheduler};
 pub use spec::{JobSpec, OwnerRef};
 
 #[cfg(test)]

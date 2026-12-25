@@ -227,6 +227,23 @@ pub trait StorageDriver: Send + Sync {
     ) -> Result<serde_json::Value, DriverError> {
         Err(DriverError::NotImplemented("ceph_osd_ok_to_stop"))
     }
+    /// `ceph osd out <id>`: stop placing data on one OSD so Ceph drains it.
+    async fn ceph_osd_out(&self, _osd_id: i64) -> Result<(), DriverError> {
+        Err(DriverError::NotImplemented("ceph_osd_out"))
+    }
+    /// `ceph osd safe-to-destroy <id>`: whether destroying this OSD leaves no data less durable.
+    /// The result carries `safe_to_destroy` (bool) and, when not safe, Ceph's `reason`.
+    async fn ceph_osd_safe_to_destroy(
+        &self,
+        _osd_id: i64,
+    ) -> Result<serde_json::Value, DriverError> {
+        Err(DriverError::NotImplemented("ceph_osd_safe_to_destroy"))
+    }
+    /// `ceph osd purge <id> --yes-i-really-mean-it`: remove an OSD from the cluster map, CRUSH map
+    /// and auth. It does not touch the disk. Callers must check safe-to-destroy first.
+    async fn ceph_osd_purge(&self, _osd_id: i64) -> Result<(), DriverError> {
+        Err(DriverError::NotImplemented("ceph_osd_purge"))
+    }
     /// `ceph device ls -f json` — every drive Ceph tracks, where it sits, which daemons use it and,
     /// when the device-health module has a prediction, its life expectancy.
     async fn ceph_device_ls(&self) -> Result<serde_json::Value, DriverError> {

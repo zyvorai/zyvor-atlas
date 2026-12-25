@@ -1,9 +1,12 @@
 // Copyright (c) 2026 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
-import { screen, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushQueries, renderView, stubFetch } from "../test/renderView";
 import { http } from "../api/client";
+import { ROLE_ADMIN, ROLE_VIEWER } from "../lib/auth";
+import { useUi } from "../store/ui";
+import { ConfirmHost } from "../ui/confirm";
 import { Backends, Cluster, Kubernetes, Metrics, Policies } from "./Simple";
 
 const TiB = 1024 ** 4;
@@ -119,5 +122,63 @@ describe("Simple views", () => {
     expect(within(list).getByText("Fill unknown")).toBeInTheDocument();
     expect(await screen.findByRole("columnheader", { name: "Volumes" })).toBeInTheDocument();
     expect(screen.getByText("7")).toBeInTheDocument();
+  });
+});
+
+describe("Backends actions", () => {
+  beforeEach(() => {
+    stubFetch();
+    vi.spyOn(http, "get").mockImplementation(route as never);
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    useUi.setState({ roleLevel: 0 });
+  });
+
+  it("discovers the chosen backend and removes it after confirmation", async () => {
+    useUi.setState({ roleLevel: ROLE_ADMIN });
+    const send = vi.spyOn(http, "request").mockResolvedValue({ data: {} } as never);
+    renderView(
+      <>
+        <Backends />
+        <ConfirmHost />
+      </>,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Discover bkd_ceph_lab" }));
+    await waitFor(() =>
+      expect(send).toHaveBeenCalledWith({ method: "post", url: "/backends/bkd_ceph_lab/discover", data: null }),
+    );
+    // The summary lists 7 volumes, so removal has to purge their inventory rows.
+    await screen.findByText("7");
+    fireEvent.click(screen.getByRole("button", { name: "Remove backend bkd_ceph_lab" }));
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    await waitFor(() =>
+      expect(send).toHaveBeenCalledWith({ method: "delete", url: "/backends/bkd_ceph_lab?purge=true", data: null }),
+    );
+  });
+
+  it("adds a backend", async () => {
+    useUi.setState({ roleLevel: ROLE_ADMIN });
+    const send = vi.spyOn(http, "request").mockResolvedValue({ data: {} } as never);
+    renderView(<Backends />);
+    fireEvent.click(await screen.findByRole("button", { name: "Add backend" }));
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "lab2" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    await waitFor(() =>
+      expect(send).toHaveBeenCalledWith({
+        method: "post",
+        url: "/backends",
+        data: { name: "lab2", backend_type: "ceph", mode: "external" },
+      }),
+    );
+  });
+
+  it("offers a viewer no actions", async () => {
+    useUi.setState({ roleLevel: ROLE_VIEWER });
+    renderView(<Backends />);
+    await screen.findByRole("columnheader", { name: "Volumes" });
+    expect(screen.queryByRole("button", { name: "Add backend" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Discover bkd_ceph_lab" })).not.toBeInTheDocument();
   });
 });

@@ -120,7 +120,7 @@ Unified activity feed (audit + jobs + alerts). Optional `?limit=`.
 ## Backends
 
 ### `GET /api/atlas/v1/backends`
-List registered backends. Operator role. A tenant-confined operator sees only the backends holding its own volumes; a tenant viewer is refused. `connection_ref` is returned to admins only (other roles see `null`). `GET /backends/summary` (per-backend counts and capacity) is refused to any tenant-confined actor.
+List registered backends. Operator role. A tenant-confined operator sees only the backends holding its own volumes; a tenant viewer is refused. `connection_ref` is returned to admins only (other roles see `null`). `GET /backends/summary` (per-backend counts and capacity) is refused to any tenant-confined actor. Its `driver_loaded` says whether this gateway currently runs that backend (a row outlives a backend that was turned off).
 ```json
 [{ "id": "bkd_ceph_lab", "name": "zyvor-ceph-lab", "backend_type": "ceph",
    "mode": "managed_rook", "status": "active",

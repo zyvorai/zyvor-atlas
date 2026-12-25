@@ -391,3 +391,37 @@ async fn a_tenant_needs_a_grant_for_the_namespace() {
     let c = e.cluster.lock().unwrap();
     assert!(c.groups.is_empty() && c.selectors.is_empty());
 }
+
+#[tokio::test]
+async fn schedules_are_validated_listed_and_deleted_per_tenant() {
+    let e = Env::new().await;
+    let url = "/volume-group-snapshot-schedules";
+    let mut body = request("nightly");
+    body["interval_secs"] = json!(3600);
+    body["keep"] = json!(7);
+    let post = |tenant, body: Value| e.send(Method::POST, url, "operator", tenant, Some(body));
+
+    assert_eq!(post("tenant-a", body.clone()).await.0, 403);
+    let mut often = body.clone();
+    often["interval_secs"] = json!(1);
+    assert_eq!(post("global", often).await.0, 400);
+    let mut nothing = body.clone();
+    nothing["match_labels"] = json!({ "group": "none" });
+    assert_eq!(post("global", nothing).await.0, 400);
+
+    let (status, made) = post("global", body).await;
+    assert_eq!(status, 201, "{made}");
+    assert_eq!(made["keep"], 7);
+    assert_eq!(made["class"], "zyvor-rbd-groupsnapclass");
+    // Creating a schedule takes no snapshot.
+    assert!(e.cluster.lock().unwrap().groups.is_empty());
+
+    let get = |tenant| e.send(Method::GET, url, "operator", tenant, None);
+    assert_eq!(get("global").await.1[0]["id"], made["id"]);
+    assert_eq!(get("tenant-a").await.1, json!([]));
+    let one = format!("{url}/{}", made["id"].as_str().unwrap());
+    let delete = |tenant| e.send(Method::DELETE, &one, "operator", tenant, None);
+    assert_eq!(delete("tenant-a").await.0, 404);
+    assert_eq!(delete("global").await.0, 204);
+    assert_eq!(delete("global").await.0, 404);
+}

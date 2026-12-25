@@ -78,9 +78,16 @@ pub(crate) async fn backends_summary(
     Extension(actor): Extension<Actor>,
 ) -> AppResult<Json<Value>> {
     super::util::require_platform(&s, &actor, "list fleet-wide backend capacity")?;
-    Ok(Json(json!(
-        atlas_inventory::backend_breakdown(&s.pool).await?
-    )))
+    let mut backends = atlas_inventory::backend_breakdown(&s.pool).await?;
+    for row in &mut backends {
+        // A row outlives its driver (the backend was enabled once, then turned off), so the
+        // console needs to know which backends this process can actually ask.
+        let loaded = row["backend_id"]
+            .as_str()
+            .is_some_and(|id| s.drivers.get(id).is_some());
+        row["driver_loaded"] = json!(loaded);
+    }
+    Ok(Json(json!(backends)))
 }
 
 #[derive(Debug, Deserialize)]

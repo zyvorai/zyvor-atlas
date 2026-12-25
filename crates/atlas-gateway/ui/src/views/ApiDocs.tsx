@@ -51,6 +51,7 @@ const SECTIONS: { title: string; items: DocsRow[] }[] = [
     items: [
       { method: "POST", path: "/api/atlas/v1/buckets", note: "Create bucket (backend_id; Ceph RGW default) → job" },
       { method: "DELETE", path: "/api/atlas/v1/buckets/{id}", note: "Delete bucket (must be empty) → job" },
+      { method: "POST", path: "/api/atlas/v1/backup-targets", note: "Register an external S3 backup target (platform admin)" },
       { method: "POST", path: "/api/atlas/v1/buckets/{id}/objects/upload-url", note: "Presigned PUT (browser → RGW)" },
       { method: "POST", path: "/api/atlas/v1/databridge/object", note: "Bucket-to-bucket migration (explicit source/dest endpoint + secret_ref)" },
     ],

@@ -14,12 +14,14 @@ fake-first tested + CI-green; where a capability needs real infra to fully verif
   heartbeats). Only an unreadable database fails `/readyz` (503, depool); a failed driver probe
   answers 200 `"status":"degraded"`, so alert on that field, not on the status code. Wire k8s livenessProbe→`/livez`, readinessProbe→`/readyz`.
 - **Self-state backup**: `ATLAS_STATE_BACKUP_SECS` + `_ENDPOINT`/`_BUCKET`/`_ACCESS_KEY`/`_SECRET_KEY`
-  (`_KEEP`, default 24) → `VACUUM INTO` snapshots of the control-plane DB to S3/RGW. Off by default.
+  (`_KEEP`, default 24) → snapshots of the control-plane DB (`VACUUM INTO` on SQLite,
+  `pg_dump` on Postgres) to S3/RGW. Off by default. A failed backup raises a critical alert, resolved
+  by the next successful one.
 - **HA**: a DB leader lease (`leader_lease`) gates the periodic workers so only one replica schedules.
   Single-replica SQLite always wins; **true multi-replica needs Postgres** (`ATLAS_DATABASE_URL`).
   The job engine is already a **durable DB queue** (poller + atomic claim + stale reclaim) — see
-  [HA.md](HA.md). Postgres URLs are refused at connect until the sqlx port lands; lab compose is at
-  `deploy/postgres/`.
+  [HA.md](HA.md). A `postgres://` URL selects Postgres and
+  its own migrations (`migrations-postgres/`); lab compose is at `deploy/postgres/`.
 
 ## Alerting (operator)
 Rules: cluster health, pool near-full (75/85%), OSD down, capacity forecast, OSD latency, recovery,
@@ -40,6 +42,7 @@ Rules: cluster health, pool near-full (75/85%), OSD down, capacity forecast, OSD
   way — verified live: a `bucket.create` quota-set step stuck `running` was freed by cancel before
   the timeout fix landed; `ceph`/`rbd` calls have no equivalent bound and still need this endpoint.
 - **OSD ops** `POST /osds/{id}/out|in|reweight?weight=` (`ceph osd …`). *Real Ceph.*
+- **Failed disk** guided replacement: [OSD_REPLACEMENT.md](OSD_REPLACEMENT.md).
 - **Safe to stop?** `GET /osds/ok-to-stop?ids=0,1` wraps `ceph osd ok-to-stop` so a node can be checked before
   it is taken down for maintenance. Read-only; a "no" is a normal answer with Ceph's PG counts. The answer is
   Ceph's own and was checked only against the fixture driver, not a live cluster.
@@ -109,6 +112,9 @@ revoked since the backup.
   On a host deployed with `deploy-remote.sh`, run it there from `~/.deployment/atlas`, and keep the
   file outside that directory (the next deploy deletes what it does not know).
 - **Postgres**: `pg_dump --format=custom --file atlas-pre-upgrade.dump "$ATLAS_DATABASE_URL"`.
+  Use a `pg_dump`/`pg_restore` of your server's major version: a dump from a newer client may not
+  restore into an older server. The gateway images carry version 18 ([HA.md](HA.md#pg_dump-in-the-images)),
+  which also matters for restoring a self-state backup.
 
 The optional self-state backup (`ATLAS_STATE_BACKUP_*`) also works if one of its objects predates
 the upgrade: for SQLite, save it as `atlas.db` and wrap it with `tar -cf backup.tar atlas.db`.
