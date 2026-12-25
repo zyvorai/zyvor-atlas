@@ -88,7 +88,7 @@ export default function Schedules() {
           // Bucket/Mode only matter for backup schedules — hide them for snapshot schedules.
           ...(vals.kind === "backup" ? [
             { name: "bucket_id", label: "Bucket (backup only)", options: [{ value: "", label: "—" }, ...(buckets || []).filter((b) => b.state === "bound").map((b) => ({ value: b.id, label: b.bucket_name || b.id }))] },
-            { name: "mode", label: "Mode (backup)", options: [{ value: "data", label: "data (full copy)" }, { value: "manifest", label: "manifest (metadata only, no data)" }] },
+            { name: "mode", label: "Mode (backup)", options: [{ value: "data", label: "data (full copy)" }, { value: "incremental", label: "incremental (changes only)" }, { value: "manifest", label: "manifest (metadata only, no data)" }] },
           ] : []),
         ]}
         onSubmit={(v) => submit("post", `/volumes/${v.volume_id}/schedule`, {

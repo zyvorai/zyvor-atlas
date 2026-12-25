@@ -490,6 +490,9 @@ pub struct BackupRecord {
     pub checksum: Option<String>,
     pub state: String,
     pub created_at: Option<String>,
+    /// The backup this incremental applies on top of; `None` for full and manifest-only ones.
+    #[serde(default)]
+    pub parent_id: Option<String>,
 }
 
 /// An alert record (PDF §15.2).

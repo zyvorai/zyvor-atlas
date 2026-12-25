@@ -46,7 +46,7 @@ pub(crate) struct ScheduleBody {
     /// Target bucket id (required for backup schedules).
     #[serde(default)]
     bucket_id: Option<String>,
-    /// Backup mode ("data" default, or "manifest"); ignored for snapshot schedules.
+    /// Backup mode ("data" default, "incremental" or "manifest"); ignored for snapshot schedules.
     #[serde(default)]
     mode: Option<String>,
 }

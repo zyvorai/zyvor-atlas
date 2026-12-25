@@ -10,6 +10,7 @@ use super::helpers::{
     build_s3_target, ensure_own_pvc, poll_configmap, poll_pvc_phase, poll_snapshot_ready,
     provision_from_snapshot, read_backup_manifest, require_k8s, sha256_hex,
 };
+use crate::backup_chain::{self, CephImage};
 use crate::spec::JobSpec;
 
 /// Destination S3 endpoint for generic object jobs (self-test, BYO S3).
@@ -73,18 +74,27 @@ pub(crate) async fn dispatch_object(
 
             // 2a. Data restore: create an empty PVC and apply the RBD diff from S3.
             if mode == "data" {
-                let data_object = manifest
-                    .pointer("/data/data_object")
-                    .and_then(|v| v.as_str())
-                    .ok_or_else(|| {
-                        anyhow!("backup {backup_id} has no data object (not a data-mode backup)")
-                    })?
-                    .to_string();
-                let data_checksum = manifest
-                    .pointer("/data/data_checksum")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default()
-                    .to_string();
+                if manifest.pointer("/data/data_object").is_none() {
+                    anyhow::bail!("backup {backup_id} has no data object (not a data-mode backup)");
+                }
+                let s3 = build_s3_target(
+                    &k8s,
+                    &bucket_namespace,
+                    &bucket_secret_ref,
+                    &bucket_endpoint,
+                    &bucket_region,
+                    &bucket_name,
+                )
+                .await?;
+                // An incremental needs its whole chain back to the full backup. That is resolved
+                // and verified before anything is provisioned.
+                let links = if manifest.pointer("/data/parent/manifest_key").is_some() {
+                    backup_chain::load_chain(&s3, &object_key, &expected_checksum)
+                        .await
+                        .with_context(|| format!("backup {backup_id} chain is not restorable"))?
+                } else {
+                    vec![backup_chain::Link::from_manifest(&manifest)?]
+                };
 
                 let mut labels = std::collections::BTreeMap::new();
                 labels.insert("zyvor.dev/volume-id".to_string(), new_volume_id.clone());
@@ -112,45 +122,15 @@ pub(crate) async fn dispatch_object(
                     .await?
                     .ok_or_else(|| anyhow!("could not resolve RBD image for restored PVC"))?;
 
-                // Stream the S3 data object straight into `rbd import-diff` — no in-memory buffer.
-                let s3 = build_s3_target(
-                    &k8s,
-                    &bucket_namespace,
-                    &bucket_secret_ref,
-                    &bucket_endpoint,
-                    &bucket_region,
-                    &bucket_name,
-                )
-                .await?;
-                let mut child = atlas_driver_ceph::rbd_import_diff_child(&pool_name, &image)
-                    .map_err(|e| anyhow!("{e}"))?;
-                let stdin = child
-                    .stdin
-                    .take()
-                    .ok_or_else(|| anyhow!("rbd import-diff: no stdin"))?;
-                let dl = s3.get_object_streaming(&data_object, stdin).await;
-                let (imported_bytes, streamed_checksum) = match dl {
-                    Ok(v) => v,
-                    Err(e) => {
-                        let _ = child.kill().await;
-                        return Err(e.context(format!("stream backup data {data_object}")));
-                    }
+                let target = CephImage {
+                    pool: pool_name.clone(),
+                    image: image.clone(),
                 };
-                // `stdin` was moved into get_object_streaming and dropped there, closing the pipe.
-                let status = child.wait().await.context("wait for rbd import-diff")?;
-                if !status.success() {
-                    let mut err = String::new();
-                    if let Some(mut se) = child.stderr.take() {
-                        use tokio::io::AsyncReadExt;
-                        let _ = se.read_to_string(&mut err).await;
-                    }
-                    anyhow::bail!("rbd import-diff into {pool_name}/{image}: {}", err.trim());
-                }
-                let data_verified = streamed_checksum == data_checksum;
+                let (imported_bytes, data_verified) =
+                    backup_chain::apply_chain(&target, &s3, &links).await?;
                 if !data_verified {
                     tracing::warn!("backup {backup_id} data checksum mismatch");
                 }
-                let imported_bytes = imported_bytes as usize;
 
                 let vol = StorageVolume {
                     id: new_volume_id.clone(),
@@ -172,6 +152,7 @@ pub(crate) async fn dispatch_object(
                     "volume_id": new_volume_id, "from_backup": backup_id, "mode": "data",
                     "manifest_verified": manifest_verified, "data_verified": data_verified,
                     "imported_bytes": imported_bytes, "rbd": format!("{pool_name}/{image}"),
+                    "chain_length": links.len(),
                     "pvc": format!("{namespace}/{new_name}"), "bound": true
                 }));
             }
@@ -235,6 +216,13 @@ pub(crate) async fn dispatch_object(
                 access,
                 secret_key,
             )?;
+            // A parent an incremental builds on is never removed, whoever asked.
+            if !atlas_inventory::backups::claim_delete(pool, &backup_id).await? {
+                return Ok(serde_json::json!({
+                    "backup_id": backup_id, "deleted": false,
+                    "reason": "an incremental backup depends on it"
+                }));
+            }
             // Remove the S3 objects (idempotent).
             if let Err(e) = s3.delete_object(&manifest_key).await {
                 tracing::warn!("delete manifest {manifest_key}: {e:#}");
@@ -485,68 +473,33 @@ pub(crate) async fn dispatch_object(
                 secret_key,
             )?;
 
-            // 3. (data mode) export the RBD image data and upload it to S3.
+            // 3. (data modes) export the RBD image data, or what changed, and upload it to S3.
             let mut manifest: serde_json::Value =
                 serde_json::from_str(&manifest_json).unwrap_or_else(|_| serde_json::json!({}));
             let mut data_summary = serde_json::Value::Null;
-            if mode == "data" {
-                // Stream `rbd export-diff` straight into an S3 multipart upload — no in-memory cap.
-                const PART_SIZE: usize = 16 * 1024 * 1024;
+            let has_data = mode == "data" || mode == "incremental";
+            if has_data {
                 let (pool_name, image) = k8s
                     .resolve_rbd(&volume_namespace, &pvc_name)
                     .await?
                     .ok_or_else(|| {
                         anyhow!("could not resolve RBD image for {volume_namespace}/{pvc_name}")
                     })?;
-                let rbd_snap = format!("atlasbkp-{}", &backup_id[4..]);
-                // Idempotent retry: skip re-creating the snapshot if a prior attempt already made
-                // it (e.g. the upload below failed after this succeeded) — `rbd snap create`
-                // errors on a name that already exists.
-                let existing_snaps = atlas_driver_ceph::rbd_snap_list(&pool_name, &image)
-                    .await
-                    .unwrap_or_default();
-                if !existing_snaps.iter().any(|s| s == &rbd_snap) {
-                    atlas_driver_ceph::rbd_snap_create(&pool_name, &image, &rbd_snap)
-                        .await
-                        .with_context(|| format!("rbd snap {pool_name}/{image}@{rbd_snap}"))?;
-                }
-                let data_key = format!("{object_key}.rbd-diff");
-                let mut child =
-                    atlas_driver_ceph::rbd_export_diff_child(&pool_name, &image, &rbd_snap)
-                        .map_err(|e| anyhow!("{e}"))?;
-                let stdout = child
-                    .stdout
-                    .take()
-                    .ok_or_else(|| anyhow!("rbd export-diff: no stdout"))?;
-                let upload = s3
-                    .put_multipart_streaming(&data_key, PART_SIZE, stdout)
-                    .await;
-                let (data_bytes, data_checksum) = match upload {
-                    Ok(v) => v,
-                    Err(e) => {
-                        let _ = child.kill().await;
-                        return Err(e.context(format!("stream backup data {data_key}")));
-                    }
+                let source = CephImage {
+                    pool: pool_name,
+                    image,
                 };
-                let status = child.wait().await.context("wait for rbd export-diff")?;
-                if !status.success() {
-                    let mut err = String::new();
-                    if let Some(mut se) = child.stderr.take() {
-                        use tokio::io::AsyncReadExt;
-                        let _ = se.read_to_string(&mut err).await;
-                    }
-                    anyhow::bail!(
-                        "rbd export-diff {pool_name}/{image}@{rbd_snap}: {}",
-                        err.trim()
-                    );
-                }
-                data_summary = serde_json::json!({
-                    "data_object": data_key, "data_bytes": data_bytes,
-                    "data_checksum": data_checksum, "format": "rbd-export-diff",
-                    "rbd": format!("{pool_name}/{image}@{rbd_snap}")
-                });
+                data_summary = backup_chain::write_data(
+                    pool,
+                    &source,
+                    &s3,
+                    &backup_id,
+                    &object_key,
+                    (mode == "incremental").then(backup_chain::max_incrementals),
+                )
+                .await?;
+                manifest["format"] = data_summary["format"].clone();
                 manifest["data"] = data_summary.clone();
-                manifest["format"] = serde_json::json!("rbd-export-diff");
             }
 
             // 4. write the manifest object to RGW, then read it back to verify.
@@ -560,19 +513,16 @@ pub(crate) async fn dispatch_object(
             // the manifest's embedded data.data_checksum field, which create_restore already
             // checks separately (its "data_verified" result) — nothing needs it here too.
             let checksum = sha256_hex(&manifest_bytes);
-            s3.put_object(&object_key, manifest_bytes.clone())
-                .await
-                .with_context(|| format!("PUT backup manifest {object_key}"))?;
+            if let Err(e) = s3.put_object(&object_key, manifest_bytes.clone()).await {
+                atlas_inventory::backups::release_parent(pool, &backup_id).await?;
+                return Err(e.context(format!("PUT backup manifest {object_key}")));
+            }
             let verified =
                 matches!(s3.get_object(&object_key).await, Ok(got) if got == manifest_bytes);
             // The row was inserted with format="manifest-v1" regardless of mode; reflect the real
             // format now that we know whether data was actually streamed, so the UI can tell
-            // manifest-only backups apart from full rbd-export-diff ones.
-            let format = if mode == "data" {
-                Some("rbd-export-diff")
-            } else {
-                None
-            };
+            // manifest-only, full and incremental backups apart.
+            let format = data_summary["format"].as_str();
             atlas_inventory::backups::set_state(
                 pool,
                 &backup_id,

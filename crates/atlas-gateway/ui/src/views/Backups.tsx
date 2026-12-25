@@ -163,6 +163,7 @@ export default function Backups() {
             label: "Mode",
             options: [
               { value: "data", label: "data (full copy)" },
+              { value: "incremental", label: "incremental (changes only)" },
               { value: "manifest", label: "manifest (metadata only, no data)" },
             ],
           },

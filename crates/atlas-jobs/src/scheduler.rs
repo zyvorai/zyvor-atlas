@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{anyhow, Result};
+use atlas_api_types::BackupRecord;
 use sqlx::AnyPool;
 
 use crate::engine::JobEngine;
@@ -277,6 +278,17 @@ pub fn prune_from<'a>(states: impl Iterator<Item = &'a str>, keep: i64) -> Optio
         .map(|(index, _)| index + 1)
 }
 
+/// The backups count-based retention may delete: those [`prune_from`] selects, except any that a
+/// kept incremental depends on. `all` is every backup of the volume, newest first. Children come
+/// before their parents.
+pub fn prunable_beyond_keep(all: &[BackupRecord], keep: i64) -> Vec<&BackupRecord> {
+    let Some(first_old) = prune_from(all.iter().map(|b| b.state.as_str()), keep) else {
+        return Vec::new();
+    };
+    let candidates = all[first_old..].iter().map(|b| b.id.clone()).collect();
+    atlas_inventory::backups::prunable(all, &candidates)
+}
+
 /// Delete the volume's backups older than its newest `keep` successful ones (enqueues
 /// backup-delete jobs).
 async fn prune_scheduled_backups(pool: &AnyPool, jobs: &JobEngine, volume_id: &str, keep: i64) {
@@ -287,10 +299,7 @@ async fn prune_scheduled_backups(pool: &AnyPool, jobs: &JobEngine, volume_id: &s
         Ok(a) => a,
         Err(_) => return,
     };
-    let Some(first_old) = prune_from(all.iter().map(|b| b.state.as_str()), keep) else {
-        return;
-    };
-    for old in all.into_iter().skip(first_old) {
+    for old in prunable_beyond_keep(&all, keep) {
         let bucket = match atlas_inventory::buckets::get_bucket(pool, &old.bucket_id).await {
             Ok(Some(b)) if b.state == "bound" => b,
             _ => continue,
@@ -330,7 +339,35 @@ async fn prune_scheduled_backups(pool: &AnyPool, jobs: &JobEngine, volume_id: &s
 
 #[cfg(test)]
 mod prune_tests {
-    use super::prune_from;
+    use super::{prunable_beyond_keep, prune_from, BackupRecord};
+
+    #[test]
+    fn keep_count_spares_the_parents_of_a_kept_incremental() {
+        let backup = |id: &str, parent: Option<&str>| BackupRecord {
+            id: id.into(),
+            tenant_id: "t".into(),
+            volume_id: "v".into(),
+            snapshot_id: None,
+            bucket_id: "b".into(),
+            object_key: id.into(),
+            format: "rbd-export-diff".into(),
+            checksum: None,
+            state: "verified".into(),
+            created_at: None,
+            parent_id: parent.map(Into::into),
+        };
+        // Newest first.
+        let all = [
+            backup("i1", Some("f2")),
+            backup("f2", None),
+            backup("f1", None),
+        ];
+        let pruned: Vec<_> = prunable_beyond_keep(&all, 1)
+            .iter()
+            .map(|b| b.id.as_str())
+            .collect();
+        assert_eq!(pruned, ["f1"]);
+    }
 
     fn pruned<'a>(states: &[&'a str], keep: i64) -> Vec<&'a str> {
         match prune_from(states.iter().copied(), keep) {

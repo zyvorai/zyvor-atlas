@@ -845,6 +845,28 @@ pub fn rbd_export_diff_child(
         .map_err(|e| DriverError::Unreachable(format!("failed to spawn `rbd`: {e}")))
 }
 
+/// Like [`rbd_export_diff_child`], but with `from` only the changes since that older snapshot.
+/// `--no-progress` keeps stderr small enough to read after stdout.
+pub fn rbd_export_diff_from_child(
+    pool: &str,
+    image: &str,
+    from: Option<&str>,
+    snap: &str,
+) -> Result<tokio::process::Child, DriverError> {
+    let spec = format!("{pool}/{image}@{snap}");
+    let mut command = cmd("rbd");
+    command.args(["export-diff", "--no-progress"]);
+    if let Some(from) = from {
+        command.args(["--from-snap", from]);
+    }
+    command
+        .args([&spec, "-"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| DriverError::Unreachable(format!("failed to spawn `rbd`: {e}")))
+}
+
 /// Spawn `rbd export-diff pool/image -` of the image head (no snapshot), stdout piped. Read-only;
 /// the caller reads at most what it needs and then kills the child.
 /// `prefix` is the external-cluster `--conf` / `--keyring` / `--mon-host` / `--name` argv.
@@ -901,7 +923,7 @@ pub fn rbd_import_diff_child(
 ) -> Result<tokio::process::Child, DriverError> {
     let spec = format!("{pool}/{image}");
     cmd("rbd")
-        .args(["import-diff", "-", &spec])
+        .args(["import-diff", "--no-progress", "-", &spec])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
