@@ -29,8 +29,11 @@ const MAX_FROZEN_SECONDS: u64 = 300;
 const LEASE_SECONDS: i64 = 30;
 const RENEW_INTERVAL: Duration = Duration::from_secs(10);
 const SWEEP_INTERVAL: Duration = Duration::from_secs(10);
-/// Takeovers before a post hook that keeps failing is given up on.
-const MAX_ATTEMPTS: i64 = 30;
+/// Takeovers after which a post hook that keeps failing is reported as stuck. It is never dropped:
+/// dropping it could leave the application frozen for good.
+const STUCK_ATTEMPTS: i64 = 30;
+/// An audit write may not hold up a thaw: the database can be the thing that is stalled.
+const AUDIT_TIMEOUT: Duration = Duration::from_secs(2);
 
 fn default_timeout() -> u64 {
     DEFAULT_TIMEOUT_SECONDS
@@ -189,7 +192,7 @@ fn heartbeat(pool: AnyPool, namespace: String, owner: String) -> Heartbeat {
 }
 
 async fn audit(pool: &AnyPool, run: &HookRun, status: &str, detail: Value) {
-    if let Err(e) = atlas_inventory::audit::record(
+    let write = atlas_inventory::audit::record(
         pool,
         Some(&run.tenant_id),
         &run.actor_id,
@@ -199,10 +202,11 @@ async fn audit(pool: &AnyPool, run: &HookRun, status: &str, detail: Value) {
         status,
         Some(detail),
         None,
-    )
-    .await
-    {
-        tracing::warn!("audit hook of {}: {e}", run.recovery_point_id);
+    );
+    match tokio::time::timeout(AUDIT_TIMEOUT, write).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(e)) => tracing::warn!("audit hook of {}: {e}", run.recovery_point_id),
+        Err(_) => tracing::warn!("audit hook of {}: timed out", run.recovery_point_id),
     }
 }
 
@@ -231,7 +235,7 @@ async fn execute<E: HookExec>(
     )
     .await
     .unwrap_or_else(|_| {
-        Err(ExecError::Failed(format!(
+        Err(ExecError::Unknown(format!(
             "timed out after {}s",
             target.timeout_seconds
         )))
@@ -282,6 +286,9 @@ async fn save_targets(pool: &AnyPool, run: &HookRun, targets: &[Target]) -> Resu
 /// Pre hooks, then `work` (which cuts the snapshots), then post hooks whatever happened. `Ok` means
 /// every hook succeeded and `work` finished within `max_frozen` of the first pre hook.
 ///
+/// A pre hook that was cut off, or ended without an exit status, may still freeze after its post
+/// hook ran. Its run is then kept, and the sweeper runs the post hook once more later.
+///
 /// `run` must already be claimed. On success, and after a failure whose post hooks all ran, the
 /// caller releases it once it has recorded the outcome; otherwise the sweeper retries the rest.
 pub(super) async fn run_hooked<E, F>(
@@ -296,8 +303,10 @@ where
     E: HookExec,
     F: Future<Output = Result<(), String>> + Send,
 {
-    let _heartbeat = heartbeat(pool.clone(), run.namespace.clone(), run.owner.clone());
+    let heartbeat = heartbeat(pool.clone(), run.namespace.clone(), run.owner.clone());
     let mut attempted = 0;
+    // The pre hook that was started and has not reported how it ended.
+    let mut unsettled: Option<usize> = None;
     let frozen = async {
         for (i, t) in targets.iter().enumerate() {
             // Journal first: a pre hook that dies half way still needs its post hook.
@@ -305,9 +314,12 @@ where
                 return Err("the hook run was taken over".to_string());
             }
             attempted = i + 1;
-            execute(pool, exec, run, t, "pre")
-                .await
-                .map_err(|e| format!("pre hook {} in pod {}: {e}", t.hook, t.pod))?;
+            unsettled = Some(i);
+            let ran = execute(pool, exec, run, t, "pre").await;
+            if !matches!(ran, Err(ExecError::Unknown(_))) {
+                unsettled = None;
+            }
+            ran.map_err(|e| format!("pre hook {} in pod {}: {e}", t.hook, t.pod))?;
         }
         work.await
     };
@@ -320,66 +332,95 @@ where
             ))
         });
 
-    let (left, errors) = thaw(pool, exec, run, &targets[..attempted]).await;
+    let (mut left, errors) = thaw(pool, exec, run, &targets[..attempted]).await;
+    let late = unsettled.map(|i| &targets[i]);
+    if let Some(t) = late {
+        if !left.contains(t) {
+            left.push(t.clone());
+        }
+    }
     // A run that was taken over may have been thawed before the snapshots were cut.
     let owned = save_targets(pool, run, &left).await.unwrap_or(false);
     if !owned && result.is_ok() {
         result = Err("the hook run was taken over while the snapshots were cut".into());
     }
-    if !errors.is_empty() {
-        let mut all: Vec<String> = result.err().into_iter().collect();
-        all.extend(errors);
-        // Let the sweeper retry as soon as it next looks.
-        if let Err(e) = catalog::renew_hook_run(pool, &run.namespace, &run.owner, 0).await {
+    // Stop renewing before the lease is set to when the sweeper should next act.
+    drop(heartbeat);
+    let next = if !errors.is_empty() {
+        Some(0)
+    } else {
+        late.map(|t| now() + (t.timeout_seconds as i64).max(LEASE_SECONDS))
+    };
+    if let Some(at) = next {
+        if let Err(e) = catalog::renew_hook_run(pool, &run.namespace, &run.owner, at).await {
             tracing::warn!("release hook lease of {}: {e}", run.namespace);
         }
-        return Err(all.join("; "));
     }
-    result
+    if errors.is_empty() {
+        return result;
+    }
+    let mut all: Vec<String> = result.err().into_iter().collect();
+    all.extend(errors);
+    Err(all.join("; "))
 }
 
-/// Finish the runs nobody is working on: the gateway stopped, or a post hook failed.
+/// Finish the runs nobody is working on: the gateway stopped, or a post hook failed. One run that
+/// cannot be handled does not stop the others.
 pub(super) async fn sweep<E: HookExec>(pool: &AnyPool, exec: &E) -> anyhow::Result<()> {
     for expired in catalog::expired_hook_runs(pool, now()).await? {
-        let owner = uuid::Uuid::new_v4().simple().to_string();
-        let lease = now() + LEASE_SECONDS;
-        if !catalog::take_over_hook_run(pool, &expired, &owner, now(), lease).await? {
-            continue;
-        }
-        let run = HookRun {
-            owner,
-            lease_until: lease,
-            attempts: expired.attempts + 1,
-            ..expired
-        };
-        let _heartbeat = heartbeat(pool.clone(), run.namespace.clone(), run.owner.clone());
-        let targets: Vec<Target> = serde_json::from_str(&run.targets)?;
-        let (left, errors) = thaw(pool, exec, &run, &targets).await;
-        fail_interrupted(pool, &run).await?;
-        if left.is_empty() {
-            catalog::release_hook_run(pool, &run.namespace, &run.owner).await?;
-        } else if run.attempts >= MAX_ATTEMPTS {
-            tracing::error!(
-                namespace = run.namespace,
-                "giving up on post hooks, check the application by hand: {}",
-                errors.join("; ")
-            );
-            audit(
-                pool,
-                &run,
-                "abandoned",
-                json!({ "namespace": run.namespace, "errors": errors }),
-            )
-            .await;
-            catalog::release_hook_run(pool, &run.namespace, &run.owner).await?;
-        } else {
-            save_targets(pool, &run, &left)
-                .await
-                .map_err(anyhow::Error::msg)?;
-            let retry = now() + (15 * run.attempts).min(600);
-            catalog::renew_hook_run(pool, &run.namespace, &run.owner, retry).await?;
+        let namespace = expired.namespace.clone();
+        if let Err(e) = sweep_run(pool, exec, expired).await {
+            tracing::warn!(namespace, "application hook recovery: {e:#}");
         }
     }
+    Ok(())
+}
+
+async fn sweep_run<E: HookExec>(pool: &AnyPool, exec: &E, expired: HookRun) -> anyhow::Result<()> {
+    let owner = uuid::Uuid::new_v4().simple().to_string();
+    let lease = now() + LEASE_SECONDS;
+    if !catalog::take_over_hook_run(pool, &expired, &owner, now(), lease).await? {
+        return Ok(());
+    }
+    let run = HookRun {
+        owner,
+        lease_until: lease,
+        attempts: expired.attempts + 1,
+        ..expired
+    };
+    let heartbeat = heartbeat(pool.clone(), run.namespace.clone(), run.owner.clone());
+    let targets: Vec<Target> = serde_json::from_str(&run.targets)?;
+    let (left, errors) = thaw(pool, exec, &run, &targets).await;
+    drop(heartbeat);
+    if let Err(e) = fail_interrupted(pool, &run).await {
+        tracing::warn!(
+            "mark recovery point {} failed: {e:#}",
+            run.recovery_point_id
+        );
+    }
+    if left.is_empty() {
+        catalog::release_hook_run(pool, &run.namespace, &run.owner).await?;
+        return Ok(());
+    }
+    if run.attempts == STUCK_ATTEMPTS {
+        tracing::error!(
+            namespace = run.namespace,
+            "post hooks keep failing, check the application by hand: {}",
+            errors.join("; ")
+        );
+        audit(
+            pool,
+            &run,
+            "stuck",
+            json!({ "namespace": run.namespace, "errors": errors }),
+        )
+        .await;
+    }
+    save_targets(pool, &run, &left)
+        .await
+        .map_err(anyhow::Error::msg)?;
+    let retry = now() + (15 * run.attempts).min(600);
+    catalog::renew_hook_run(pool, &run.namespace, &run.owner, retry).await?;
     Ok(())
 }
 
@@ -534,6 +575,62 @@ mod tests {
             .unwrap_err();
         assert!(error.contains("timed out"), "{error}");
         assert_eq!(fake.ran(), ["pre1", "post1"]);
+
+        // The command may still be running in the pod, so the run is kept and thawed again.
+        assert!(!catalog::claim_hook_run(&pool, &run).await.unwrap());
+        let later = Fake::default();
+        sweep(&pool, &later).await.unwrap();
+        assert!(later.ran().is_empty(), "not before the delay");
+        catalog::renew_hook_run(&pool, "shop", &run.owner, 0)
+            .await
+            .unwrap();
+        sweep(&pool, &later).await.unwrap();
+        assert_eq!(later.ran(), ["post1"]);
+        claimed(&pool).await;
+    }
+
+    #[tokio::test]
+    async fn a_pre_hook_cut_off_by_the_frozen_window_is_thawed_again() {
+        let (pool, _dir) = pool().await;
+        let run = claimed(&pool).await;
+        let fake = Fake {
+            hang: Some("pre2"),
+            ..Default::default()
+        };
+        let slow = Target {
+            timeout_seconds: 60,
+            ..target(2)
+        };
+        let targets = [target(1), slow];
+        let window = Duration::from_secs(3);
+        let error = run_hooked(&pool, &fake, &run, &targets, window, async { Ok(()) })
+            .await
+            .unwrap_err();
+        assert!(error.contains("max_frozen_seconds"), "{error}");
+        assert_eq!(fake.ran(), ["pre1", "pre2", "post2", "post1"]);
+        catalog::renew_hook_run(&pool, "shop", &run.owner, 0)
+            .await
+            .unwrap();
+        let later = Fake::default();
+        sweep(&pool, &later).await.unwrap();
+        assert_eq!(later.ran(), ["post2"]);
+    }
+
+    #[tokio::test]
+    async fn a_post_hook_that_keeps_failing_is_never_dropped() {
+        let (pool, _dir) = pool().await;
+        let mut run = new_run("shop", "arp_1", "global", "tester");
+        run.attempts = STUCK_ATTEMPTS + 5;
+        run.lease_until = 0;
+        run.targets = serde_json::to_string(&[target(1)]).unwrap();
+        assert!(catalog::claim_hook_run(&pool, &run).await.unwrap());
+        let fake = Fake {
+            fail: Some("post1"),
+            ..Default::default()
+        };
+        sweep(&pool, &fake).await.unwrap();
+        assert_eq!(fake.ran(), ["post1"]);
+        assert!(!catalog::claim_hook_run(&pool, &run).await.unwrap());
     }
 
     #[tokio::test]

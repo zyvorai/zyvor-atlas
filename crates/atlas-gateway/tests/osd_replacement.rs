@@ -225,3 +225,31 @@ async fn steps_run_in_order_with_their_phrases_until_a_new_disk_appears() {
     // The slot is free again.
     assert_eq!(api.start(2, "node02").await.0, 201);
 }
+
+#[tokio::test]
+async fn stop_commands_are_offered_and_destructive_steps_are_audited() {
+    let (addr, pool) = spawn_auth(SECRET).await;
+    let api = Api {
+        base: format!("http://{addr}/api/atlas/v1"),
+        token: token("admin", "global"),
+    };
+    let (_, r) = api.start(3, "node02").await;
+    let id = r["id"].as_str().unwrap();
+    assert_eq!(api.advance(id, "mark_out", "out osd.3").await, 200);
+    assert_eq!(api.advance(id, "drain", "").await, 200);
+    let (_, now) = api.get(&format!("/osd-replacements/{id}")).await;
+    assert_eq!(
+        now["next"]["commands"].as_array().unwrap().len(),
+        2,
+        "{now}"
+    );
+
+    let started: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM storage_audit_logs
+         WHERE action='ceph.osd.replace.mark_out' AND status='started'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(started, 1);
+}

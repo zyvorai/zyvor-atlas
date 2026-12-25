@@ -34,6 +34,11 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 - Usage of an RBD image with snapshots was taken from a single `rbd du` row, which counts only what was written since one snapshot, so "volume full" alerts under-reported or cleared. Such images are now measured with `rbd diff --whole-object` (one extra command per image with snapshots). Snapshot-only data is not counted.
 - A discovery pass whose `rbd du` failed overwrote `used_bytes` with null; it now keeps the last measured value. Not compiled or run.
+### Fixed (OSD replacement and snapshot hooks, from a pre-first-run audit) - behaviour change
+
+- OSD replacement: `mark_out` is refused while Ceph reports full, nearfull, backfillfull or `PG_AVAILABILITY` checks; a stray OSD or an empty OSD tree no longer reads as purged; Ceph calls have timeouts; a step runs on its own task so a disconnect cannot interrupt it unrecorded; `verify` compares the same host name it recorded; with a real driver, a missing Kubernetes connection or CephCluster is refused.
+- Snapshot hooks: a post hook that keeps failing is no longer abandoned after 30 attempts; a pre hook that timed out gets a second, later post hook; audit writes cannot delay a thaw; the documented `fsfreeze` post hook no longer fails on an unfrozen filesystem.
+- Not compiled, not tested, not run against a cluster.
 
 ### Changed (group snapshot setup is opt-in)
 
