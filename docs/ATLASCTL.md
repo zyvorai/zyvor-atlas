@@ -125,7 +125,8 @@ Ceph RGW buckets by default; see [RUSTFS.md](RUSTFS.md) for bring-your-own S3.
 | `atlasctl backups` | - | GET `/api/atlas/v1/backups` |
 | `atlasctl delete-backup` | `<id>` | DELETE `/api/atlas/v1/backups/{id}` |
 | `atlasctl backup-download` | `<id> [--what data\|manifest] (default manifest)` | GET `/api/atlas/v1/backups/{id}/download` (presigned URL) |
-| `atlasctl restore-backup` | `<backup_id> [--name N] [--mode snapshot\|data] (default snapshot)` | POST `/api/atlas/v1/restore-jobs` |
+| `atlasctl restore-backup` | `<backup_id> [--name N] [--mode snapshot\|data] [--namespace NS] [--size-bytes N]` (mode default: snapshot, or data for an imported backup) | POST `/api/atlas/v1/restore-jobs` |
+| `atlasctl import-backups` | `<bucket_id> [--dry-run]` | POST `/api/atlas/v1/backup-targets/{id}/import` |
 
 ## Ceph (live)
 

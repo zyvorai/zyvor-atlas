@@ -641,6 +641,36 @@ target appears in `GET /buckets` with `"external": true`, visible to its `tenant
   restored or deleted meanwhile, and are usable again after registering the same tenant, endpoint and
   bucket. Schedules that use the target fail, and alert, until then.
 
+### `POST /api/atlas/v1/backup-targets/{id}/import`
+Recreate backup records from what an external target holds, for disaster recovery: the Atlas database
+is lost, or a new Atlas is pointed at the same bucket. Platform admin only.
+```json
+{ "dry_run": false }
+// 200 → { bucket_id, dry_run, truncated,
+//         imported: [{ backup_id, volume_id, tenant_id, format, created_at, size_bytes, pvc, parent_id }],
+//         already_present: ["bkp_…"], skipped: [{ key, reason }] }
+```
+
+To recover: create the credentials Secret again, register the target (`POST /backup-targets`, same
+tenant, endpoint and bucket), import with `dry_run`, import, then restore with `POST /restore-jobs`.
+The restore needs a Ceph cluster attached to this Atlas, and the target namespace must exist.
+
+- It can be run again: a record that already exists is never changed. The call is synchronous; if it
+  is interrupted, run it again. One call reads at most 100000 objects (`truncated`).
+- Only **data backups** (full and incremental) are imported. They come back as `completed`, with no
+  snapshot, so only `mode: "data"` restores them. No volume or snapshot record is recreated.
+- **Not importable:** `manifest` mode backups (they hold no data), and an incremental whose chain is
+  incomplete. Ceph RGW buckets cannot be imported, only external targets.
+- Older data backups, whose manifests name no tenant or storage class, are imported: the tenant is
+  the target's (the volume's if Atlas still has it), and the size is read from the data object.
+- The bucket is treated as untrusted. A manifest must agree with the key it is stored at and name
+  only its own data object; a tenant's target yields only that tenant's backups; a backup is not
+  attached to another tenant's volume; creation times in the future are clamped. A `global` target
+  is the platform's own, and the tenant its manifests name is believed. Data is not read at import:
+  its checksum is verified during restore.
+- Imported records count in retention like any other, and `DELETE /backups/{id}` removes their
+  objects from the bucket.
+
 ### `POST /api/atlas/v1/backup-jobs`
 Snapshot a volume and write a backup manifest to a (bound) bucket over S3, verifying the write.
 ```json
@@ -679,9 +709,14 @@ manifest from RGW, then provisions a **new PVC from the backup's VolumeSnapshot*
 { "backup_id": "bkp_915f18cde6e7f0cf", "name": "restored-vol", "mode": "snapshot" }
 // 202 → resource: { volume_id, from_backup, namespace, pvc }
 ```
-`mode` (default `snapshot`) restores from the CSI VolumeSnapshot; `data` reconstructs the volume from
+`mode` (default `snapshot`, or `data` for an imported backup) restores from the CSI VolumeSnapshot; `data` reconstructs the volume from
 the RBD diff in S3 (creates an empty PVC → downloads + checksum-verifies the diff → `rbd import-diff`).
 `404` if the backup is unknown.
+
+A `data` restore reads only the bucket, so it works when the source snapshot or volume is gone.
+`namespace` overrides the source volume's; it is required for an imported backup, whose default
+`mode` is `data`. `size_bytes` (data mode) may be larger than the backed-up volume, and is required
+when Atlas does not know that size.
 
 ### `DELETE /api/atlas/v1/backups/{id}`
 Remove a backup: deletes its S3 manifest + `.rbd-diff` data objects (idempotent) and the RBD

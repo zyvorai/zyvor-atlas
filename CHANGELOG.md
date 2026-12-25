@@ -9,6 +9,17 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Added (import backups from an external target)
+
+- `POST /api/atlas/v1/backup-targets/{id}/import`, `atlasctl import-backups` and **Buckets > Import
+  backups** recreate the records of the data backups in an external target, so they can be restored
+  after the Atlas database is lost. Existing records are never changed. Backup manifests now also
+  record the tenant and the volume's name, size and storage class. `manifest` mode backups cannot be
+  imported. No migration. See `docs/API.md`.
+- A `data` restore no longer needs the source snapshot or volume. `POST /restore-jobs` accepts
+  `namespace` and `size_bytes`; `atlasctl restore-backup` no longer sends `mode` unless given.
+- Not compiled or run, and not tried against a real bucket or cluster.
+
 ### Changed (group snapshot setup is opt-in)
 
 - Snapshot setup no longer installs the VolumeGroupSnapshot CRDs or classes unless asked

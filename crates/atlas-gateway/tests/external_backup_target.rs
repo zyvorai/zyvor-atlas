@@ -242,3 +242,93 @@ async fn unregistering_keeps_the_catalogued_backups() {
         .unwrap()
         .is_some());
 }
+
+#[tokio::test]
+async fn importing_is_a_platform_operation_on_a_registered_external_target() {
+    let (addr, pool) = spawn_auth(SECRET).await;
+    let admin = token("admin", "global");
+    atlas_inventory::buckets::register_external(
+        &pool,
+        "bkt_ext",
+        "tenant-a",
+        "offsite",
+        "offsite-backups",
+        "https://10.1.2.3:9000",
+        "us-east-1",
+        "zyvor-system",
+        "offsite-s3",
+    )
+    .await
+    .unwrap();
+    let import = |t: String, id: &'static str| async move {
+        let path = format!("/backup-targets/{id}/import");
+        call(
+            addr,
+            &t,
+            Method::POST,
+            &path,
+            Some(json!({ "dry_run": true })),
+        )
+        .await
+    };
+
+    let (status, _) = import(token("operator", "tenant-a"), "bkt_ext").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = import(admin.clone(), "bkt_missing").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    // Everything passes, so the next step is the Secret, which needs a cluster.
+    let (status, body) = import(admin.clone(), "bkt_ext").await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+
+    atlas_inventory::buckets::set_unregistered(&pool, "bkt_ext")
+        .await
+        .unwrap();
+    let (status, _) = import(admin, "bkt_ext").await;
+    assert_eq!(status, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn an_imported_backup_restores_data_into_a_named_namespace() {
+    let (addr, pool) = spawn_auth(SECRET).await;
+    let admin = token("admin", "global");
+    register_row(&pool, "bkt_ext").await;
+    let record = atlas_api_types::BackupRecord {
+        id: "bkp_1".into(),
+        tenant_id: "tenant-a".into(),
+        volume_id: "vol_gone".into(),
+        snapshot_id: None,
+        bucket_id: "bkt_ext".into(),
+        object_key: "backups/vol_gone/bkp_1.manifest.json".into(),
+        format: "rbd-export-diff".into(),
+        checksum: Some("0".repeat(64)),
+        state: "completed".into(),
+        created_at: Some("2026-01-02T03:04:05.000Z".into()),
+        parent_id: None,
+    };
+    let manifest = json!({
+        "imported": true, "pvc": "kube-system/db", "volume": { "size_bytes": 1073741824 },
+    });
+    assert!(
+        atlas_inventory::backups::insert_imported(&pool, &record, &manifest)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !atlas_inventory::backups::insert_imported(&pool, &record, &json!({}))
+            .await
+            .unwrap()
+    );
+
+    let restore = |body: Value| call(addr, &admin, Method::POST, "/restore-jobs", Some(body));
+    // The manifest's namespace came out of a bucket, so it is never used unasked.
+    for body in [
+        json!({ "backup_id": "bkp_1" }),
+        json!({ "backup_id": "bkp_1", "mode": "snapshot", "namespace": "apps" }),
+        json!({ "backup_id": "bkp_1", "namespace": "apps", "size_bytes": 1024 }),
+    ] {
+        let (status, got) = restore(body.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {got}");
+    }
+    let (status, body) = restore(json!({ "backup_id": "bkp_1", "namespace": "apps" })).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+}
