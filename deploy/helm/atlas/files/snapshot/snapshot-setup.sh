@@ -13,8 +13,10 @@
 #   RBD_CLASS            class name for Ceph RBD (default zyvor-rbd-snapclass, what Atlas asks for)
 #   CEPHFS_CLASS         class name for CephFS (default zyvor-cephfs-snapclass)
 #   NATIVE_CLASS         class name for native.atlas.zyvor.ai; empty skips it
-#   GROUP_SNAPSHOTS      auto (default) | skip: no VolumeGroupSnapshot CRDs or classes, and a controller
-#                        installed here runs with the feature off
+#   GROUP_SNAPSHOTS      skip (default) | auto: opt in to VolumeGroupSnapshot CRDs and classes. Rook turns
+#                        group snapshots on in its CSI sidecars once the CRDs exist, and a sidecar older
+#                        than them then stops handling every snapshot. With skip, a controller installed
+#                        here runs with the feature off
 #   RBD_GROUP_CLASS      group class for Ceph RBD (default zyvor-rbd-groupsnapclass)
 #   CEPHFS_GROUP_CLASS   group class for CephFS (default zyvor-cephfs-groupsnapclass)
 #   RBD_GROUP_POOL       RBD pool of the group class; empty takes the one the StorageClasses name
@@ -28,7 +30,7 @@ ROOK_NAMESPACE="${ROOK_NAMESPACE:-}"
 RBD_CLASS="${RBD_CLASS:-zyvor-rbd-snapclass}"
 CEPHFS_CLASS="${CEPHFS_CLASS:-zyvor-cephfs-snapclass}"
 NATIVE_CLASS="${NATIVE_CLASS:-}"
-GROUPS_MODE="${GROUP_SNAPSHOTS:-auto}"
+GROUPS_MODE="${GROUP_SNAPSHOTS:-skip}"
 RBD_GROUP_CLASS="${RBD_GROUP_CLASS:-zyvor-rbd-groupsnapclass}"
 CEPHFS_GROUP_CLASS="${CEPHFS_GROUP_CLASS:-zyvor-cephfs-groupsnapclass}"
 RBD_GROUP_POOL="${RBD_GROUP_POOL:-}"
@@ -86,7 +88,7 @@ for kind in volumesnapshotclasses volumesnapshotcontents volumesnapshots; do
   crd snapshot.storage.k8s.io "$kind" || true
 done
 if [ "$GROUPS_MODE" = skip ]; then
-  info "volume group snapshots: skipped on request"
+  info "volume group snapshots: not requested (GROUP_SNAPSHOTS=auto enables them, docs/SNAPSHOTS.md)"
 else
   for kind in volumegroupsnapshotclasses volumegroupsnapshotcontents volumegroupsnapshots; do
     crd groupsnapshot.storage.k8s.io "$kind" || GROUPS_OK=""

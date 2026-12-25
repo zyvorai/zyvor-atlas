@@ -65,8 +65,8 @@ const GROUP_CRD: &str = "name: volumegroupsnapshots.groupsnapshot.storage.k8s.io
 const GATE_OFF: &str = "--feature-gates=CSIVolumeGroupSnapshot=false";
 
 #[test]
-fn a_bare_cluster_gets_group_crds_and_the_rbd_group_class() {
-    let r = run("bare", &[]);
+fn opting_in_gets_group_crds_and_the_rbd_group_class() {
+    let r = run("bare", &[("GROUP_SNAPSHOTS", "auto")]);
     assert!(r.created.contains(GROUP_CRD));
     assert!(r.created.contains("snapshot-controller:v8.7.0"));
     assert!(!r.created.contains(GATE_OFF));
@@ -76,7 +76,10 @@ fn a_bare_cluster_gets_group_crds_and_the_rbd_group_class() {
     assert!(!r.created.contains("name: zyvor-cephfs-groupsnapclass"));
     assert!(r.output.contains("do not name exactly one fsName"));
 
-    let r = run("fsname", &[("CEPHFS_GROUP_FSNAME", "myfs")]);
+    let r = run(
+        "fsname",
+        &[("GROUP_SNAPSHOTS", "auto"), ("CEPHFS_GROUP_FSNAME", "myfs")],
+    );
     assert!(r.created.contains("name: zyvor-cephfs-groupsnapclass"));
     assert!(r.created.contains("fsName: myfs"));
 }
@@ -84,10 +87,14 @@ fn a_bare_cluster_gets_group_crds_and_the_rbd_group_class() {
 #[test]
 fn skipping_or_old_crds_leaves_the_controller_with_the_feature_off() {
     for (case, env) in [
-        ("skip", ("GROUP_SNAPSHOTS", "skip")),
-        ("old", ("OLD_GROUP_CRDS", "1")),
+        ("default", &[] as &[(&str, &str)]),
+        ("skip", &[("GROUP_SNAPSHOTS", "skip")]),
+        (
+            "old",
+            &[("GROUP_SNAPSHOTS", "auto"), ("OLD_GROUP_CRDS", "1")],
+        ),
     ] {
-        let r = run(case, &[env]);
+        let r = run(case, env);
         assert!(!r.created.contains(GROUP_CRD), "{case}");
         assert!(r.created.contains(GATE_OFF), "{case}");
         assert!(!r.created.contains("groupsnapclass"), "{case}");

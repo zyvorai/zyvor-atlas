@@ -141,7 +141,7 @@ log "6/7 ensure atlas-gateway-auth Secret (jwt-secret + bootstrap-admin-token)"
 # VolumeSnapshot CRDs, snapshot-controller and Ceph VolumeSnapshotClasses, only where missing
 # (docs/SNAPSHOTS.md). A failure is reported but does not stop the gateway rollout.
 log "snapshot support"
-"${SSH[@]}" "cd ~/${REMOTE_DIR} && ROOK_NAMESPACE=${NS} KUBECTL='sudo k3s kubectl' sh deploy/helm/atlas/files/snapshot/snapshot-setup.sh" \
+"${SSH[@]}" "cd ~/${REMOTE_DIR} && ROOK_NAMESPACE=${NS} GROUP_SNAPSHOTS=${GROUP_SNAPSHOTS:-skip} KUBECTL='sudo k3s kubectl' sh deploy/helm/atlas/files/snapshot/snapshot-setup.sh" \
   || log "WARNING: snapshot setup failed; volume and VM snapshots may not work (docs/SNAPSHOTS.md)"
 
 log "7/7 apply manifest + roll out ${DEPLOY} in ${NS}"
