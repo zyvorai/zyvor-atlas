@@ -382,9 +382,10 @@ limits: [SNAPSHOTS.md](SNAPSHOTS.md#volume-group-snapshots). Not yet run against
 Namespace manifests plus a CSI snapshot of each PVC. Crash consistent, Secrets never captured; see
 [APPLICATION_RECOVERY.md](APPLICATION_RECOVERY.md#application-recovery-points).
 
-- `POST /api/atlas/v1/app-recovery-points` `{ name, namespace, snapshot_class?, tenant_id? }` (operator) — 201 ready, 202 pending.
+- `POST /api/atlas/v1/app-recovery-points` `{ name, namespace, snapshot_class?, tenant_id?, application_consistent? }` (operator) — 201 ready, 202 pending.
 - `GET /api/atlas/v1/app-recovery-points` · `GET .../{id}` (operator; `GET .../{id}` finishes a pending point).
 - `POST /api/atlas/v1/app-recovery-points/{id}/restore` `{ target_namespace, start_workloads? }` (admin) — new namespaces only.
+- `DELETE /api/atlas/v1/app-recovery-points/{id}` (admin) — the snapshots and the catalog entry.
 
 ## KV-cache locations
 

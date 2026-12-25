@@ -9,6 +9,12 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Added (application-consistent recovery points)
+
+- Opt-in pre/post snapshot hooks: `application_consistent: true` on `POST /app-recovery-points` runs the commands an administrator configured for the namespace (`ATLAS_APP_HOOKS_FILE`) in the application's pods. Requests cannot supply commands. Timeouts are bounded, post hooks run after failures and gateway restarts, a failed hook fails the point, and each execution is audited. Pod exec RBAC is off by default and per namespace (Helm `appRecovery.hooks`, or `deploy/k8s/atlas-app-recovery-hooks-rbac.yaml`). Migration `0057`. Not yet run against a cluster.
+- `DELETE /app-recovery-points/{id}` (admin) removes a point and its snapshots. Re-apply the application recovery RBAC: it now needs `delete` on `volumesnapshotcontents`.
+- `atlasctl recovery-points`, `recovery-point`, `recovery-point-create`, `recovery-point-restore` and `recovery-point-delete`.
+
 ### Changed (backups now copy data by default)
 
 - New backups and backup schedules default to `data` mode, which exports the volume to the
@@ -110,7 +116,7 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 - The gateway now lists 58 read-only tools.
 ### Added (application recovery points)
 
-- `POST /app-recovery-points` backs up a Kubernetes namespace (ServiceAccounts, ConfigMaps, Services, Deployments, StatefulSets, PVCs) with a CSI VolumeSnapshot of each PVC under one name; `GET /app-recovery-points[/{id}]` lists them; `POST /app-recovery-points/{id}/restore` (admin) restores into a namespace that does not exist yet, with workloads scaled to zero unless `start_workloads`. Secrets are never captured. Crash consistent only: no hooks, and volumes are snapshotted one by one. Tenant operators need the namespace listed in `ATLAS_TENANT_NAMESPACES`. Audited. Migration `0047`. Needs extra RBAC, off by default: Helm `appRecovery.enabled` or `deploy/k8s/atlas-app-recovery-rbac.yaml`. Not yet run against a cluster. No UI, `atlasctl`, MCP or delete endpoint.
+- `POST /app-recovery-points` backs up a Kubernetes namespace (ServiceAccounts, ConfigMaps, Services, Deployments, StatefulSets, PVCs) with a CSI VolumeSnapshot of each PVC under one name; `GET /app-recovery-points[/{id}]` lists them; `POST /app-recovery-points/{id}/restore` (admin) restores into a namespace that does not exist yet, with workloads scaled to zero unless `start_workloads`. Secrets are never captured. Crash consistent unless hooks are asked for (below), and volumes are snapshotted one by one. Tenant operators need the namespace listed in `ATLAS_TENANT_NAMESPACES`. Audited. Migration `0047`. Needs extra RBAC, off by default: Helm `appRecovery.enabled` or `deploy/k8s/atlas-app-recovery-rbac.yaml`. Not yet run against a cluster. No UI or MCP.
 
 
 

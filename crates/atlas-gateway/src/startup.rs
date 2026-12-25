@@ -987,6 +987,9 @@ pub async fn build_state(config: Config, opts: BuildOptions) -> Result<AppState>
         rate_limit_sync_secs,
     );
 
+    // Post snapshot hooks a stopped or failed capture still owes (docs/APPLICATION_RECOVERY.md).
+    crate::routes::spawn_hook_recovery(state.clone());
+
     Ok(state)
 }
 
