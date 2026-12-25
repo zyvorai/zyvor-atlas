@@ -455,6 +455,9 @@ pub struct StorageBucket {
     pub namespace: Option<String>,
     pub state: String,
     pub created_at: Option<String>,
+    /// A registered external S3 bucket (a backup target Atlas neither provisions nor deletes).
+    #[serde(default)]
+    pub external: bool,
 }
 
 /// A backup record + manifest pointer (PDF §16.2).

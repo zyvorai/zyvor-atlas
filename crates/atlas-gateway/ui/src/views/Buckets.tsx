@@ -8,7 +8,7 @@ import type { StorageBucket } from "../api/types";
 import { Badge, Button, Copyable, FormModal, SlideOver, type FormField } from "../ui/kit";
 import { ListPage } from "../ui/templates/ListPage";
 import { navCrumbs } from "../nav/routes";
-import { del } from "../ui/confirm";
+import { confirmThen, del } from "../ui/confirm";
 import { Table } from "../ui/Table";
 import BucketSettings from "./BucketSettings";
 import KvCache from "./KvCache";
@@ -24,6 +24,7 @@ export default function Buckets() {
   const inv = useInvalidate();
   const refetch = () => inv("buckets", "summary");
   const [create, setCreate] = useState(false);
+  const [register, setRegister] = useState(false);
   const [objBucket, setObjBucket] = useState<StorageBucket | null>(null);
   const [settingsBucket, setSettingsBucket] = useState<StorageBucket | null>(null);
   const [kvBucket, setKvBucket] = useState<StorageBucket | null>(null);
@@ -36,6 +37,7 @@ export default function Buckets() {
   const backendLabel = (t?: string) => (t === "ceph" ? "Ceph RGW" : t === "rustfs" ? "RustFS (retired)" : t || "?");
   // Legacy bucket rows (created before backend_id was recorded) are Ceph RGW.
   const bucketBackend = (b: StorageBucket) => {
+    if (b.external) return "External S3";
     if (!b.backend_id) return "Ceph RGW";
     const rec = (backends || []).find((x) => x.id === b.backend_id);
     return backendLabel(rec?.backend_type) === "?" ? b.backend_id : backendLabel(rec?.backend_type);
@@ -57,6 +59,9 @@ export default function Buckets() {
       }
       actions={
         <>
+          <button type="button" className="at-btn" onClick={() => setRegister(true)}>
+            External backup target
+          </button>
           <button type="button" className="at-btn primary" onClick={() => setCreate(true)}>
             <Plus size={14} aria-hidden /> Bucket
           </button>
@@ -87,7 +92,19 @@ export default function Buckets() {
             { h: "Namespace", f: (b) => b.namespace },
             { h: "Endpoint", f: (b) => <span className="mono bu-dim">{b.endpoint || "—"}</span> },
           ]}
-          actions={(b) => (
+          actions={(b) => b.external ? (
+            b.state === "bound" && (
+              <Button size="sm" variant="danger" onClick={() => confirmThen(
+                {
+                  title: `Unregister ${b.name}?`,
+                  message: "Atlas stops using this target. The external bucket and its objects are not touched. Registering it again restores access to its backups.",
+                  confirmLabel: "Unregister",
+                  danger: true,
+                },
+                () => submitJob("delete", `/buckets/${b.id}?force=true`, null, "unregister backup target", refetch),
+              )}>Unregister</Button>
+            )
+          ) : (
             <>
               <Button size="sm" onClick={async () => {
                 try {
@@ -160,6 +177,22 @@ export default function Buckets() {
           }
           return submitJob("post", "/buckets", body, "bucket", refetch);
         }} />
+
+      <FormModal open={register} onClose={() => setRegister(false)} title="Register external backup target" submitLabel="Register"
+        fields={[
+          { name: "name", label: "Name" },
+          { name: "endpoint", label: "Endpoint", placeholder: "https://s3.example.com" },
+          { name: "bucket", label: "Existing bucket", pattern: /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/ },
+          { name: "region", label: "Region", value: "us-east-1" },
+          { name: "secret_namespace", label: "Secret namespace", value: "zyvor-system" },
+          { name: "secret_name", label: "Secret name", hint: "Holds AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY." },
+          { name: "tenant_id", label: "Tenant", value: "global" },
+          {
+            name: "allow_insecure", label: "Transport",
+            options: [{ value: "no", label: "Require TLS" }, { value: "yes", label: "Allow unencrypted http" }],
+          },
+        ]}
+        onSubmit={(v) => submitJob("post", "/backup-targets", { ...v, allow_insecure: v.allow_insecure === "yes" }, "backup target", refetch)} />
 
       <ObjectBrowser bucket={objBucket} onClose={() => setObjBucket(null)} />
       <BucketSettings bucket={settingsBucket} onClose={() => setSettingsBucket(null)} />

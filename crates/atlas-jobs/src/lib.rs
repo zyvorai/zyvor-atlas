@@ -12,11 +12,13 @@
 
 mod dispatch;
 mod engine;
+mod external;
 mod pending;
 mod scheduler;
 mod spec;
 
 pub use engine::{recover, recover_since, JobEngine, JobEngineOptions};
+pub use external::{parse_external_endpoint, vet_external_endpoint};
 pub use pending::{reconcile_pending_volumes, spawn_pending_volume_reconciler};
 pub use scheduler::{prune_from, spawn_scheduler};
 pub use spec::{JobSpec, OwnerRef};

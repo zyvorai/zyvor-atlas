@@ -78,6 +78,14 @@ impl S3Target {
         Ok(self)
     }
 
+    /// An error body with the access key id masked: S3 servers echo it back.
+    fn redact(&self, detail: String) -> String {
+        match self.creds.key() {
+            "" => detail,
+            key => detail.replace(key, "***"),
+        }
+    }
+
     /// PUT an object.
     pub async fn put_object(&self, key: &str, body: Vec<u8>) -> Result<()> {
         let action = self.bucket.put_object(Some(&self.creds), key);
@@ -88,10 +96,11 @@ impl S3Target {
             .body(body)
             .send()
             .await
+            .map_err(reqwest::Error::without_url)
             .with_context(|| format!("PUT {key}"))?;
         let status = resp.status();
         if !status.is_success() {
-            let detail = resp.text().await.unwrap_or_default();
+            let detail = self.redact(resp.text().await.unwrap_or_default());
             anyhow::bail!("PUT {key} failed: HTTP {status}: {detail}");
         }
         Ok(())
@@ -106,6 +115,7 @@ impl S3Target {
             .get(signed)
             .send()
             .await
+            .map_err(reqwest::Error::without_url)
             .with_context(|| format!("GET {key}"))?;
         let status = resp.status();
         if !status.is_success() {
@@ -156,13 +166,14 @@ impl S3Target {
             .post(action.sign(SIGN_TTL))
             .send()
             .await
+            .map_err(reqwest::Error::without_url)
             .with_context(|| format!("initiate multipart {key}"))?;
         if !resp.status().is_success() {
             let s = resp.status();
-            let d = resp.text().await.unwrap_or_default();
+            let d = self.redact(resp.text().await.unwrap_or_default());
             anyhow::bail!("initiate multipart {key} failed: HTTP {s}: {d}");
         }
-        let body = resp.text().await?;
+        let body = resp.text().await.map_err(reqwest::Error::without_url)?;
         let upload_id = CreateMultipartUpload::parse_response(&body)
             .context("parse multipart initiate response")?
             .upload_id()
@@ -187,10 +198,11 @@ impl S3Target {
                     .body(xml)
                     .send()
                     .await
+                    .map_err(reqwest::Error::without_url)
                     .with_context(|| format!("complete multipart {key}"))?;
                 if !resp.status().is_success() {
                     let s = resp.status();
-                    let d = resp.text().await.unwrap_or_default();
+                    let d = self.redact(resp.text().await.unwrap_or_default());
                     let _ = self.abort_multipart(key, &upload_id).await;
                     anyhow::bail!("complete multipart {key} failed: HTTP {s}: {d}");
                 }
@@ -199,6 +211,7 @@ impl S3Target {
                 let d = resp
                     .text()
                     .await
+                    .map_err(reqwest::Error::without_url)
                     .with_context(|| format!("complete multipart {key}"))?;
                 if d.contains("<Error>") {
                     let _ = self.abort_multipart(key, &upload_id).await;
@@ -279,10 +292,11 @@ impl S3Target {
             .body(body)
             .send()
             .await
+            .map_err(reqwest::Error::without_url)
             .with_context(|| format!("upload part {part_number} of {key}"))?;
         if !resp.status().is_success() {
             let s = resp.status();
-            let d = resp.text().await.unwrap_or_default();
+            let d = self.redact(resp.text().await.unwrap_or_default());
             anyhow::bail!("upload part {part_number} of {key} failed: HTTP {s}: {d}");
         }
         resp.headers()
@@ -312,6 +326,7 @@ impl S3Target {
             .get(action.sign(SIGN_TTL))
             .send()
             .await
+            .map_err(reqwest::Error::without_url)
             .with_context(|| format!("GET {key}"))?;
         if !resp.status().is_success() {
             anyhow::bail!("GET {key} failed: HTTP {}", resp.status());
@@ -320,7 +335,9 @@ impl S3Target {
         let mut total: u64 = 0;
         let mut stream = resp.bytes_stream();
         while let Some(chunk) = stream.next().await {
-            let chunk = chunk.with_context(|| format!("stream body {key}"))?;
+            let chunk = chunk
+                .map_err(reqwest::Error::without_url)
+                .with_context(|| format!("stream body {key}"))?;
             hasher.update(&chunk);
             total += chunk.len() as u64;
             sink.write_all(&chunk)
@@ -361,11 +378,12 @@ impl S3Target {
                 .get(action.sign(SIGN_TTL))
                 .send()
                 .await
+                .map_err(reqwest::Error::without_url)
                 .context("list objects")?;
             if !resp.status().is_success() {
                 anyhow::bail!("list objects failed: HTTP {}", resp.status());
             }
-            let body = resp.text().await?;
+            let body = resp.text().await.map_err(reqwest::Error::without_url)?;
             let parsed = ListObjectsV2::parse_response(&body).context("parse list objects")?;
             // Keys arrive decoded: rusty-s3 asks for `encoding-type=url` and undoes it. Decoding
             // again would turn a literal "%2F" in a key into a different object's name.
@@ -395,11 +413,12 @@ impl S3Target {
             .delete(signed)
             .send()
             .await
+            .map_err(reqwest::Error::without_url)
             .with_context(|| format!("DELETE {key}"))?;
         let status = resp.status();
         // 204/200 on success; 404 is fine (already gone).
         if !status.is_success() && status.as_u16() != 404 {
-            let detail = resp.text().await.unwrap_or_default();
+            let detail = self.redact(resp.text().await.unwrap_or_default());
             anyhow::bail!("DELETE {key} failed: HTTP {status}: {detail}");
         }
         Ok(())
@@ -450,10 +469,11 @@ impl S3Target {
         let resp = req
             .send()
             .await
+            .map_err(reqwest::Error::without_url)
             .with_context(|| format!("CreateBucket {}", self.bucket.name()))?;
         let status = resp.status();
         if !status.is_success() {
-            let detail = resp.text().await.unwrap_or_default();
+            let detail = self.redact(resp.text().await.unwrap_or_default());
             anyhow::bail!(
                 "CreateBucket {} failed: HTTP {status}: {detail}",
                 self.bucket.name()
@@ -472,10 +492,11 @@ impl S3Target {
             .delete(action.sign(SIGN_TTL))
             .send()
             .await
+            .map_err(reqwest::Error::without_url)
             .with_context(|| format!("DeleteBucket {}", self.bucket.name()))?;
         let status = resp.status();
         if !status.is_success() && status.as_u16() != 404 {
-            let detail = resp.text().await.unwrap_or_default();
+            let detail = self.redact(resp.text().await.unwrap_or_default());
             anyhow::bail!(
                 "DeleteBucket {} failed: HTTP {status}: {detail}",
                 self.bucket.name()
@@ -497,6 +518,7 @@ impl S3Target {
             .get(self.sign_subresource(rusty_s3::Method::Get, subresource))
             .send()
             .await
+            .map_err(reqwest::Error::without_url)
             .with_context(|| format!("GET ?{subresource} on {}", self.bucket.name()))?;
         let status = resp.status().as_u16();
         let body = resp.text().await.unwrap_or_default();
@@ -517,6 +539,7 @@ impl S3Target {
             .body(body)
             .send()
             .await
+            .map_err(reqwest::Error::without_url)
             .with_context(|| format!("PUT ?{subresource} on {}", self.bucket.name()))?;
         let status = resp.status().as_u16();
         let body = resp.text().await.unwrap_or_default();
@@ -530,6 +553,7 @@ impl S3Target {
             .delete(self.sign_subresource(rusty_s3::Method::Delete, subresource))
             .send()
             .await
+            .map_err(reqwest::Error::without_url)
             .with_context(|| format!("DELETE ?{subresource} on {}", self.bucket.name()))?;
         let status = resp.status().as_u16();
         let body = resp.text().await.unwrap_or_default();
