@@ -1,9 +1,6 @@
 <div align="center">
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/social/atlas-banner-dark.png">
-  <img src="docs/social/atlas-banner-light.png" width="840" alt="Atlas: one API for the storage you have. A storage control plane and its own filesystem.">
-</picture>
+<img src="docs/assets/hero.svg" width="100%" alt="Atlas: one API for the storage you have. A storage control plane and its own filesystem.">
 
 [![CI](https://github.com/zyvorai/zyvor-atlas/actions/workflows/ci.yml/badge.svg)](https://github.com/zyvorai/zyvor-atlas/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/zyvorai/zyvor-atlas?label=release&color=0071e3)](https://github.com/zyvorai/zyvor-atlas/releases)
