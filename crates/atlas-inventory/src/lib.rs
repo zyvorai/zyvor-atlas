@@ -973,7 +973,12 @@ pub async fn upsert_discovery_since(
                 -- size must not undo that (tenant quotas are counted from it).
                 size_bytes=CASE WHEN storage_volumes.updated_at > $16 THEN storage_volumes.size_bytes
                                 ELSE excluded.size_bytes END,
-                state=excluded.state, health=excluded.health,
+                -- A pass with nothing to say about the claim (no Kubernetes attribution) must
+                -- not turn a bound volume back into an unused one.
+                state=CASE WHEN excluded.state='available' AND excluded.kubernetes_namespace IS NULL
+                                AND storage_volumes.state='bound'
+                           THEN storage_volumes.state ELSE excluded.state END,
+                health=excluded.health,
                 -- Preserve Kubernetes correlation across re-discovery: a driver pass that can't
                 -- attribute the RBD image (e.g. the periodic monitor, which has no K8s client)
                 -- reports NULL — keep the previously enriched value instead of wiping it.
