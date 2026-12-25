@@ -9,6 +9,11 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Fixed (RBD volume usage with snapshots, and after a failed measurement)
+
+- Usage of an RBD image with snapshots was taken from a single `rbd du` row, which counts only what was written since one snapshot, so "volume full" alerts under-reported or cleared. Such images are now measured with `rbd diff --whole-object` (one extra command per image with snapshots). Snapshot-only data is not counted.
+- A discovery pass whose `rbd du` failed overwrote `used_bytes` with null; it now keeps the last measured value. Not compiled or run.
+
 ### Changed (group snapshot setup is opt-in)
 
 - Snapshot setup no longer installs the VolumeGroupSnapshot CRDs or classes unless asked
