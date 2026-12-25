@@ -108,7 +108,7 @@ Full tour: [Gallery](https://zyvorai.github.io/zyvor-atlas/gallery). Screenshots
 
 ## What it is, and is not
 
-Atlas is source-available under the Zyvor Production Licence v2.0: a commercial license is needed to run it ([licensing](LICENSING.md)). What is verified where, and what is lab-only (including the experimental live eBPF attach), is in [docs/STATUS.md](STATUS.md). History: [CHANGELOG.md](../CHANGELOG.md).
+Atlas is source-available under the Zyvor Production Licence v2.0: a commercial license is needed to run it beyond the free grants of the [Free Use Addendum](https://github.com/zyvorai/zyvor-atlas/blob/main/FREE-USE-ADDENDUM.md) ([licensing](LICENSING.md)). What is verified where, and what is lab-only (including the experimental live eBPF attach), is in [docs/STATUS.md](STATUS.md). History: [CHANGELOG.md](../CHANGELOG.md).
 
 ## Part of the Zyvor stack
 

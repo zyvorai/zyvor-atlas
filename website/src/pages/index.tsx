@@ -88,7 +88,7 @@ function TrustBand() {
               Source-available. Zyvor Production Licence.
             </Heading>
             <p className={styles.lede}>
-              A 30-day trial is available on request from sales@zyvor.dev (a paid evaluation Order at no charge); production and any other use needs a paid Order under the Zyvor Production Licence v2.0.
+              Under the Free Use Addendum, evaluation is free for 60 days on any number of nodes (no production use), and use on up to 3 nodes for your own internal operations, production included, is free; beyond that a paid Order is needed.
             </p>
             <Link to="/docs/licensing">Read the licensing guide →</Link>
           </div>
@@ -117,7 +117,7 @@ function EnterpriseCTA() {
             Running Atlas in production?
           </Heading>
           <p className={styles.enterpriseCopy}>
-            A commercial license is required. Talk to Zyvor about licensing, deployment help, support,
+            A commercial license is required beyond the free grants of the Free Use Addendum. Talk to Zyvor about licensing, deployment help, support,
             and integrations.
           </p>
           <Link

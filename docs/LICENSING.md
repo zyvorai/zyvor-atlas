@@ -2,10 +2,12 @@
 <!-- SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0 -->
 # Licensing
 
+> **Free, with no order** ([Free Use Addendum](https://github.com/zyvorai/zyvor-atlas/blob/main/FREE-USE-ADDENDUM.md)): evaluate on any number of nodes for 60 days (no production use), or run up to 3 nodes for your own internal operations, production included. Where this page says a paid order or licence is needed, it means use beyond these grants.
+
 Atlas is source-available under the **[Zyvor Production Licence v2.0](../LICENSE)**.
 
-- **A commercial license is needed to run Atlas** from Zyvor AI Labs Private Limited
-  ([sales@zyvor.dev](mailto:sales@zyvor.dev), [zyvor.dev/buy](https://zyvor.dev/buy)). A 30-day trial is available on request from sales@zyvor.dev (a paid evaluation Order at no charge). See [the subscription model](SUBSCRIPTION-MODEL.md) for plans.
+- **A commercial license is needed beyond the free grants of the [Free Use Addendum](https://github.com/zyvorai/zyvor-atlas/blob/main/FREE-USE-ADDENDUM.md) to run Atlas** from Zyvor AI Labs Private Limited
+  ([sales@zyvor.dev](mailto:sales@zyvor.dev), [zyvor.dev/buy](https://zyvor.dev/buy)). Under the [Free Use Addendum](https://github.com/zyvorai/zyvor-atlas/blob/main/FREE-USE-ADDENDUM.md), evaluation is free for 60 days on any number of nodes (no production use), and use on up to 3 nodes for your own internal operations, production included, is free; beyond that a paid Order is needed. See [the subscription model](SUBSCRIPTION-MODEL.md) for plans.
 
 There is no runtime license key. The license text controls; this page is a summary.
 
