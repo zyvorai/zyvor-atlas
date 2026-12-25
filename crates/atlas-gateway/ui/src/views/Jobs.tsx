@@ -1,9 +1,12 @@
 // Copyright (c) 2026 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 import { useState } from "react";
-import { useJobsPage } from "../api/hooks";
+import { useInvalidate, useJobsPage } from "../api/hooks";
+import { submit } from "../api/client";
+import { ROLE_ADMIN } from "../lib/auth";
+import { confirmThen } from "../ui/confirm";
 import { useUi } from "../store/ui";
-import { Badge, Copyable, SlideOver, TerminalPane, colorizeJson } from "../ui/kit";
+import { Badge, Button, Copyable, SlideOver, TerminalPane, colorizeJson } from "../ui/kit";
 import { ListPage } from "../ui/templates/ListPage";
 import { navCrumbs } from "../nav/routes";
 import { Table } from "../ui/Table";
@@ -29,12 +32,28 @@ function Bar({ pct, state, label }: { pct: number; state: string; label: string 
   );
 }
 
+const DONE = ["succeeded", "failed", "cancelled"];
+
 export default function Jobs() {
   const { page, setOffset, setSize } = usePager();
   const { data: paged } = useJobsPage(page);
   const data = paged?.items;
   // The gateway's /jobs total is a floor (rows fetched), so the pager treats it as approximate.
   const live = Object.values(useUi((s) => s.jobs));
+  // The gateway lets only an admin cancel a job.
+  const isAdmin = useUi((s) => s.roleLevel >= ROLE_ADMIN);
+  const inv = useInvalidate();
+  const cancel = (id: string) =>
+    confirmThen(
+      {
+        title: `Cancel job ${id}?`,
+        message: "Work already done is not undone. Check the resource afterwards.",
+        confirmLabel: "Cancel job",
+        cancelLabel: "Keep job",
+        danger: true,
+      },
+      () => submit("post", `/jobs/${encodeURIComponent(id)}/cancel`, null, "cancel job", () => inv("jobs")),
+    );
   const [selId, setSelId] = useState<string | null>(null);
   const sel = (data || []).find((j) => j.id === selId) || null;
   const n = data?.length || 0;
@@ -93,6 +112,16 @@ export default function Jobs() {
         rowKey={(j) => j.id}
         onRow={(j) => setSelId(j.id)}
         empty="No jobs recorded yet."
+        actions={
+          isAdmin
+            ? (j) =>
+                DONE.includes(j.state) ? null : (
+                  <Button size="sm" variant="danger" aria-label={`Cancel job ${j.id}`} onClick={() => void cancel(j.id)}>
+                    Cancel
+                  </Button>
+                )
+            : undefined
+        }
         cols={[
           { h: "ID", f: (j) => <Copyable text={j.id} />, mono: true },
           { h: "Type", f: (j) => j.job_type, mono: true, sortKey: (j) => j.job_type },
