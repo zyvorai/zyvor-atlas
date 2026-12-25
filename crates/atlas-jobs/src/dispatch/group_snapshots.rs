@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! Scheduled `VolumeGroupSnapshot`s. Kubernetes is their only record.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
@@ -12,6 +13,25 @@ use crate::spec::JobSpec;
 
 /// As the API route allows: a selector that has grown past this is not snapshotted.
 const MAX_PVCS: usize = 64;
+
+/// The labels must select 1 to [`MAX_PVCS`] PVCs, all of them bound.
+pub(crate) async fn check_pvcs(
+    k8s: &K8sDriver,
+    namespace: &str,
+    match_labels: &BTreeMap<String, String>,
+) -> Result<()> {
+    let pvcs = k8s.list_pvcs_by_labels(namespace, match_labels).await?;
+    if pvcs.is_empty() || pvcs.len() > MAX_PVCS {
+        anyhow::bail!(
+            "the labels select {} PVCs; a group takes 1 to {MAX_PVCS}",
+            pvcs.len()
+        );
+    }
+    if let Some(p) = pvcs.iter().find(|p| p.phase.as_deref() != Some("Bound")) {
+        anyhow::bail!("PVC {} is not Bound", p.name);
+    }
+    Ok(())
+}
 
 pub(crate) async fn dispatch_group_snapshots(
     k8s: &Option<Arc<K8sDriver>>,
@@ -37,16 +57,7 @@ pub(crate) async fn dispatch_group_snapshots(
                     "VolumeGroupSnapshot {namespace}/{name} already exists and was not created by this schedule"
                 ),
                 None => {
-                    let pvcs = k8s.list_pvcs_by_labels(&namespace, &match_labels).await?;
-                    if pvcs.is_empty() || pvcs.len() > MAX_PVCS {
-                        anyhow::bail!(
-                            "the labels select {} PVCs; a group takes 1 to {MAX_PVCS}",
-                            pvcs.len()
-                        );
-                    }
-                    if let Some(p) = pvcs.iter().find(|p| p.phase.as_deref() != Some("Bound")) {
-                        anyhow::bail!("PVC {} is not Bound", p.name);
-                    }
+                    check_pvcs(&k8s, &namespace, &match_labels).await?;
                     k8s.create_volume_group_snapshot(
                         &namespace,
                         &name,

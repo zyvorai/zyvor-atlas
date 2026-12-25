@@ -412,6 +412,7 @@ pub(crate) async fn delete_schedule(
     if !atlas_inventory::group_schedules::delete(&s.pool, &id).await? {
         return Err(missing());
     }
+    atlas_inventory::schedules::resolve_alerts(&s.pool, &id).await?;
     audit(
         &s,
         &actor,

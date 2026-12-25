@@ -428,6 +428,9 @@ pub struct GroupSnapshotSchedule {
     pub last_run_at: Option<String>,
     pub next_run_at: String,
     pub created_at: Option<String>,
+    /// When the newest ready snapshot of this schedule was requested.
+    #[serde(default)]
+    pub last_success_at: Option<String>,
 }
 
 /// A per-tenant policy override: remaps an intent to a specific placement (PDF §14).

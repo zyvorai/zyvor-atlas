@@ -274,6 +274,54 @@ async fn evaluate_schedules(pool: &AnyPool) -> Result<()> {
             atlas_inventory::alerts::resolve(pool, &id).await?;
         }
     }
+    evaluate_group_schedules(pool).await
+}
+
+/// The same rule for volume group snapshot schedules. The scheduler notes the newest ready
+/// snapshot on the schedule; a schedule without one is measured from when it was created.
+async fn evaluate_group_schedules(pool: &AnyPool) -> Result<()> {
+    use atlas_inventory::{group_schedules, schedules};
+    for sched in group_schedules::list(pool).await? {
+        let id = schedules::overdue_alert_id(&sched.id);
+        if !sched.enabled {
+            schedules::resolve_alerts(pool, &sched.id).await?;
+            continue;
+        }
+        let since = sched
+            .last_success_at
+            .clone()
+            .or_else(|| sched.created_at.clone());
+        let Some(since) = since.and_then(|t| chrono::DateTime::parse_from_rfc3339(&t).ok()) else {
+            continue;
+        };
+        let age = (chrono::Utc::now() - since.with_timezone(&chrono::Utc)).num_seconds();
+        let limit = sched
+            .interval_secs
+            .saturating_mul(2)
+            .saturating_add(SCHEDULE_GRACE_SECS);
+        if age > limit {
+            atlas_inventory::alerts::upsert_open(
+                pool,
+                &id,
+                "warning",
+                "monitor",
+                "schedule",
+                &sched.id,
+                "Scheduled volume group snapshot is overdue",
+                &format!(
+                    "No ready snapshot from schedule {} in {} for {} minutes (schedule runs every {} minutes)",
+                    sched.name,
+                    sched.namespace,
+                    age / 60,
+                    sched.interval_secs / 60
+                ),
+                &json!({ "namespace": sched.namespace, "last_success": sched.last_success_at }),
+            )
+            .await?;
+        } else {
+            atlas_inventory::alerts::resolve(pool, &id).await?;
+        }
+    }
     Ok(())
 }
 

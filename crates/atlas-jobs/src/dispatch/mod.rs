@@ -13,6 +13,7 @@ mod selftest;
 mod volumes;
 mod zfs;
 
+pub(crate) use group_snapshots::check_pvcs;
 pub(crate) use helpers::sha256_hex;
 
 use std::sync::Arc;

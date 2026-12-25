@@ -2,16 +2,17 @@
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! Volume group snapshot schedules: the protection-schedule worker's second pass.
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use atlas_api_types::GroupSnapshotSchedule;
 use atlas_driver_k8s::group_snapshot::GroupSnapshot;
 use sqlx::AnyPool;
 
+use crate::dispatch::check_pvcs;
 use crate::engine::JobEngine;
 use crate::spec::JobSpec;
 
-/// Enqueue a create for every due schedule, then apply each schedule's retention. Retention runs
-/// every tick so that it acts once a new snapshot has become ready.
+/// Enqueue a create for every due schedule, note its newest ready snapshot, then apply its
+/// retention. The last two happen every tick so that they act once a new snapshot is ready.
 pub(crate) async fn run_group_schedules(pool: &AnyPool, jobs: &JobEngine) -> Result<()> {
     for schedule in atlas_inventory::group_schedules::list(pool).await? {
         if !schedule.enabled {
@@ -19,20 +20,70 @@ pub(crate) async fn run_group_schedules(pool: &AnyPool, jobs: &JobEngine) -> Res
         }
         let now = atlas_inventory::now_rfc3339(chrono::Utc::now());
         if schedule.next_run_at <= now {
-            if let Err(e) = run_one(pool, jobs, &schedule).await {
-                tracing::warn!("schedule {}: {e:#}", schedule.id);
+            // Advance the clock first so a failing run doesn't hot-loop this schedule.
+            if let Err(e) = atlas_inventory::group_schedules::mark_ran(pool, &schedule).await {
+                tracing::warn!("schedule {}: mark_ran failed: {e:#}", schedule.id);
+                continue;
+            }
+            match run_one(jobs, &schedule).await {
+                Ok(()) => report_started(pool, &schedule.id).await,
+                Err(e) => report_failure(pool, &schedule, &format!("{e:#}")).await,
             }
         }
-        if let Err(e) = prune(jobs, &schedule).await {
+        if let Err(e) = observe_and_prune(pool, jobs, &schedule).await {
             tracing::warn!("schedule {}: retention failed: {e:#}", schedule.id);
         }
     }
     Ok(())
 }
 
-async fn run_one(pool: &AnyPool, jobs: &JobEngine, schedule: &GroupSnapshotSchedule) -> Result<()> {
-    // Advance the clock first so a failing run doesn't hot-loop this schedule.
-    atlas_inventory::group_schedules::mark_ran(pool, schedule).await?;
+/// A run that could not be started: the same alert and audit record as a volume schedule's.
+async fn report_failure(pool: &AnyPool, schedule: &GroupSnapshotSchedule, error: &str) {
+    tracing::warn!("schedule {}: group snapshot failed: {error}", schedule.id);
+    let evidence = serde_json::json!({ "namespace": schedule.namespace, "error": error });
+    if let Err(e) = atlas_inventory::alerts::upsert_open(
+        pool,
+        &atlas_inventory::schedules::failed_alert_id(&schedule.id),
+        "critical",
+        "scheduler",
+        "schedule",
+        &schedule.id,
+        "Scheduled volume group snapshot could not start",
+        &format!(
+            "Schedule {} in {}: {error}",
+            schedule.name, schedule.namespace
+        ),
+        &evidence,
+    )
+    .await
+    {
+        tracing::warn!("schedule {}: raising the alert failed: {e:#}", schedule.id);
+    }
+    let _ = atlas_inventory::audit::record(
+        pool,
+        Some(&schedule.tenant_id),
+        "scheduler",
+        "schedule.run",
+        "schedule",
+        &schedule.id,
+        "failure",
+        Some(evidence),
+        None,
+    )
+    .await;
+}
+
+/// The run was started: close the alert from an earlier failure to start.
+async fn report_started(pool: &AnyPool, schedule_id: &str) {
+    let id = atlas_inventory::schedules::failed_alert_id(schedule_id);
+    if let Err(e) = atlas_inventory::alerts::resolve(pool, &id).await {
+        tracing::warn!("schedule {schedule_id}: resolving the alert failed: {e:#}");
+    }
+}
+
+async fn run_one(jobs: &JobEngine, schedule: &GroupSnapshotSchedule) -> Result<()> {
+    let k8s = jobs.k8s().context("no reachable Kubernetes cluster")?;
+    check_pvcs(k8s, &schedule.namespace, &schedule.match_labels).await?;
     let unique = atlas_common::ids::job_id();
     let name = format!(
         "{}-{}-{}",
@@ -48,20 +99,34 @@ async fn run_one(pool: &AnyPool, jobs: &JobEngine, schedule: &GroupSnapshotSched
         match_labels: schedule.match_labels.clone(),
     };
     jobs.enqueue(&unique, &schedule.tenant_id, "scheduler", spec, None)
-        .await?;
+        .await
+        .context("enqueue group snapshot")?;
     Ok(())
 }
 
-async fn prune(jobs: &JobEngine, schedule: &GroupSnapshotSchedule) -> Result<()> {
+async fn observe_and_prune(
+    pool: &AnyPool,
+    jobs: &JobEngine,
+    schedule: &GroupSnapshotSchedule,
+) -> Result<()> {
     let Some(k8s) = jobs.k8s() else {
         return Ok(());
     };
-    if schedule.keep <= 0 {
-        return Ok(());
-    }
     let found = k8s
         .list_volume_group_snapshots(Some(&schedule.namespace))
         .await?;
+    let newest_ready = found
+        .iter()
+        .filter(|g| g.schedule_id.as_deref() == Some(schedule.id.as_str()))
+        .filter(|g| g.ready == Some(true))
+        .filter_map(|g| g.requested_at.as_deref())
+        .max();
+    if let Some(at) = newest_ready {
+        atlas_inventory::group_schedules::mark_succeeded(pool, &schedule.id, at).await?;
+    }
+    if schedule.keep <= 0 {
+        return Ok(());
+    }
     for old in expired(found, &schedule.id, schedule.keep) {
         let spec = JobSpec::GroupSnapshotDelete {
             schedule_id: schedule.id.clone(),

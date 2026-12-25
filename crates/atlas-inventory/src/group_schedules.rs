@@ -15,7 +15,7 @@ use crate::now_rfc3339;
 fn select(tail: &str) -> sqlx::AssertSqlSafe<String> {
     sqlx::AssertSqlSafe(format!(
         "SELECT id, tenant_id, namespace, name, class, match_labels, interval_secs, keep, enabled,
-                last_run_at, next_run_at, created_at
+                last_run_at, next_run_at, created_at, last_success_at
          FROM group_snapshot_schedules {tail}"
     ))
 }
@@ -35,6 +35,7 @@ fn row_to_schedule(r: sqlx::any::AnyRow) -> Result<GroupSnapshotSchedule> {
         last_run_at: r.get("last_run_at"),
         next_run_at: r.get("next_run_at"),
         created_at: r.get("created_at"),
+        last_success_at: r.get("last_success_at"),
     })
 }
 
@@ -104,6 +105,20 @@ pub async fn mark_ran(pool: &AnyPool, schedule: &GroupSnapshotSchedule) -> Resul
     .bind(now_rfc3339(now))
     .bind(next)
     .bind(&schedule.id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Note that a ready snapshot requested at `at` exists. An older one never moves it back.
+pub async fn mark_succeeded(pool: &AnyPool, id: &str, at: &str) -> Result<()> {
+    sqlx::query(
+        "UPDATE group_snapshot_schedules SET last_success_at = $1
+         WHERE id = $2 AND (last_success_at IS NULL OR last_success_at < $3)",
+    )
+    .bind(at)
+    .bind(id)
+    .bind(at)
     .execute(pool)
     .await?;
     Ok(())

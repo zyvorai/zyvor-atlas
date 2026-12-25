@@ -9,6 +9,10 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Added (alerts for volume group snapshot schedules)
+
+- A volume group snapshot schedule raises the same critical alert as other schedules when a run could not be started, and a warning when it has had no ready snapshot for two intervals plus 15 minutes (migration 0059). Not compiled or run.
+
 ### Fixed (console snapshot delete always forced)
 
 - **Snapshots** > Delete and Delete selected sent `?force=true`: operators were refused with `403`, and admins silently deleted snapshots that had clones. Both now delete without force and show the gateway's reason; an admin refused because of dependent volumes is asked separately whether to force.
