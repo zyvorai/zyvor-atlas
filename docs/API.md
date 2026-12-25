@@ -88,6 +88,14 @@ The checks name cluster resources and probe live backends. With authentication o
 public `/doctor` then carries only `checks_hint`. With authentication off, `/doctor` includes them.
 `atlasctl doctor --token <token>` calls the authenticated route and falls back to `/doctor`.
 
+### `GET /api/atlas/v1/support-bundle`
+Admin only. One JSON document (`schema: atlas.support-bundle/1`) with `versions`, `doctor`,
+`health`, `backends`, the last 50 `failed_jobs`, up to 200 `open_alerts` and a `config` summary,
+covering every tenant. Job requests and results, alert evidence, backend connection references and
+credentials are left out, and free text is scrubbed of passwords, tokens, keys and URL paths. The
+scrubbing is pattern based, so review the file before sending it. `atlasctl support-bundle
+--output FILE` saves it, readable by you only.
+
 ### `GET /version`
 ```json
 { "name": "atlas-gateway", "version": "0.1.0", "api": "v1" }

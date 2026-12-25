@@ -459,6 +459,28 @@ pub async fn set_volume_used(pool: &AnyPool, id: &str, used_bytes: i64) -> Resul
     Ok(())
 }
 
+/// [`set_volume_used`] for the volume of `backend_id` with this native id, if it is inventoried and
+/// the value differs. Returns the rows changed. `updated_at` is left alone: discovery reads it to
+/// decide what was written since its listing.
+pub async fn set_volume_used_by_native(
+    pool: &AnyPool,
+    backend_id: &str,
+    native: &str,
+    used_bytes: i64,
+) -> Result<u64> {
+    let res = sqlx::query(
+        "UPDATE storage_volumes SET used_bytes=$1
+          WHERE backend_id=$2 AND backend_native_id=$3 AND (used_bytes IS NULL OR used_bytes != $4)",
+    )
+    .bind(used_bytes)
+    .bind(backend_id)
+    .bind(native)
+    .bind(used_bytes)
+    .execute(pool)
+    .await?;
+    Ok(res.rows_affected())
+}
+
 /// Update just the state of a volume (e.g. to `deleting`).
 pub async fn set_volume_state(pool: &AnyPool, id: &str, state: &str) -> Result<()> {
     sqlx::query("UPDATE storage_volumes SET state=$1, updated_at=$2 WHERE id=$3")

@@ -1,7 +1,7 @@
 // Copyright (c) 2026 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! Monitor worker (PDF §15): periodically refresh inventory and evaluate alert rules
-//! (cluster unhealthy, pool near-full, OSD down) into `storage_alerts`.
+//! (cluster unhealthy, pool near-full, volume near-full, OSD down) into `storage_alerts`.
 //!
 //! Rules are deterministic and idempotent — each (rule, resource) maps to a stable alert id, so a
 //! recurring condition updates one row instead of piling up duplicates, and a cleared condition
@@ -19,6 +19,7 @@ use sqlx::{AnyPool, Row};
 pub mod audit_export;
 pub mod notify;
 pub mod prometheus;
+pub mod volumes;
 
 pub use notify::{OpsgenieConfig, PagerDutyConfig};
 
@@ -197,6 +198,7 @@ const QUOTA_CRITICAL: f64 = 0.95;
 pub async fn evaluate(pool: &AnyPool) -> Result<()> {
     evaluate_clusters(pool).await?;
     evaluate_pools(pool).await?;
+    volumes::evaluate(pool).await?;
     evaluate_osds(pool).await?;
     evaluate_capacity_forecast(pool).await?;
     // Day-2: conditions that previously failed silently.

@@ -318,13 +318,13 @@ pub(crate) async fn doctor_full(
     Ok(Json(report))
 }
 
-async fn add_checks(s: &AppState, report: &mut Value) {
+pub(super) async fn add_checks(s: &AppState, report: &mut Value) {
     let checks = crate::doctor::run_checks(s).await;
     report["checks_summary"] = crate::doctor::summarize(&checks);
     report["checks"] = json!(checks);
 }
 
-async fn doctor_report(s: &AppState) -> Value {
+pub(super) async fn doctor_report(s: &AppState) -> Value {
     let (_, Json(ready)) = readyz(State(s.clone())).await;
     // The report's `ok` still means everything it probed is healthy, backend included.
     let ready_ok = ready["status"] == "ready";

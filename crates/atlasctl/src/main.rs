@@ -40,6 +40,12 @@ enum Command {
     Ready,
     /// GET /doctor — operator one-pager (ready + inventory + alerts + jobs)
     Doctor,
+    /// GET /api/atlas/v1/support-bundle (admin) — redacted diagnostics as one JSON document
+    SupportBundle {
+        /// Write to this file instead of stdout. It must not exist yet; only you can read it.
+        #[arg(long, short)]
+        output: Option<std::path::PathBuf>,
+    },
     /// GET /version
     Version,
     /// GET /api/atlas/v1/backends
@@ -931,6 +937,47 @@ async fn doctor_request(client: &reqwest::Client, base: &str, token: Option<&str
     Ok(())
 }
 
+/// `atlasctl support-bundle`: print the bundle, or save it for attaching to a support request.
+async fn support_bundle_request(
+    client: &reqwest::Client,
+    base: &str,
+    token: Option<&str>,
+    output: Option<&std::path::Path>,
+) -> Result<()> {
+    let url = format!("{base}/api/atlas/v1/support-bundle");
+    let mut req = client.get(&url);
+    if let Some(t) = token {
+        req = req.bearer_auth(t);
+    }
+    let resp = req
+        .send()
+        .await
+        .with_context(|| format!("request to {url}"))?;
+    let status = resp.status();
+    let body = resp.text().await.context("reading the response")?;
+    if !status.is_success() {
+        anyhow::bail!("request failed: HTTP {status}: {body}");
+    }
+    let bundle: serde_json::Value =
+        serde_json::from_str(&body).context("the support bundle was not JSON")?;
+    let text = serde_json::to_string_pretty(&bundle)?;
+    let Some(path) = output else {
+        println!("{text}");
+        return Ok(());
+    };
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options
+        .open(path)
+        .with_context(|| format!("creating {}", path.display()))?;
+    std::io::Write::write_all(&mut file, text.as_bytes())
+        .with_context(|| format!("writing {}", path.display()))?;
+    eprintln!("wrote {}", path.display());
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     // reqwest is built with `rustls-no-provider` (see Cargo.toml); install ring before any client.
@@ -955,6 +1002,11 @@ async fn main() -> Result<()> {
         return doctor_request(&client, base, cli.token.as_deref()).await;
     }
 
+    if let Command::SupportBundle { output } = &cli.command {
+        return support_bundle_request(&client, base, cli.token.as_deref(), output.as_deref())
+            .await;
+    }
+
     if let Command::Io { cmd } = &cli.command {
         return io_request(&client, &cli.io_url, cli.token.as_deref(), cmd).await;
     }
@@ -962,7 +1014,7 @@ async fn main() -> Result<()> {
     let (method, path, body): (&str, String, Option<serde_json::Value>) = match &cli.command {
         Command::Health => ("GET", "/health".to_string(), None),
         Command::Ready => ("GET", "/readyz".to_string(), None),
-        Command::Doctor => unreachable!("handled above"),
+        Command::Doctor | Command::SupportBundle { .. } => unreachable!("handled above"),
         Command::Version => ("GET", "/version".to_string(), None),
         Command::Backends => ("GET", "/api/atlas/v1/backends".to_string(), None),
         Command::BackendsSummary => ("GET", "/api/atlas/v1/backends/summary".to_string(), None),
