@@ -619,7 +619,7 @@ fn pool_kind_from_name(name: &str) -> String {
 }
 
 /// Whether `name` is an image ceph-csi made to hold a volume snapshot: `csi-snap-<uuid>`.
-fn is_csi_snapshot_image(name: &str) -> bool {
+pub fn is_csi_snapshot_image(name: &str) -> bool {
     name.strip_prefix("csi-snap-")
         .is_some_and(|id| id.len() == 36 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'))
 }

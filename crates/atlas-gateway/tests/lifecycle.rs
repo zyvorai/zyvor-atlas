@@ -458,3 +458,68 @@ async fn volume_delete_refuses_while_snapshots_exist() {
         .unwrap();
     assert_eq!(accepted.status(), 202);
 }
+
+#[tokio::test]
+async fn an_image_kubernetes_uses_cannot_be_deleted_as_a_block_image() {
+    let (addr, pool) = spawn().await;
+    let base = format!("http://{addr}/api/atlas/v1");
+    let c = reqwest::Client::new();
+    atlas_inventory::upsert_volume(
+        &pool,
+        "bkd_ceph_lab",
+        "global",
+        &atlas_api_types::StorageVolume {
+            id: "vol_claimed".into(),
+            cluster_id: None,
+            pool_id: None,
+            name: "claimed".into(),
+            kind: atlas_api_types::VolumeKind::Block,
+            backend_native_id: Some("rbd:nvme/claimed".into()),
+            size_bytes: 1,
+            used_bytes: None,
+            state: "bound".into(),
+            health: atlas_api_types::Health::Ok,
+            kubernetes_namespace: Some("default".into()),
+            pvc_name: Some("claim".into()),
+            storage_class_name: None,
+        },
+        None,
+    )
+    .await
+    .unwrap();
+
+    for (image, expected) in [
+        ("claimed", 409),
+        ("csi-snap-d0ca301d-0ecf-472a-89b7-3e7ad3e33dbc", 409),
+        ("unclaimed", 202),
+    ] {
+        let status = c
+            .delete(format!("{base}/rbd-images/nvme/{image}"))
+            .send()
+            .await
+            .unwrap()
+            .status();
+        assert_eq!(status, expected, "{image}");
+    }
+
+    let image = format!("{base}/rbd-images/nvme/claimed");
+    for (action, body, expected) in [
+        ("rollback", json!({ "name": "s1" }), 409),
+        ("migrate?dest_pool=hdd", json!({}), 409),
+        (
+            "resize",
+            json!({ "size_bytes": 1073741824i64, "allow_shrink": true }),
+            409,
+        ),
+        ("resize", json!({ "size_bytes": 2147483648i64 }), 202),
+    ] {
+        let status = c
+            .post(format!("{image}/{action}"))
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+            .status();
+        assert_eq!(status, expected, "{action}");
+    }
+}

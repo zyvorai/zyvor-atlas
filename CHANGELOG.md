@@ -15,6 +15,8 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 - Expanding a PVC-backed volume is now audited (`volume.expand.requested`).
 - The `csi-snap-<uuid>` images behind CSI snapshots are no longer listed as volumes.
 - A volume whose PVC is bound stays `bound` through discovery instead of turning `available`.
+- Deleting, rolling back, shrinking or migrating a block image that backs a PVC or a `VolumeSnapshot` is refused
+  (`409`); these used to run on the image directly.
 
 ### Added (import backups from an external target)
 
