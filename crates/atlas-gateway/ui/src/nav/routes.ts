@@ -38,6 +38,7 @@ import {
   Route as RouteIcon,
   Server,
   Settings,
+  ShieldAlert,
   ShieldCheck,
   Sparkles,
   Timer,
@@ -76,6 +77,7 @@ import Fleet from "../views/Fleet";
 import FastStorage from "../views/FastStorage";
 import Maintenance from "../views/Maintenance";
 import DR from "../views/DR";
+import Ransomware from "../views/Ransomware";
 import Sources from "../views/databridge/Sources";
 import Plans from "../views/databridge/Plans";
 import PlanDetail from "../views/databridge/PlanDetail";
@@ -150,6 +152,7 @@ export const MODULES: NavModule[] = [
   { id: "schedules", codename: "chronos", label: "Schedules", path: "/schedules", icon: Timer, section: "DATA PROTECTION", minRole: "operator", element: Schedules },
   { id: "volume-groups", codename: "moirai", label: "Consistency groups", path: "/volume-groups", icon: Combine, section: "DATA PROTECTION", minRole: "operator", element: VolumeGroups },
   { id: "group-snapshots", codename: "pleiades", label: "Volume group snapshots", aka: "VolumeGroupSnapshot", path: "/group-snapshots", icon: Images, section: "DATA PROTECTION", minRole: "operator", element: GroupSnapshots },
+  { id: "ransomware", codename: "argus", label: "Ransomware protection", aka: "WORM snapshot lock", path: "/ransomware", icon: ShieldAlert, section: "DATA PROTECTION", minRole: "operator", element: Ransomware },
   { id: "dr", codename: "styx", label: "Disaster recovery", path: "/dr", icon: GitBranch, section: "DATA PROTECTION", minRole: "admin", element: DR },
 
   { id: "cloud-databases", codename: "prometheus", label: "Source databases", aka: "DataBridge cloud databases", path: "/databridge/sources", icon: CloudCog, section: "DATABRIDGE", minRole: "operator", element: Sources },

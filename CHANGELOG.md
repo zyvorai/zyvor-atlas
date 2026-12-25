@@ -43,6 +43,13 @@ before `0.2.0` were not tracked here — see `git log` for that history.
   only logged.
 - The day-2 guide no longer says Postgres URLs are refused.
 
+### Added (console: actions that were API-only)
+
+- Cancel a queued or running job (Jobs, admin). List revoked tokens and revoke a token (Users and
+  tokens). Add and remove storage backends, and run discovery on the chosen backend instead of
+  always `bkd_ceph_lab`. A Ransomware protection page assesses native filesystem volumes, takes
+  locked snapshots, locks snapshots, and requests and confirms two-admin unlocks.
+
 ### Changed (backups now copy data by default)
 
 - New backups and backup schedules default to `data` mode, which exports the volume to the

@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { Copy, Trash2, UserPlus } from "lucide-react";
 import { apiError, http, toast } from "../api/client";
 import { Badge, Button, Field, Label, Select, TerminalPane } from "../ui/kit";
-import { del } from "../ui/confirm";
+import { confirmThen, del } from "../ui/confirm";
 import { ListPage } from "../ui/templates/ListPage";
 import { navCrumbs } from "../nav/routes";
 import { Table } from "../ui/Table";
@@ -20,6 +20,8 @@ type ConsoleUser = {
   created_at?: string | null;
   kind: "bootstrap" | "user";
 };
+
+type RevokedToken = { jti: string; revoked_by?: string | null; revoked_at: string };
 
 const ROLES = [
   { id: "viewer", label: "Viewer", level: 0, hint: "Read-only inventory and metrics" },
@@ -54,6 +56,42 @@ export default function Access() {
   const tenantTrim = newTenant.trim();
   const tenantInvalid = tenantTrim !== "" && !/^[A-Za-z0-9._-]{1,64}$/.test(tenantTrim);
 
+  const [revoked, setRevoked] = useState<RevokedToken[] | undefined>(undefined);
+  const [revokedErr, setRevokedErr] = useState(false);
+  const [revokeId, setRevokeId] = useState("");
+
+  const loadRevoked = async () => {
+    try {
+      const r = await http.get("/auth/tokens/revoked");
+      setRevoked(Array.isArray(r.data) ? r.data : []);
+      setRevokedErr(false);
+    } catch (e) {
+      setRevokedErr(true);
+      setRevoked(undefined);
+      toast(apiError(e), "err");
+    }
+  };
+
+  const revoke = (jti: string) =>
+    confirmThen(
+      {
+        title: `Revoke token ${jti}?`,
+        message: "Anything using this token is refused from now on. This cannot be undone.",
+        confirmLabel: "Revoke token",
+        danger: true,
+      },
+      async () => {
+        try {
+          await http.post(`/auth/tokens/${encodeURIComponent(jti)}/revoke`);
+          toast("token revoked", "ok");
+          setRevokeId("");
+          await loadRevoked();
+        } catch (e) {
+          toast(apiError(e), "err");
+        }
+      },
+    );
+
   const loadUsers = async () => {
     setUsersBusy(true);
     setUsersErr(false);
@@ -74,6 +112,7 @@ export default function Access() {
     // before the first await, which is what's flagged here — standard fetch-on-mount pattern.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void loadUsers();
+    void loadRevoked();
   }, []);
 
   const n = users?.length || 0;
@@ -403,7 +442,12 @@ export default function Access() {
                 <TerminalPane title="Bearer token">
                   <span className="term-str">{result.token}</span>
                 </TerminalPane>
-                <div className="flex justify-end">
+                <div className="flex justify-end gap-2">
+                  {result.jti && (
+                    <button type="button" className="at-btn compact" onClick={() => void revoke(result.jti)}>
+                      Revoke this token
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="at-btn compact"
@@ -426,6 +470,41 @@ export default function Access() {
           </div>
         </div>
       </div>
+
+      <div className="at-panel">
+        <div className="at-panel-bar">
+          <h2 className="at-caption">Revoke a token</h2>
+        </div>
+        <div className="at-form-grid ac-form">
+          <div>
+            <Label htmlFor="ac-jti">Token ID (jti)</Label>
+            <Field id="ac-jti" value={revokeId} onChange={(e) => setRevokeId(e.target.value)} autoComplete="off" />
+            <div className="text-xs text-muted-foreground mt-1">
+              The ID is in the token's jti claim and in the audit log entry for its issue.
+            </div>
+          </div>
+          <div>
+            <Button variant="danger" disabled={revokeId.trim() === ""} onClick={() => void revoke(revokeId.trim())}>
+              Revoke token
+            </Button>
+          </div>
+        </div>
+      </div>
+
+      <Table
+        soundings
+        panelTitle="Revoked tokens"
+        rows={revoked}
+        error={revokedErr}
+        onRetry={() => void loadRevoked()}
+        empty="No revoked tokens."
+        rowKey={(t) => t.jti}
+        cols={[
+          { h: "Token ID", f: (t) => t.jti, mono: true },
+          { h: "Revoked by", f: (t) => t.revoked_by || "—", mono: true },
+          { h: "Revoked at", f: (t) => t.revoked_at },
+        ]}
+      />
     </ListPage>
   );
 }
