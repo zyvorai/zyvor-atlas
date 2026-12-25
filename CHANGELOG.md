@@ -9,6 +9,14 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Added (guided failed-disk replacement)
+
+- A staged, resumable OSD replacement for host-based Rook clusters: API (`/osd-replacements`),
+  `atlasctl osd-replace-*` and a **Replace a disk** console page (admin). Each step re-asks Ceph
+  (`ok-to-stop`, `safe-to-destroy`), destructive steps need a typed confirmation, one replacement
+  runs at a time, and each step is audited. Atlas never wipes a device. See
+  `docs/OSD_REPLACEMENT.md`.
+
 ### Changed (backups now copy data by default)
 
 - New backups and backup schedules default to `data` mode, which exports the volume to the

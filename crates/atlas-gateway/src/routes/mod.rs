@@ -29,6 +29,7 @@ pub mod native_health;
 mod object_store;
 pub(crate) mod observability;
 mod oidc;
+mod osd_replacement;
 mod owners;
 pub(crate) mod planning;
 pub(crate) mod protection;
@@ -68,6 +69,7 @@ use meta::*;
 use object_store::*;
 use observability::*;
 use oidc::*;
+use osd_replacement::*;
 use owners::*;
 use protection::*;
 use rbd::*;
@@ -180,6 +182,17 @@ pub fn router(state: AppState) -> Router {
         .route("/osds/{osd_id}/out", post(osd_out))
         .route("/osds/{osd_id}/in", post(osd_in))
         .route("/osds/{osd_id}/reweight", post(osd_reweight))
+        .route(
+            "/osd-replacements",
+            get(list_osd_replacements).post(start_osd_replacement),
+        )
+        .route("/osd-replacements/plan", get(plan_osd_replacement))
+        .route("/osd-replacements/{id}", get(get_osd_replacement))
+        .route(
+            "/osd-replacements/{id}/advance",
+            post(advance_osd_replacement),
+        )
+        .route("/osd-replacements/{id}/abort", post(abort_osd_replacement))
         .route("/pools", get(list_pools))
         .route("/ceph/status", get(get_ceph_status))
         .route("/ceph/osd-tree", get(get_ceph_osd_tree))

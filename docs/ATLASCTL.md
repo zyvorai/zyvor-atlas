@@ -57,6 +57,12 @@ Read-only. `discover` is the one write: it triggers a discovery pass.
 | `atlasctl clusters` | - | GET `/api/atlas/v1/clusters` |
 | `atlasctl pools` | - | GET `/api/atlas/v1/pools` |
 | `atlasctl osds` | - | GET `/api/atlas/v1/osds` |
+| `atlasctl osd-replace-plan` | `<OSD_ID>` | GET `/api/atlas/v1/osd-replacements/plan` |
+| `atlasctl osd-replace-start` | `<OSD_ID> --confirm` | POST `/api/atlas/v1/osd-replacements` |
+| `atlasctl osd-replacements` | - | GET `/api/atlas/v1/osd-replacements` |
+| `atlasctl osd-replace-show` | `<ID>` | GET `/api/atlas/v1/osd-replacements/{id}` |
+| `atlasctl osd-replace-advance` | `<ID> --step [--confirm]` | POST `/api/atlas/v1/osd-replacements/{id}/advance` |
+| `atlasctl osd-replace-abort` | `<ID> --confirm` | POST `/api/atlas/v1/osd-replacements/{id}/abort` |
 | `atlasctl storage-classes` | - | GET `/api/atlas/v1/storage-classes` (live from Kubernetes) |
 | `atlasctl tenants` | - | GET `/api/atlas/v1/tenants` |
 | `atlasctl policies` | - | GET `/api/atlas/v1/policies` |

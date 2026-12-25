@@ -317,6 +317,8 @@ Run the alert rules on demand (also runs every `ATLAS_MONITOR_INTERVAL_SECS`).
   The pause is stored in the database: it survives a restart and applies to every replica.
 - `POST /api/atlas/v1/osds/{osd_id}/out` · `/in` · `/reweight?weight=0.8` — OSD maintenance as async
   jobs (`ceph osd out|in|reweight`); `202 + job id`.
+- `/api/atlas/v1/osd-replacements` — guided failed-disk replacement (admin): `plan`, start, `{id}`,
+  `{id}/advance`, `{id}/abort`. See [OSD_REPLACEMENT.md](OSD_REPLACEMENT.md).
 - `GET /api/atlas/v1/osds/ok-to-stop?ids=0,1` — would stopping these OSDs together leave every placement
   group available (`ceph osd ok-to-stop`)? Read-only. Returns `{ok_to_stop, osd_ids, detail}`; a `false`
   answer carries Ceph's PG counts and reason in `detail` rather than being an error. `404` for an OSD that does

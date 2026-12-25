@@ -34,6 +34,7 @@ pub mod kv_cache;
 pub mod leader;
 pub mod mcp_confirm;
 pub mod metrics;
+pub mod osd_replacements;
 pub mod owners;
 pub mod proposals;
 pub mod protection;

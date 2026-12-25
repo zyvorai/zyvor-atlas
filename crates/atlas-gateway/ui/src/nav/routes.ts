@@ -22,6 +22,7 @@ import {
   Database,
   DatabaseZap,
   Disc,
+  Replace,
   FileClock,
   Gauge,
   GitBranch,
@@ -74,6 +75,7 @@ import Fleet from "../views/Fleet";
 import FastStorage from "../views/FastStorage";
 import Maintenance from "../views/Maintenance";
 import DR from "../views/DR";
+import OsdReplacement from "../views/OsdReplacement";
 import Sources from "../views/databridge/Sources";
 import Plans from "../views/databridge/Plans";
 import PlanDetail from "../views/databridge/PlanDetail";
@@ -166,6 +168,7 @@ export const MODULES: NavModule[] = [
   { id: "ceph", codename: "kraken", label: "Ceph", path: "/ceph", icon: Aperture, section: "INFRASTRUCTURE", minRole: "operator", pinned: true, shortcut: "C", element: Ceph },
   { id: "cluster", codename: "oracle", label: "Cluster topology", aka: "Cluster hosts OSDs", path: "/cluster", icon: Network, section: "INFRASTRUCTURE", minRole: "operator", element: Cluster },
   { id: "disks", codename: "vulcan", label: "Disk setup", aka: "Disks", path: "/disks", icon: Disc, section: "INFRASTRUCTURE", minRole: "admin", element: Disks },
+  { id: "osd-replacement", codename: "asklepios", label: "Replace a disk", aka: "OSD replacement failed disk", path: "/osd-replacement", icon: Replace, section: "INFRASTRUCTURE", minRole: "admin", element: OsdReplacement },
   { id: "fast-storage", codename: "boreas", label: "Fast storage", path: "/fast-storage", icon: Zap, section: "INFRASTRUCTURE", minRole: "operator", element: FastStorage },
   { id: "backends", codename: "gaia", label: "Storage backends", aka: "Backends", path: "/backends", icon: Server, section: "INFRASTRUCTURE", minRole: "admin", element: Backends },
   { id: "kubernetes", codename: "talos", label: "Kubernetes", path: "/kubernetes", icon: Boxes, section: "INFRASTRUCTURE", minRole: "operator", element: Kubernetes },
