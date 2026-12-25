@@ -30,6 +30,10 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 - A live agent that could not attach answers 503 on its measurement routes (MCP tools say
   `unavailable`) and drops `atlas_io_risk_level`, instead of reporting empty results as healthy.
   Needs an agent image built from this release. Not compiled or run.
+### Fixed (RBD volume usage with snapshots, and after a failed measurement)
+
+- Usage of an RBD image with snapshots was taken from a single `rbd du` row, which counts only what was written since one snapshot, so "volume full" alerts under-reported or cleared. Such images are now measured with `rbd diff --whole-object` (one extra command per image with snapshots). Snapshot-only data is not counted.
+- A discovery pass whose `rbd du` failed overwrote `used_bytes` with null; it now keeps the last measured value. Not compiled or run.
 
 ### Changed (group snapshot setup is opt-in)
 

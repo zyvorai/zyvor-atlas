@@ -962,7 +962,9 @@ pub async fn upsert_discovery_since(
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
              ON CONFLICT(id) DO UPDATE SET
                 cluster_id=excluded.cluster_id, pool_id=excluded.pool_id, name=excluded.name, kind=excluded.kind,
-                backend_native_id=excluded.backend_native_id, used_bytes=excluded.used_bytes,
+                backend_native_id=excluded.backend_native_id,
+                -- NULL means this pass could not measure usage: keep the last measurement.
+                used_bytes=COALESCE(excluded.used_bytes, storage_volumes.used_bytes),
                 -- A row written since the listing was taken may have been resized since: an older
                 -- size must not undo that (tenant quotas are counted from it).
                 size_bytes=CASE WHEN storage_volumes.updated_at > $16 THEN storage_volumes.size_bytes

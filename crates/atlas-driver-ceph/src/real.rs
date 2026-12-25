@@ -436,11 +436,15 @@ impl StorageDriver for RealCephDriver {
         let empty = vec![];
         let images = out.as_array().unwrap_or(&empty);
         // `rbd ls -l` has no `used_size` field (only `size`, the provisioned size); fetch actual
-        // usage separately via `rbd du`.
+        // usage separately via `rbd du`. A failure leaves usage unknown, which keeps the last
+        // measured value in the inventory.
         let used: std::collections::HashMap<String, i64> =
             crate::cmd::rbd_du_pool_at(&self.prefix(), pool)
                 .await
-                .unwrap_or_default()
+                .unwrap_or_else(|e| {
+                    tracing::warn!("usage of pool {pool} unknown: {e}");
+                    Vec::new()
+                })
                 .into_iter()
                 .collect();
         Ok(images
