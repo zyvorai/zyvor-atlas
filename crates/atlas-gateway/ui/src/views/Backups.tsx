@@ -198,17 +198,25 @@ export default function Backups() {
             {
               name: "mode",
               label: "Mode",
-              options: [
-                { value: "snapshot", label: "snapshot" },
-                { value: "data", label: "data" },
-              ],
+              // Without a source snapshot (an imported backup) only the data can be restored.
+              options: restore.snapshot_id
+                ? [
+                    { value: "snapshot", label: "snapshot" },
+                    { value: "data", label: "data" },
+                  ]
+                : [{ value: "data", label: "data" }],
+            },
+            {
+              name: "namespace",
+              label: restore.snapshot_id ? "Namespace (optional)" : "Namespace",
+              optional: !!restore.snapshot_id,
             },
           ]}
           onSubmit={(v) =>
             submitJob(
               "post",
               "/restore-jobs",
-              { backup_id: restore.id, name: v.name || undefined, mode: v.mode },
+              { backup_id: restore.id, name: v.name || undefined, mode: v.mode, namespace: v.namespace || undefined },
               "restore",
               () => inv("volumes"),
             )

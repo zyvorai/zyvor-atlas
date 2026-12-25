@@ -36,6 +36,54 @@ pub async fn insert_backup(
     Ok(())
 }
 
+/// Record a backup found in a bucket, under its own id and creation time. A record that already
+/// has the id is left exactly as it is; returns whether a row was added.
+pub async fn insert_imported(
+    pool: &AnyPool,
+    backup: &BackupRecord,
+    manifest: &serde_json::Value,
+) -> Result<bool> {
+    let done = sqlx::query(
+        "INSERT INTO storage_backups
+            (id, tenant_id, volume_id, bucket_id, object_key, format, checksum, state, manifest, created_at, parent_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+         ON CONFLICT (id) DO NOTHING",
+    )
+    .bind(&backup.id)
+    .bind(&backup.tenant_id)
+    .bind(&backup.volume_id)
+    .bind(&backup.bucket_id)
+    .bind(&backup.object_key)
+    .bind(&backup.format)
+    .bind(backup.checksum.as_deref())
+    .bind(&backup.state)
+    .bind(manifest.to_string())
+    .bind(backup.created_at.as_deref())
+    .bind(backup.parent_id.as_deref())
+    .execute(pool)
+    .await?;
+    Ok(done.rows_affected() > 0)
+}
+
+/// The manifest recorded with a backup: where its volume was and how large it is.
+pub async fn get_manifest(pool: &AnyPool, id: &str) -> Result<Option<serde_json::Value>> {
+    let text: Option<String> =
+        sqlx::query_scalar("SELECT manifest FROM storage_backups WHERE id=$1")
+            .bind(id)
+            .fetch_optional(pool)
+            .await?;
+    Ok(text.and_then(|t| serde_json::from_str(&t).ok()))
+}
+
+pub async fn set_manifest(pool: &AnyPool, id: &str, manifest: &serde_json::Value) -> Result<()> {
+    sqlx::query("UPDATE storage_backups SET manifest=$1 WHERE id=$2")
+        .bind(manifest.to_string())
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 pub async fn set_state(
     pool: &AnyPool,
     id: &str,

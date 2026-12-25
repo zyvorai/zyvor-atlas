@@ -11,6 +11,7 @@
 //! without changing the gateway (see `docs/HA.md`).
 
 mod backup_chain;
+mod catalog_import;
 mod dispatch;
 mod engine;
 mod external;
@@ -19,6 +20,7 @@ mod pending;
 mod scheduler;
 mod spec;
 
+pub use catalog_import::{import_backups, ImportReport, ImportedBackup, SkippedObject};
 pub use engine::{recover, recover_since, JobEngine, JobEngineOptions};
 pub use external::{parse_external_endpoint, vet_external_endpoint};
 pub use pending::{reconcile_pending_volumes, spawn_pending_volume_reconciler};

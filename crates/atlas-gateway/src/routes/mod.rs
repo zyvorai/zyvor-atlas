@@ -453,6 +453,7 @@ pub fn router(state: AppState) -> Router {
         .route("/buckets", get(list_buckets).post(create_bucket))
         .route("/buckets/{id}", get(get_bucket).delete(delete_bucket))
         .route("/backup-targets", post(register_backup_target))
+        .route("/backup-targets/{id}/import", post(import_backup_target))
         .route("/backup-jobs", post(create_backup))
         .route("/restore-jobs", post(create_restore))
         .route("/backups", get(list_backups))

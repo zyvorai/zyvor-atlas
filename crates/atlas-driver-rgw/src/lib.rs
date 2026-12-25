@@ -124,6 +124,35 @@ impl S3Target {
         Ok(resp.bytes().await?.to_vec())
     }
 
+    /// At most the first `max` bytes of an object: for reading something whose size cannot be
+    /// trusted, or only its header.
+    pub async fn get_object_prefix(&self, key: &str, max: usize) -> Result<Vec<u8>> {
+        let action = self.bucket.get_object(Some(&self.creds), key);
+        let resp = self
+            .http
+            .get(action.sign(SIGN_TTL))
+            .send()
+            .await
+            .map_err(reqwest::Error::without_url)
+            .with_context(|| format!("GET {key}"))?;
+        if !resp.status().is_success() {
+            anyhow::bail!("GET {key} failed: HTTP {}", resp.status());
+        }
+        let mut out = Vec::new();
+        let mut stream = resp.bytes_stream();
+        while out.len() < max {
+            let Some(chunk) = stream.next().await else {
+                break;
+            };
+            let chunk = chunk
+                .map_err(reqwest::Error::without_url)
+                .with_context(|| format!("stream body {key}"))?;
+            let take = chunk.len().min(max - out.len());
+            out.extend_from_slice(&chunk[..take]);
+        }
+        Ok(out)
+    }
+
     /// Whether an object exists (via GET; RGW/reqwest keep this simple for the MVP).
     pub async fn object_exists(&self, key: &str) -> bool {
         self.get_object(key).await.is_ok()

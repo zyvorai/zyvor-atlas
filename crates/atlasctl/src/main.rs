@@ -674,9 +674,24 @@ enum Command {
         backup_id: String,
         #[arg(long)]
         name: Option<String>,
-        /// "snapshot" (default) or "data" (reconstruct from the RBD diff in S3).
-        #[arg(long, default_value = "snapshot")]
-        mode: String,
+        /// "snapshot" or "data" (reconstruct from the RBD diff in S3). Default: snapshot, or data
+        /// for an imported backup.
+        #[arg(long)]
+        mode: Option<String>,
+        /// Namespace for the new PVC (required for an imported backup).
+        #[arg(long)]
+        namespace: Option<String>,
+        /// Data mode: PVC size in bytes, when Atlas does not know the backed-up volume's size.
+        #[arg(long)]
+        size_bytes: Option<i64>,
+    },
+    /// POST /api/atlas/v1/backup-targets/{id}/import — recreate backup records from an external
+    /// target's bucket
+    ImportBackups {
+        bucket_id: String,
+        /// Report only; record nothing.
+        #[arg(long)]
+        dry_run: bool,
     },
 
     // ---- Day-2 / DR / DataBridge (parity with REST) ----
@@ -1798,10 +1813,20 @@ async fn main() -> Result<()> {
             backup_id,
             name,
             mode,
+            namespace,
+            size_bytes,
         } => (
             "POST",
             "/api/atlas/v1/restore-jobs".to_string(),
-            Some(serde_json::json!({ "backup_id": backup_id, "name": name, "mode": mode })),
+            Some(serde_json::json!({
+                "backup_id": backup_id, "name": name, "mode": mode,
+                "namespace": namespace, "size_bytes": size_bytes
+            })),
+        ),
+        Command::ImportBackups { bucket_id, dry_run } => (
+            "POST",
+            format!("/api/atlas/v1/backup-targets/{bucket_id}/import"),
+            Some(serde_json::json!({ "dry_run": dry_run })),
         ),
         Command::Maintenance => ("GET", "/api/atlas/v1/maintenance".to_string(), None),
         Command::SetMaintenance { paused } => (
