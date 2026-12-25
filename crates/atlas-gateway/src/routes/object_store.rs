@@ -921,7 +921,8 @@ pub(crate) async fn enqueue_backup_delete(
         .await;
 }
 
-/// Retention: prune backups for a volume beyond the `keep` most recent (enqueues delete jobs).
+/// Retention: prune backups for a volume older than its newest `keep` successful ones (enqueues
+/// delete jobs). The same rule as scheduled pruning, see [`atlas_jobs::prunable_beyond_keep`].
 pub(crate) async fn prune_backups(s: &AppState, actor_id: &str, volume_id: &str, keep: i64) {
     if keep <= 0 {
         return;
@@ -930,12 +931,7 @@ pub(crate) async fn prune_backups(s: &AppState, actor_id: &str, volume_id: &str,
         Ok(a) => a,
         Err(_) => return,
     };
-    let candidates = all
-        .iter()
-        .skip(keep as usize)
-        .map(|b| b.id.clone())
-        .collect();
-    for old in atlas_inventory::backups::prunable(&all, &candidates) {
+    for old in atlas_jobs::prunable_beyond_keep(&all, keep) {
         enqueue_backup_delete(s, actor_id, old).await;
     }
 }
@@ -967,12 +963,35 @@ pub(crate) async fn prune_backups_by_age(
     }
 }
 
+/// The mode a new backup or backup schedule runs in. It defaults to `data`: a `manifest` backup
+/// copies no volume data, so it has to be asked for by name.
+pub(crate) fn backup_mode(
+    requested: Option<&str>,
+    kind: atlas_api_types::VolumeKind,
+) -> Result<String, AppError> {
+    match requested.unwrap_or("data") {
+        "manifest" => Ok("manifest".into()),
+        mode @ ("data" | "incremental") if kind == atlas_api_types::VolumeKind::Block => {
+            Ok(mode.into())
+        }
+        "data" | "incremental" => Err(AppError::Validation(
+            "data backups support block volumes only; mode \"manifest\" records metadata and \
+             copies no data"
+                .into(),
+        )),
+        other => Err(AppError::Validation(format!(
+            "mode must be data, incremental or manifest, not {other:?}"
+        ))),
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub(crate) struct CreateBackupBody {
     volume_id: String,
     bucket_id: String,
-    /// "manifest" (default), "data" (also exports the whole RBD image to S3) or "incremental"
-    /// (only what changed since the previous data backup; a full one if there is none to build on).
+    /// "data" (default; exports the whole RBD image to S3), "incremental" (only what changed since
+    /// the previous data backup; a full one if there is none to build on) or "manifest" (metadata
+    /// only).
     #[serde(default)]
     mode: Option<String>,
     /// Retain only the most recent `keep` backups for this volume (0/absent = config default).
@@ -1008,6 +1027,8 @@ pub(crate) async fn create_backup(
         .pvc_name
         .clone()
         .ok_or_else(|| AppError::Validation("volume has no pvc".into()))?;
+
+    let mode = backup_mode(body.mode.as_deref(), vol.kind)?;
 
     let bucket = atlas_inventory::buckets::get_bucket(&s.pool, &body.bucket_id)
         .await?
@@ -1091,7 +1112,7 @@ pub(crate) async fn create_backup(
         bucket_endpoint,
         bucket_name,
         bucket_region,
-        mode: body.mode.unwrap_or_else(|| "manifest".into()),
+        mode,
     };
     let job = s
         .jobs

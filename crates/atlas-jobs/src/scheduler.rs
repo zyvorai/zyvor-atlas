@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{anyhow, Result};
+use atlas_api_types::BackupRecord;
 use sqlx::AnyPool;
 
 use crate::engine::JobEngine;
@@ -34,8 +35,49 @@ pub fn spawn_scheduler(pool: AnyPool, jobs: JobEngine, tick_secs: u64, is_leader
     });
 }
 
-/// Marker embedded in scheduled snapshot names so retention only prunes scheduler-created snapshots.
-const SCHED_MARKER: &str = "-sched-";
+use atlas_inventory::schedules::SCHEDULED_SNAPSHOT_MARKER as SCHED_MARKER;
+
+/// A run that could not be started: log it, raise an alert and leave an audit record. Without this
+/// the schedule shows a fresh `last_run_at` and nothing says that no job exists.
+async fn report_failure(pool: &AnyPool, sched: &atlas_api_types::SnapshotSchedule, error: &str) {
+    tracing::warn!("schedule {}: {} failed: {error}", sched.id, sched.kind);
+    let evidence = serde_json::json!({ "volume_id": sched.volume_id, "error": error });
+    if let Err(e) = atlas_inventory::alerts::upsert_open(
+        pool,
+        &atlas_inventory::schedules::failed_alert_id(&sched.id),
+        "critical",
+        "scheduler",
+        "schedule",
+        &sched.id,
+        &format!("Scheduled {} could not start", sched.kind),
+        &format!("Volume {}: {error}", sched.volume_id),
+        &evidence,
+    )
+    .await
+    {
+        tracing::warn!("schedule {}: raising the alert failed: {e:#}", sched.id);
+    }
+    let _ = atlas_inventory::audit::record(
+        pool,
+        Some(&sched.tenant_id),
+        "scheduler",
+        "schedule.run",
+        "schedule",
+        &sched.id,
+        "failure",
+        Some(evidence),
+        None,
+    )
+    .await;
+}
+
+/// The run was started: close the alert from an earlier failure to start.
+async fn report_started(pool: &AnyPool, schedule_id: &str) {
+    let id = atlas_inventory::schedules::failed_alert_id(schedule_id);
+    if let Err(e) = atlas_inventory::alerts::resolve(pool, &id).await {
+        tracing::warn!("schedule {schedule_id}: resolving the alert failed: {e:#}");
+    }
+}
 
 async fn run_due_schedules(pool: &AnyPool, jobs: &JobEngine) -> Result<()> {
     let due = atlas_inventory::schedules::due(pool).await?;
@@ -48,18 +90,20 @@ async fn run_due_schedules(pool: &AnyPool, jobs: &JobEngine) -> Result<()> {
         let vol = match atlas_inventory::get_volume(pool, &sched.volume_id).await {
             Ok(Some(v)) => v,
             _ => {
-                tracing::warn!("schedule {}: volume {} gone", sched.id, sched.volume_id);
+                report_failure(pool, &sched, "the volume no longer exists").await;
                 continue;
             }
         };
         let (Some(namespace), Some(pvc_name)) =
             (vol.kubernetes_namespace.clone(), vol.pvc_name.clone())
         else {
+            report_failure(pool, &sched, "the volume has no PVC").await;
             continue;
         };
         if sched.kind == "backup" {
-            if let Err(e) = run_backup_schedule(pool, jobs, &sched, &namespace, &pvc_name).await {
-                tracing::warn!("schedule {}: backup failed: {e:#}", sched.id);
+            match run_backup_schedule(pool, jobs, &sched, &namespace, &pvc_name).await {
+                Ok(()) => report_started(pool, &sched.id).await,
+                Err(e) => report_failure(pool, &sched, &format!("{e:#}")).await,
             }
             continue;
         }
@@ -78,9 +122,10 @@ async fn run_due_schedules(pool: &AnyPool, jobs: &JobEngine) -> Result<()> {
             .enqueue(&job_id, &sched.tenant_id, "scheduler", spec, None)
             .await
         {
-            tracing::warn!("schedule {}: enqueue snapshot failed: {e:#}", sched.id);
+            report_failure(pool, &sched, &format!("enqueue snapshot: {e:#}")).await;
             continue;
         }
+        report_started(pool, &sched.id).await;
         prune_scheduled_snapshots(pool, jobs, &sched.volume_id, sched.keep).await;
     }
     Ok(())
@@ -210,8 +255,34 @@ async fn run_backup_schedule(
     Ok(())
 }
 
-/// Delete the volume's backups beyond the newest `keep` (enqueues backup-delete jobs). Retains
-/// `keep - 1` persisted backups since one is being created this tick.
+/// Which of a volume's backups (newest first, given by state) may be pruned: everything older than
+/// the `keep`-th newest successful one. Pending and failed backups never count towards `keep`, so a
+/// backup that is still running, or never finishes, cannot push out the last good copy. Right after
+/// a tick this leaves one more than `keep`; the next tick removes it once the new one has succeeded.
+pub fn prune_from<'a>(states: impl Iterator<Item = &'a str>, keep: i64) -> Option<usize> {
+    if keep <= 0 {
+        return None;
+    }
+    states
+        .enumerate()
+        .filter(|(_, state)| matches!(*state, "verified" | "completed"))
+        .nth((keep - 1) as usize)
+        .map(|(index, _)| index + 1)
+}
+
+/// The backups count-based retention may delete: those [`prune_from`] selects, except any that a
+/// kept incremental depends on. `all` is every backup of the volume, newest first. Children come
+/// before their parents.
+pub fn prunable_beyond_keep(all: &[BackupRecord], keep: i64) -> Vec<&BackupRecord> {
+    let Some(first_old) = prune_from(all.iter().map(|b| b.state.as_str()), keep) else {
+        return Vec::new();
+    };
+    let candidates = all[first_old..].iter().map(|b| b.id.clone()).collect();
+    atlas_inventory::backups::prunable(all, &candidates)
+}
+
+/// Delete the volume's backups older than its newest `keep` successful ones (enqueues
+/// backup-delete jobs).
 async fn prune_scheduled_backups(pool: &AnyPool, jobs: &JobEngine, volume_id: &str, keep: i64) {
     if keep <= 0 {
         return;
@@ -220,9 +291,7 @@ async fn prune_scheduled_backups(pool: &AnyPool, jobs: &JobEngine, volume_id: &s
         Ok(a) => a,
         Err(_) => return,
     };
-    let retain = (keep - 1).max(0) as usize;
-    let candidates = all.iter().skip(retain).map(|b| b.id.clone()).collect();
-    for old in atlas_inventory::backups::prunable(&all, &candidates) {
+    for old in prunable_beyond_keep(&all, keep) {
         let bucket = match atlas_inventory::buckets::get_bucket(pool, &old.bucket_id).await {
             Ok(Some(b)) if b.state == "bound" => b,
             _ => continue,
@@ -257,5 +326,75 @@ async fn prune_scheduled_backups(pool: &AnyPool, jobs: &JobEngine, volume_id: &s
         let _ = jobs
             .enqueue(&job_id, &old.tenant_id, "scheduler", spec, None)
             .await;
+    }
+}
+
+#[cfg(test)]
+mod prune_tests {
+    use super::{prunable_beyond_keep, prune_from, BackupRecord};
+
+    #[test]
+    fn keep_count_spares_the_parents_of_a_kept_incremental() {
+        let backup = |id: &str, parent: Option<&str>| BackupRecord {
+            id: id.into(),
+            tenant_id: "t".into(),
+            volume_id: "v".into(),
+            snapshot_id: None,
+            bucket_id: "b".into(),
+            object_key: id.into(),
+            format: "rbd-export-diff".into(),
+            checksum: None,
+            state: "verified".into(),
+            created_at: None,
+            parent_id: parent.map(Into::into),
+        };
+        // Newest first.
+        let all = [
+            backup("i1", Some("f2")),
+            backup("f2", None),
+            backup("f1", None),
+        ];
+        let pruned: Vec<_> = prunable_beyond_keep(&all, 1)
+            .iter()
+            .map(|b| b.id.as_str())
+            .collect();
+        assert_eq!(pruned, ["f1"]);
+    }
+
+    fn pruned<'a>(states: &[&'a str], keep: i64) -> Vec<&'a str> {
+        match prune_from(states.iter().copied(), keep) {
+            Some(first) => states[first..].to_vec(),
+            None => Vec::new(),
+        }
+    }
+
+    #[test]
+    fn keep_one_never_deletes_the_backup_just_taken() {
+        assert!(pruned(&["pending"], 1).is_empty());
+        assert!(pruned(&["pending", "verified"], 1).is_empty());
+        assert_eq!(pruned(&["verified", "completed"], 1), ["completed"]);
+    }
+
+    #[test]
+    fn keeps_exactly_keep_successful_backups() {
+        let states = ["verified", "completed", "verified", "verified"];
+        assert_eq!(pruned(&states, 3), ["verified"]);
+        assert!(pruned(&states, 4).is_empty());
+        assert!(pruned(&states, 9).is_empty());
+    }
+
+    #[test]
+    fn unfinished_backups_do_not_push_out_good_ones() {
+        let states = [
+            "pending", "pending", "verified", "pending", "verified", "pending",
+        ];
+        assert!(pruned(&states, 3).is_empty());
+        assert_eq!(pruned(&states, 2), ["pending"]);
+    }
+
+    #[test]
+    fn zero_or_negative_keep_prunes_nothing() {
+        assert!(pruned(&["verified", "verified"], 0).is_empty());
+        assert!(pruned(&["verified"], -1).is_empty());
     }
 }

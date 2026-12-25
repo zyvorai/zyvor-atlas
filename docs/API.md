@@ -610,10 +610,11 @@ Snapshot a volume and write a backup manifest to a (bound) bucket over S3, verif
 `keep` (default `ATLAS_BACKUP_KEEP`, 0=unlimited) retains only the most recent N backups for the
 volume, pruning older ones. `max_age_secs` (default `ATLAS_BACKUP_MAX_AGE_SECS`, 0=disabled) prunes
 backups for the volume older than the cutoff. Both prune via delete jobs after the backup completes.
-`mode` is `manifest` (default), `data` (full `rbd export-diff`) or `incremental`
-([CHANGED_BLOCKS.md](CHANGED_BLOCKS.md#incremental-backups)).
+`mode` is `data` (default; full `rbd export-diff`), `incremental`
+([CHANGED_BLOCKS.md](CHANGED_BLOCKS.md#incremental-backups)) or `manifest` (metadata only). `data`
+and `incremental` need a block volume.
 List with `GET /api/atlas/v1/backups?volume_id=<id>` to scope to one volume.
-`mode` (default `manifest`) — `data` also exports the **real RBD image data** (`rbd export-diff`) to
+`data` also exports the **real RBD image data** (`rbd export-diff`) to
 `<object_key>.rbd-diff` in the bucket and records `data_bytes`/`data_checksum` in the manifest. The
 data is **streamed** `rbd export-diff` → S3 multipart upload (16 MiB parts, sha256 over the stream) —
 there is no in-memory size cap. Restore streams the object back into `rbd import-diff`.

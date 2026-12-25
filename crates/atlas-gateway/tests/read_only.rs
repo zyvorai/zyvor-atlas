@@ -1265,10 +1265,14 @@ async fn backup_retention_prunes_old() {
         )
         .await
         .unwrap();
+        atlas_inventory::backups::set_state(&pool, &format!("bkp_ret{n}"), "verified", None, None)
+            .await
+            .unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(2)).await;
     }
 
-    // New backup with keep=2 → prune the 2 oldest (of the 4 total) via delete jobs.
+    // New backup with keep=2: the 2 newest successful ones stay. While the new backup is still
+    // pending that prunes only the oldest; if its job has already succeeded, the 2 oldest.
     let r = client()
         .post(format!("{base}/api/atlas/v1/backup-jobs"))
         .json(&serde_json::json!({
@@ -1293,7 +1297,10 @@ async fn backup_retention_prunes_old() {
         .iter()
         .filter(|j| j["job_type"] == "backup.delete")
         .count();
-    assert_eq!(deletes, 2, "keep=2 with 4 backups should enqueue 2 deletes");
+    assert!(
+        (1..=2).contains(&deletes),
+        "keep=2 should enqueue 1 or 2 deletes, got {deletes}"
+    );
 }
 
 #[tokio::test]
@@ -1555,4 +1562,120 @@ async fn create_volume_reconciles_onto_intended_id_after_discovery_race() {
         matches[0].state, "bound",
         "create-time data must win, not be lost to the race"
     );
+}
+
+async fn seed_bound_bucket(pool: &sqlx::AnyPool, id: &str) {
+    atlas_inventory::buckets::insert_bucket(
+        pool,
+        id,
+        "t1",
+        id,
+        "bkd_ceph_lab",
+        "rook-ceph",
+        id,
+        "zyvor-rgw-bucket",
+    )
+    .await
+    .unwrap();
+    atlas_inventory::buckets::set_bound(pool, id, "b-1", "http://rgw:80", "us-east-1", "b")
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn backup_schedules_copy_data_unless_asked_not_to() {
+    let (addr, pool) = spawn().await;
+    let base = format!("http://{addr}/api/atlas/v1");
+    seed_volume(&pool, "vol_mode", "vol-mode").await;
+    seed_bound_bucket(&pool, "bkt_mode").await;
+
+    let schedule = |mode: Option<&str>| {
+        let mut body = serde_json::json!({
+            "kind": "backup", "bucket_id": "bkt_mode", "interval_secs": 3600
+        });
+        if let Some(mode) = mode {
+            body["mode"] = mode.into();
+        }
+        client()
+            .post(format!("{base}/volumes/vol_mode/schedule"))
+            .json(&body)
+            .send()
+    };
+
+    let r = schedule(None).await.unwrap();
+    assert_eq!(r.status(), reqwest::StatusCode::CREATED);
+    let body: serde_json::Value = r.json().await.unwrap();
+    assert_eq!(body["mode"], "data", "{body}");
+
+    let body: serde_json::Value = schedule(Some("manifest"))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(body["mode"], "manifest", "{body}");
+
+    assert_eq!(
+        schedule(Some("manfest")).await.unwrap().status(),
+        reqwest::StatusCode::BAD_REQUEST
+    );
+}
+
+#[tokio::test]
+async fn a_backup_schedule_with_no_result_raises_an_alert_until_one_succeeds() {
+    let (_addr, pool) = spawn().await;
+    seed_volume(&pool, "vol_late", "vol-late").await;
+    seed_bound_bucket(&pool, "bkt_late").await;
+    atlas_inventory::schedules::insert(
+        &pool,
+        "sch_late",
+        "t1",
+        "vol_late",
+        "backup",
+        Some("bkt_late"),
+        "data",
+        3600,
+        0,
+    )
+    .await
+    .unwrap();
+    let alert = atlas_inventory::schedules::overdue_alert_id("sch_late");
+    let is_open = || async {
+        atlas_inventory::alerts::list(&pool, Some("open"))
+            .await
+            .unwrap()
+            .iter()
+            .any(|a| a.id == alert)
+    };
+
+    // A new schedule is not overdue.
+    atlas_monitor::evaluate(&pool).await.unwrap();
+    assert!(!is_open().await);
+
+    sqlx::query("UPDATE snapshot_schedules SET created_at = $1 WHERE id = 'sch_late'")
+        .bind("2020-01-01T00:00:00.000Z")
+        .execute(&pool)
+        .await
+        .unwrap();
+    atlas_monitor::evaluate(&pool).await.unwrap();
+    assert!(is_open().await);
+
+    atlas_inventory::backups::insert_backup(
+        &pool,
+        "bkp_late",
+        "t1",
+        "vol_late",
+        None,
+        "bkt_late",
+        "backups/vol_late/bkp_late.manifest.json",
+        "rbd-export-diff",
+        &serde_json::json!({}),
+    )
+    .await
+    .unwrap();
+    atlas_inventory::backups::set_state(&pool, "bkp_late", "verified", None, None)
+        .await
+        .unwrap();
+    atlas_monitor::evaluate(&pool).await.unwrap();
+    assert!(!is_open().await);
 }

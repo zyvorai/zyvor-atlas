@@ -19,7 +19,7 @@ mod spec;
 
 pub use engine::{recover, recover_since, JobEngine, JobEngineOptions};
 pub use pending::{reconcile_pending_volumes, spawn_pending_volume_reconciler};
-pub use scheduler::spawn_scheduler;
+pub use scheduler::{prunable_beyond_keep, prune_from, spawn_scheduler};
 pub use spec::{JobSpec, OwnerRef};
 
 #[cfg(test)]
