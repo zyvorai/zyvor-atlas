@@ -38,6 +38,7 @@ pub mod reduction;
 pub(crate) mod reports;
 mod rook;
 pub mod submissions;
+mod support;
 pub(crate) mod util;
 pub(crate) mod volume_groups;
 pub(crate) mod volumes;
@@ -107,6 +108,7 @@ pub fn router(state: AppState) -> Router {
         .route("/io/gpu", get(get_io_gpu))
         .route("/io/heatmap", get(get_io_heatmap))
         .route("/doctor", get(doctor_full))
+        .route("/support-bundle", get(support::support_bundle))
         .route("/backends", get(list_backends).post(create_backend))
         .route("/backends/summary", get(backends_summary))
         .route("/backends/{id}", delete(delete_backend))

@@ -50,6 +50,21 @@ before `0.2.0` were not tracked here — see `git log` for that history.
   always `bkd_ceph_lab`. A Ransomware protection page assesses native filesystem volumes, takes
   locked snapshots, locks snapshots, and requests and confirms two-admin unlocks.
 
+### Added (volume-full alerts)
+
+- A volume at 85% of its size raises a warning alert, at 95% a critical one. The alert clears when
+  the volume recovers or is deleted. Nothing is expanded automatically. Volumes without a size
+  limit (native filesystems, ZFS datasets) are not evaluated.
+- Volume usage of external Ceph, NFS, ZFS, SAN, cloud block, Longhorn and WEKA backends is now
+  refreshed periodically (every monitor interval, at least 5 minutes); before, only at startup or
+  on request.
+
+### Added (support bundle)
+
+- `GET /api/atlas/v1/support-bundle` (admin) and `atlasctl support-bundle [--output FILE]` collect
+  versions, install checks, component health, recent failed jobs, open alerts and a settings
+  summary into one JSON document with secrets redacted. Review it before sending it.
+
 ### Changed (backups now copy data by default)
 
 - New backups and backup schedules default to `data` mode, which exports the volume to the

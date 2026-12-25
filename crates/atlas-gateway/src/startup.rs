@@ -925,6 +925,26 @@ pub async fn build_state(config: Config, opts: BuildOptions) -> Result<AppState>
                 state.config.monitor_interval_secs,
             );
         }
+        // The other backends are only discovered at startup, so their volume usage (which the
+        // volume-full alerts read) is refreshed separately. Nothing else about them changes.
+        atlas_monitor::volumes::spawn_usage_refresh(
+            state.pool.clone(),
+            [
+                &external_ceph,
+                &nfs_driver,
+                &zfs_driver,
+                &san_driver,
+                &cloudblock_driver,
+                &longhorn_driver,
+                &weka_driver,
+            ]
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect(),
+            state.config.monitor_interval_secs,
+            is_leader.clone(),
+        );
         // Protection-schedule worker: periodic snapshots + retention (shares the job engine).
         atlas_jobs::spawn_scheduler(
             state.pool.clone(),
