@@ -71,6 +71,8 @@ export interface StorageBucket {
   backend_id?: string | null;
   state: string;
   created_at?: string | null;
+  /** A registered external S3 bucket: backups only, never provisioned or deleted by Atlas. */
+  external?: boolean;
 }
 
 export interface BackupRecord {

@@ -65,6 +65,19 @@ before `0.2.0` were not tracked here — see `git log` for that history.
   versions, install checks, component health, recent failed jobs, open alerts and a settings
   summary into one JSON document with secrets redacted. Review it before sending it.
 
+### Added (external backup targets)
+
+- `POST /backup-targets` registers an existing bucket on an S3-compatible service outside the
+  cluster, so losing the Ceph cluster no longer takes the backups with it. Manual backups,
+  schedules, restore, delete and pruning work with it, and the console has a form for it. The
+  credentials stay in a Kubernetes Secret. TLS is required unless explicitly allowed. Unregistering
+  never deletes the external bucket or its objects. Migration `0056`. See `docs/API.md`.
+
+### Fixed (S3 errors could include signed URLs)
+
+- Errors from the S3 client no longer include the presigned request URL, and the access key id is
+  masked in server error bodies.
+
 ### Changed (backups now copy data by default)
 
 - New backups and backup schedules default to `data` mode, which exports the volume to the

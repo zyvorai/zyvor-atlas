@@ -79,4 +79,14 @@ describe("Buckets", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(trigger).toHaveFocus();
   });
+
+  it("offers only Unregister for an external backup target", async () => {
+    withRows([row("bkt_1", "offsite", { external: true, backend_id: null })]);
+    renderView(<Buckets />);
+    await screen.findByText("offsite");
+    expect(screen.getByRole("button", { name: "Unregister" })).toBeInTheDocument();
+    for (const name of ["Delete", "Objects", "Settings", "KV cache", "Stats"]) {
+      expect(screen.queryByRole("button", { name })).toBeNull();
+    }
+  });
 });

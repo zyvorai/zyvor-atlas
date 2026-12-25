@@ -431,6 +431,11 @@ pub(crate) async fn create_kv_cache(
         &bucket.tenant_id,
         format!("bucket {}", body.bucket_id),
     )?;
+    if bucket.external {
+        return Err(AppError::Validation(
+            "an external backup target cannot hold a KV cache".into(),
+        ));
+    }
     if bucket.state != "bound" {
         return Err(AppError::Validation("bucket is not bound".into()));
     }

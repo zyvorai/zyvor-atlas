@@ -610,6 +610,33 @@ fake-driver deployment) so the console can show "unavailable" instead of hanging
 ### `DELETE /api/atlas/v1/buckets/{id}[?force=true]`
 Delete the bucket: removes its ObjectBucketClaim (Rook releases the bucket) + row (async job).
 **Blocked with `409`** if backups still reference the bucket; `?force=true` overrides. Requires operator.
+For an external backup target this only unregisters it (see `POST /backup-targets`).
+
+### `POST /api/atlas/v1/backup-targets`
+Register an existing bucket on an S3-compatible service outside the cluster as a backup target, so
+backups survive the loss of the Ceph cluster. Platform admin only. Credentials stay in a Kubernetes
+Secret holding `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`; Atlas stores only its name and reads
+it on each use.
+```json
+{ "name": "offsite", "endpoint": "https://s3.example.com", "bucket": "atlas-offsite",
+  "region": "us-east-1", "secret_namespace": "zyvor-system", "secret_name": "offsite-s3",
+  "tenant_id": "global", "allow_insecure": false }
+// 201 → { bucket_id, tenant_id, endpoint }
+```
+The returned `bucket_id` is used like any other in `POST /backup-jobs` and backup schedules. The
+target appears in `GET /buckets` with `"external": true`, visible to its `tenant_id` only.
+
+- `https` is required unless `allow_insecure` is true. A private CA goes in `ATLAS_S3_CA_CERT`.
+- The endpoint may not resolve to loopback, link-local (cloud metadata), unspecified or multicast
+  addresses. For a tenant other than `global` the tenant endpoint policy also applies
+  (`ATLAS_TENANT_ENDPOINT_DENY`, platform service names). It is checked again before each use, the
+  connection is pinned to the checked addresses, and redirects are not followed.
+- The bucket must already exist and be reachable with the credentials. Addressing is path-style.
+- The object, subresource and KV-cache routes refuse external targets.
+- `DELETE /buckets/{id}` (platform admin) only removes Atlas's registration; the bucket and its
+  objects are never touched. With backups it needs `?force=true`; they stay catalogued, cannot be
+  restored or deleted meanwhile, and are usable again after registering the same tenant, endpoint and
+  bucket. Schedules that use the target fail, and alert, until then.
 
 ### `POST /api/atlas/v1/backup-jobs`
 Snapshot a volume and write a backup manifest to a (bound) bucket over S3, verifying the write.

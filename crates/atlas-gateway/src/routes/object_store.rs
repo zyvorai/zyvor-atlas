@@ -73,6 +73,13 @@ pub(crate) async fn bucket_stats(
         .bucket_name
         .ok_or_else(|| AppError::Validation("bucket has no bucket_name".into()))?;
 
+    if b.external {
+        return Ok(Json(json!({
+            "bucket_id": id, "bucket": name, "available": false,
+            "reason": "usage is not read from external backup targets",
+        })));
+    }
+
     if b.backend_id.as_deref() == Some(crate::startup::RUSTFS_BACKEND_ID) {
         return Ok(Json(json!({
             "bucket_id": id, "bucket": name, "available": false,
@@ -150,6 +157,13 @@ pub(crate) async fn bucket_s3_target(
         &b.tenant_id,
         format!("bucket {id}"),
     )?;
+    if b.external {
+        return Err(AppError::Validation(
+            "an external backup target only holds Atlas backups; manage other objects with the \
+             provider's own tools"
+                .into(),
+        ));
+    }
     if b.state != "bound" {
         return Err(AppError::Validation("bucket is not bound".into()));
     }
@@ -531,11 +545,42 @@ pub(crate) async fn delete_bucket(
         format!("bucket {id}"),
     )?;
 
+    // Unregistering an external target is a platform operation, like registering it.
+    if bucket.external {
+        require_target_admin(&s, &actor, "unregister a backup target")?;
+    }
+
     let deps = atlas_inventory::backups::count_for_bucket(&s.pool, &id).await?;
     if deps > 0 && !q.force {
         return Err(AppError::Conflict(format!(
             "bucket {id} still holds {deps} backup(s); delete them first or pass ?force=true"
         )));
+    }
+
+    // Only Atlas's record changes: nothing is ever sent to the external bucket. While backups
+    // reference the target its row stays, so registering it again brings them back.
+    if bucket.external {
+        if deps > 0 {
+            atlas_inventory::buckets::set_unregistered(&s.pool, &id).await?;
+        } else {
+            atlas_inventory::buckets::delete_bucket_row(&s.pool, &id).await?;
+        }
+        let _ = atlas_inventory::audit::record(
+            &s.pool,
+            Some(&bucket.tenant_id),
+            &actor.id,
+            "backup_target.unregister",
+            "bucket",
+            &id,
+            "success",
+            Some(json!({ "backups_retained": deps })),
+            None,
+        )
+        .await;
+        return Ok((
+            StatusCode::OK,
+            Json(json!({ "bucket_id": id, "unregistered": true, "backups_retained": deps })),
+        ));
     }
 
     // `NULL`/missing backend_id means the row predates this field — default is Ceph RGW.
@@ -694,6 +739,177 @@ pub(crate) async fn create_bucket(
     ))
 }
 
+// ---- external backup targets ----
+
+fn require_target_admin(s: &AppState, actor: &Actor, what: &str) -> AppResult<()> {
+    crate::auth::require_role(s.config.auth_required, actor, crate::auth::ROLE_ADMIN)?;
+    super::util::require_platform(s, actor, what)
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct RegisterBackupTargetBody {
+    name: String,
+    /// `https://host[:port]` of the S3 service.
+    endpoint: String,
+    /// The existing bucket to write backups to (path-style addressing).
+    bucket: String,
+    region: Option<String>,
+    /// Namespace and name of the Secret holding `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`.
+    secret_namespace: String,
+    secret_name: String,
+    /// Which tenant may use the target; `global` when omitted.
+    tenant_id: Option<String>,
+    /// Accept an `http://` endpoint.
+    #[serde(default)]
+    allow_insecure: bool,
+}
+
+fn plain_word(value: &str, max: usize) -> bool {
+    !value.is_empty()
+        && value.len() <= max
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+/// `POST /backup-targets` — register an existing bucket on an S3-compatible service outside the
+/// cluster as a place for backups. Platform admins only: the caller chooses which Secret the gateway
+/// signs with. The credentials are read from that Secret on each use and never stored.
+pub(crate) async fn register_backup_target(
+    State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
+    Json(body): Json<RegisterBackupTargetBody>,
+) -> AppResult<(StatusCode, Json<Value>)> {
+    require_target_admin(&s, &actor, "register a backup target")?;
+    let name = body.name.trim();
+    if name.is_empty() || name.len() > 128 {
+        return Err(AppError::Validation("name must be 1-128 characters".into()));
+    }
+    let bucket = body.bucket.as_str();
+    if bucket.len() < 3
+        || bucket.len() > 63
+        || !bucket
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '.'))
+    {
+        return Err(AppError::Validation(
+            "bucket must be 3-63 lowercase letters, digits, dots or hyphens".into(),
+        ));
+    }
+    let region = body.region.as_deref().unwrap_or("us-east-1");
+    if !plain_word(region, 64) {
+        return Err(AppError::Validation("invalid region".into()));
+    }
+    let tenant = body.tenant_id.as_deref().unwrap_or("global");
+    if !plain_word(tenant, 128) {
+        return Err(AppError::Validation("invalid tenant_id".into()));
+    }
+    super::util::validate_k8s_name(&body.secret_namespace)?;
+    super::util::validate_k8s_name(&body.secret_name)?;
+    let url = atlas_jobs::parse_external_endpoint(&body.endpoint).map_err(AppError::Validation)?;
+    if url.scheme() != "https" && !body.allow_insecure {
+        return Err(AppError::Validation(
+            "endpoint must use https; set allow_insecure to send backups unencrypted".into(),
+        ));
+    }
+    let endpoint = url.as_str().trim_end_matches('/').to_string();
+    let addresses = atlas_jobs::vet_external_endpoint(tenant, &endpoint)
+        .await
+        .map_err(AppError::Validation)?;
+
+    let (access, secret_key) =
+        secret_credentials(&s, &body.secret_namespace, &body.secret_name).await?;
+    let reachable =
+        atlas_driver_rgw::S3Target::new(&endpoint, region, bucket, &access, &secret_key)
+            .and_then(|t| t.pinned(&addresses))
+            .map_err(|e| AppError::Driver(e.to_string()))?
+            .bucket_exists()
+            .await;
+    if !reachable {
+        return Err(AppError::Validation(format!(
+            "bucket {bucket:?} is not reachable at {endpoint} with these credentials"
+        )));
+    }
+
+    // The same tenant, endpoint and bucket always get the same id, so backups catalogued before an
+    // unregister are usable again.
+    let id = ids::stable_id("bkt", &format!("external|{tenant}|{endpoint}|{bucket}"));
+    let registered = atlas_inventory::buckets::register_external(
+        &s.pool,
+        &id,
+        tenant,
+        name,
+        bucket,
+        &endpoint,
+        region,
+        &body.secret_namespace,
+        &body.secret_name,
+    )
+    .await?;
+    if !registered {
+        return Err(AppError::Conflict(format!(
+            "this bucket is already registered as {id}"
+        )));
+    }
+    let _ = atlas_inventory::audit::record(
+        &s.pool,
+        Some(tenant),
+        &actor.id,
+        "backup_target.register",
+        "bucket",
+        &id,
+        "success",
+        Some(json!({
+            "endpoint": endpoint, "bucket": bucket,
+            "secret": format!("{}/{}", body.secret_namespace, body.secret_name),
+            "allow_insecure": body.allow_insecure,
+        })),
+        None,
+    )
+    .await;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({ "bucket_id": id, "tenant_id": tenant, "endpoint": endpoint })),
+    ))
+}
+
+/// The S3 key pair in a Secret. Neither value is ever logged or returned to a caller.
+async fn secret_credentials(
+    s: &AppState,
+    namespace: &str,
+    name: &str,
+) -> AppResult<(String, String)> {
+    let k8s = s
+        .k8s
+        .as_ref()
+        .ok_or_else(|| AppError::Driver("no reachable Kubernetes cluster".into()))?;
+    let mut secret = k8s
+        .get_secret(namespace, name)
+        .await
+        .map_err(|e| AppError::Driver(e.to_string()))?
+        .ok_or_else(|| AppError::NotFound(format!("secret {namespace}/{name}")))?;
+    match (
+        secret.remove("AWS_ACCESS_KEY_ID"),
+        secret.remove("AWS_SECRET_ACCESS_KEY"),
+    ) {
+        (Some(access), Some(secret_key)) => Ok((access, secret_key)),
+        _ => Err(AppError::Validation(format!(
+            "secret {namespace}/{name} needs AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY"
+        ))),
+    }
+}
+
+/// Refuse work that would contact an external target after it was unregistered.
+fn require_registered(bucket: &atlas_api_types::StorageBucket) -> AppResult<()> {
+    if bucket.external && bucket.state != "bound" {
+        return Err(AppError::Conflict(format!(
+            "backup target {} is unregistered; register it again first",
+            bucket.id
+        )));
+    }
+    Ok(())
+}
+
 // ---- backups ----
 
 #[derive(Debug, Deserialize)]
@@ -749,6 +965,7 @@ pub(crate) async fn delete_backup(
     let bucket = atlas_inventory::buckets::get_bucket(&s.pool, &backup.bucket_id)
         .await?
         .ok_or_else(|| AppError::NotFound(format!("bucket {}", backup.bucket_id)))?;
+    require_registered(&bucket)?;
     let children = atlas_inventory::backups::children_of(&s.pool, &id).await?;
     if !children.is_empty() {
         return Err(AppError::Conflict(format!(
@@ -848,12 +1065,19 @@ pub(crate) async fn download_backup(
 
     // Prefer the configured public RGW endpoint so the presigned URL is reachable off-cluster;
     // the signature binds to this host, so the client must connect to the same endpoint.
+    // An external target keeps its own endpoint: its credentials never sign for the RGW one.
     let endpoint = s
         .config
         .rgw_public_endpoint
         .clone()
+        .filter(|_| !bucket.external)
         .or(bucket.endpoint)
         .unwrap_or_default();
+    if bucket.external {
+        atlas_jobs::vet_external_endpoint(&bucket.tenant_id, &endpoint)
+            .await
+            .map_err(AppError::Validation)?;
+    }
     let s3 = atlas_driver_rgw::S3Target::new(
         &endpoint,
         &bucket.region.unwrap_or_else(|| "us-east-1".into()),
@@ -1203,6 +1427,7 @@ pub(crate) async fn create_restore(
     let bucket = atlas_inventory::buckets::get_bucket(&s.pool, &backup.bucket_id)
         .await?
         .ok_or_else(|| AppError::NotFound(format!("bucket {}", backup.bucket_id)))?;
+    require_registered(&bucket)?;
     let bucket_endpoint = bucket.endpoint.unwrap_or_default();
     let bucket_name = bucket.bucket_name.unwrap_or_default();
     let bucket_secret_ref = bucket.secret_ref.unwrap_or_default();

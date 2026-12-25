@@ -7,8 +7,8 @@ use sqlx::AnyPool;
 use std::sync::Arc;
 
 use super::helpers::{
-    build_s3_target, ensure_own_pvc, poll_configmap, poll_pvc_phase, poll_snapshot_ready,
-    provision_from_snapshot, read_backup_manifest, require_k8s, sha256_hex,
+    backup_s3_target, build_s3_target, ensure_own_pvc, poll_configmap, poll_pvc_phase,
+    poll_snapshot_ready, provision_from_snapshot, read_backup_manifest, require_k8s, sha256_hex,
 };
 use crate::backup_chain::{self, CephImage};
 use crate::spec::JobSpec;
@@ -50,7 +50,9 @@ pub(crate) async fn dispatch_object(
             let k8s = require_k8s(k8s)?;
             // 1. Read the backup manifest back from RGW and verify its checksum (integrity check).
             let manifest_bytes = read_backup_manifest(
+                pool,
                 &k8s,
+                &backup_id,
                 &bucket_namespace,
                 &bucket_secret_ref,
                 &bucket_endpoint,
@@ -77,8 +79,10 @@ pub(crate) async fn dispatch_object(
                 if manifest.pointer("/data/data_object").is_none() {
                     anyhow::bail!("backup {backup_id} has no data object (not a data-mode backup)");
                 }
-                let s3 = build_s3_target(
+                let s3 = backup_s3_target(
+                    pool,
                     &k8s,
+                    &backup_id,
                     &bucket_namespace,
                     &bucket_secret_ref,
                     &bucket_endpoint,
@@ -199,23 +203,17 @@ pub(crate) async fn dispatch_object(
             bucket_region,
         } => {
             let k8s = require_k8s(k8s)?;
-            let secret = k8s
-                .get_secret(&bucket_namespace, &bucket_secret_ref)
-                .await?
-                .ok_or_else(|| anyhow!("bucket secret {bucket_secret_ref} not found"))?;
-            let access = secret
-                .get("AWS_ACCESS_KEY_ID")
-                .ok_or_else(|| anyhow!("bucket secret missing AWS_ACCESS_KEY_ID"))?;
-            let secret_key = secret
-                .get("AWS_SECRET_ACCESS_KEY")
-                .ok_or_else(|| anyhow!("bucket secret missing AWS_SECRET_ACCESS_KEY"))?;
-            let s3 = atlas_driver_rgw::S3Target::new(
+            let s3 = backup_s3_target(
+                pool,
+                &k8s,
+                &backup_id,
+                &bucket_namespace,
+                &bucket_secret_ref,
                 &bucket_endpoint,
                 &bucket_region,
                 &bucket_name,
-                access,
-                secret_key,
-            )?;
+            )
+            .await?;
             // A parent an incremental builds on is never removed, whoever asked.
             if !atlas_inventory::backups::claim_delete(pool, &backup_id).await? {
                 return Ok(serde_json::json!({
@@ -261,6 +259,14 @@ pub(crate) async fn dispatch_object(
             namespace,
             obc_name,
         } => {
+            if atlas_inventory::buckets::get_bucket(pool, &bucket_id)
+                .await?
+                .is_some_and(|b| b.external)
+            {
+                anyhow::bail!(
+                    "{bucket_id} is an external backup target; it has no claim to delete"
+                );
+            }
             let k8s = require_k8s(k8s)?;
             // A claim that could not be deleted keeps its row, so the failure shows and the delete
             // can be retried. One that is already gone counts as deleted.
@@ -455,23 +461,17 @@ pub(crate) async fn dispatch_object(
             .await?;
 
             // 2. read the bucket's S3 credentials in-cluster (never logged).
-            let secret = k8s
-                .get_secret(&bucket_namespace, &bucket_secret_ref)
-                .await?
-                .ok_or_else(|| anyhow!("bucket secret {bucket_secret_ref} not found"))?;
-            let access = secret
-                .get("AWS_ACCESS_KEY_ID")
-                .ok_or_else(|| anyhow!("bucket secret missing AWS_ACCESS_KEY_ID"))?;
-            let secret_key = secret
-                .get("AWS_SECRET_ACCESS_KEY")
-                .ok_or_else(|| anyhow!("bucket secret missing AWS_SECRET_ACCESS_KEY"))?;
-            let s3 = atlas_driver_rgw::S3Target::new(
+            let s3 = backup_s3_target(
+                pool,
+                &k8s,
+                &backup_id,
+                &bucket_namespace,
+                &bucket_secret_ref,
                 &bucket_endpoint,
                 &bucket_region,
                 &bucket_name,
-                access,
-                secret_key,
-            )?;
+            )
+            .await?;
 
             // 3. (data modes) export the RBD image data, or what changed, and upload it to S3.
             let mut manifest: serde_json::Value =
