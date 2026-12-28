@@ -119,7 +119,9 @@ export function AnimatedFeatures(): ReactNode {
               <ul>{b.items.map((t) => <li key={t}>{t}</li>)}</ul>
               <Link to={b.to}>Read the docs →</Link>
             </div>
-            <img className={styles.art} src={useBaseUrl(b.img)} alt={b.alt} loading="lazy" />
+            <div className={styles.artScroll} tabIndex={0}>
+              <img className={styles.art} src={useBaseUrl(b.img)} alt={b.alt} loading="lazy" />
+            </div>
           </Reveal>
         ))}
       </div>
