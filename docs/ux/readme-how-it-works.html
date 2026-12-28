@@ -39,6 +39,8 @@
     background:linear-gradient(90deg, rgba(0,113,227,.10), color-mix(in srgb, var(--acc) 22%, transparent), rgba(0,113,227,.10)); border:1px solid color-mix(in srgb, var(--acc) 55%, transparent); }
   .base b { color:var(--acc); }
 </style>
+<!-- Scales the fixed-size artwork down to fit a narrower window on the docs site. -->
+<script>(onresize = () => { document.documentElement.style.zoom = Math.min(1, innerWidth / 1600); })();</script>
 </head>
 <body>
 <div class="glow"></div><div class="rail"></div>

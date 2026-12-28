@@ -5,3 +5,4 @@
 npm install
 npm start          # local preview
 npm run build      # production → website/build
+npm run check-layout  # after a build: broken images and sideways scrolling (needs Chrome)

@@ -22,10 +22,12 @@
   small { font-size: 21px; color: var(--low); margin-top: 26px; }
 </style>
 <script>if (location.hash === '#dark') document.documentElement.classList.add('dark');</script>
+<!-- Scales the fixed-size artwork down to fit a narrower window on the docs site. -->
+<script>(onresize = () => { document.documentElement.style.zoom = Math.min(1, innerWidth / 1280); })();</script>
 </head>
 <body>
   <div class="card">
-  <img class="mark" src="../../crates/atlas-gateway/ui/public/atlas-icon.svg" alt="">
+  <img class="mark" src="atlas-icon.svg" alt="">
   <h1>Atlas</h1>
   <h2>One API for the storage you have.</h2>
   <p>A storage control plane and its own filesystem.</p>

@@ -45,6 +45,8 @@
   .lbl.right { transform:translate(-100%,-50%); text-align:right; }
   .ok { color:var(--green) !important; } .warn { color:var(--amber) !important; } .bad { color:var(--red) !important; } .sig { color:var(--signal) !important; } .cy { color:var(--cyan) !important; } .vi { color:var(--violet) !important; }
 </style>
+<!-- Scales the fixed-size artwork down to fit a narrower window on the docs site. -->
+<script>(onresize = () => { document.documentElement.style.zoom = Math.min(1, innerWidth / 1200); })();</script>
 </head>
 <body>
 <div class="aurora"></div>

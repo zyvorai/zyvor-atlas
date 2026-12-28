@@ -20,9 +20,11 @@
   p { font-size: 34px; line-height: 1.3; color: #515154; margin-top: 16px; }
   footer { position: absolute; left: 0; right: 0; bottom: 36px; font-size: 24px; color: #6e6e73; }
 </style>
+<!-- Scales the fixed-size artwork down to fit a narrower window on the docs site. -->
+<script>(onresize = () => { document.documentElement.style.zoom = Math.min(1, innerWidth / 1280); })();</script>
 </head>
 <body>
-  <img class="mark" src="../../crates/atlas-gateway/ui/public/atlas-icon.svg" alt="">
+  <img class="mark" src="atlas-icon.svg" alt="">
   <h1>Atlas</h1>
   <h2>One API for the storage you have.</h2>
   <p>A storage control plane and its own filesystem.</p>

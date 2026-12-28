@@ -34,6 +34,8 @@
   .cap li:last-child { border-bottom:0; }
   .cap li::before { content:''; position:absolute; left:2px; top:17px; width:7px; height:7px; border-radius:50%; background:var(--c); box-shadow:0 0 8px var(--c); }
 </style>
+<!-- Scales the fixed-size artwork down to fit a narrower window on the docs site. -->
+<script>(onresize = () => { document.documentElement.style.zoom = Math.min(1, innerWidth / 1600); })();</script>
 </head>
 <body>
 <div class="glow"></div><div class="rail"></div>

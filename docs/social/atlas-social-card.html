@@ -52,6 +52,8 @@
   .foot b { color:var(--ink); }
   .foot .r { margin-left:auto; }
 </style>
+<!-- Scales the fixed-size artwork down to fit a narrower window on the docs site. -->
+<script>(onresize = () => { document.documentElement.style.zoom = Math.min(1, innerWidth / 1600); })();</script>
 </head>
 <body>
 <div class="bar"></div>
