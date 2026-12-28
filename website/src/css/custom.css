@@ -279,11 +279,20 @@ article .markdown table {
   font-size: 0.95rem;
 }
 
-/* Narrow screens: a wide table scrolls inside its own box instead of the whole page. */
+/* A wide table scrolls inside its own box instead of the whole page (src/theme/MDXComponents). */
+.zv-table {
+  overflow-x: auto;
+  margin-bottom: var(--ifm-spacing-vertical);
+}
+
+article .markdown .zv-table > table {
+  margin-bottom: 0;
+}
+
+/* Narrow screens: keep prose columns from collapsing into very tall rows. */
 @media (max-width: 996px) {
-  article .markdown table {
-    display: block;
-    overflow-x: auto;
+  article .markdown table td.zv-prose {
+    min-width: 14rem;
   }
 }
 
