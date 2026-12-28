@@ -279,6 +279,14 @@ article .markdown table {
   font-size: 0.95rem;
 }
 
+/* Narrow screens: a wide table scrolls inside its own box instead of the whole page. */
+@media (max-width: 996px) {
+  article .markdown table {
+    display: block;
+    overflow-x: auto;
+  }
+}
+
 article .markdown table th,
 article .markdown table td {
   border: 0;
