@@ -106,7 +106,7 @@ What exists today: heuristic I/O shape labels per device from the eBPF sensor (`
 </tr>
 </table>
 
-Full tour: [Gallery](https://zyvorai.github.io/zyvor-atlas/gallery). Screenshots show the console running in the lab with demo data: the Ceph, NFS, ZFS and database sources are Atlas's fake drivers.
+Full tour: [Gallery](https://zyvorai.github.io/zyvor-atlas/gallery). Screenshots show the console running locally with demo data: the Ceph, NFS, ZFS and database sources are Atlas's fake drivers.
 
 ## What it is, and is not
 

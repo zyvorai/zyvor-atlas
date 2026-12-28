@@ -14,7 +14,7 @@ type Shot = {
 const SHOTS: Shot[] = [
   {src: '/00-overview.png', alt: 'Atlas Overview — surveyed capacity'},
   {src: '/01-volumes.png', alt: 'Atlas Volumes'},
-  {src: '/02-observatory.png', alt: 'Atlas Observatory'},
+  {src: '/02-observatory.png', alt: 'Atlas Live performance: backends and pools'},
 ];
 
 export default function ScreenshotStrip(): ReactNode {
@@ -22,10 +22,10 @@ export default function ScreenshotStrip(): ReactNode {
     <section className={styles.strip}>
       <div className="container">
         <Heading as="h2" className="text--center">
-          A real product, not a mockup
+          The console
         </Heading>
         <p className="text--center">
-          Captured against a live lab deployment.{' '}
+          Running locally on demo data from the fake drivers.{' '}
           <Link to="/gallery">See the full tour →</Link>
         </p>
         <div className={styles.grid}>

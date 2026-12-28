@@ -14,7 +14,7 @@
 
 </div>
 
-![Atlas Storage Center: overview, volumes, observatory, Ceph, DataBridge, alerts and jobs](docs/ux/anim/hero.gif)
+![Atlas Storage Center: overview, volumes, live performance, Ceph, migration plans, alerts and jobs](docs/ux/anim/hero.gif)
 
 Atlas is a **control plane** for volume, snapshot and bucket intent on Ceph, NFS, ZFS, Longhorn and a Mac's own APFS disks, and **Atlas Native**, a distributed filesystem with its own data path. The screenshots use demo data from Atlas's fake drivers.
 
