@@ -353,6 +353,9 @@ with 501 and `x-amz-rdma-reply: 501`, and nothing is stored.
 
 ## Verification
 
+`scripts/s3bench.py` benchmarks PUT and GET and compares gateway configurations on a local cluster
+([NATIVE_HWBENCH](NATIVE_HWBENCH.md#s3-gateway-scriptss3benchpy)); it makes no performance claim.
+
 Integration tests (`crates/atlas-native-s3/tests/s3.rs`) run the gateway against an in-process
 3-metadata, 3-data-node cluster: signed and unsigned access, per-key grants, a 12 MiB multipart
 upload, listing order and paging across delimiters and prefixes, headers, ranges, copies,

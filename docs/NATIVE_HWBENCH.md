@@ -1,8 +1,8 @@
 <!-- Copyright (c) 2026 ZyvorAI Labs Private Limited. -->
 <!-- SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0 -->
-# NVMe, RDMA and GPUDirect benchmarks (`scripts/hwbench.py`)
+# Benchmarks: NVMe, RDMA, GPUDirect (`scripts/hwbench.py`) and S3 (`scripts/s3bench.py`)
 
-**Status: never run.** No NVMe, RDMA or GPUDirect hardware was available when it was written. There
+**Status of `hwbench.py`: never run.** No NVMe, RDMA or GPUDirect hardware was available when it was written. There
 are no results. Treat the first run as a test of the script as much as of the hardware.
 
 ## Stages
@@ -102,3 +102,68 @@ them.
 - One run each, no repeats or confidence intervals.
 
 Tests (stubbed, no hardware): `python3 -m unittest discover -s scripts -p 'test_hwbench.py' -v`.
+
+## S3 gateway (`scripts/s3bench.py`)
+
+PUT and GET throughput, latency and server CPU time per GiB of the [S3 gateway](NATIVE_S3.md), on a
+throwaway cluster of plain processes (the one `hwbench.py serve` starts: one metadata node and three
+data nodes, three replicas), all on loopback. Linux or macOS, python3 standard library only. No root,
+RDMA or FUSE. The script builds nothing:
+
+```bash
+cargo build --release -p atlas-native -p atlas-native-s3 --bin atlas-native-node --bin atlas-native-s3
+scripts/s3bench.py
+```
+
+**These are not performance claims.** The load processes, the gateway and all three replicas share
+one host's CPU, memory and disk, and there is no network between them. A laptop, a virtual machine or
+a shared or busy host shows that the script works and, at most, which of two configurations did more
+work on that host that day. Do not quote its numbers as Atlas's performance.
+
+### Comparing gateway configurations
+
+Each `--variant NAME=ARGS` starts the gateway with those extra arguments against the same cluster.
+The order of the variants alternates from cell to cell, and the report adds ratios to the first one:
+
+```bash
+scripts/s3bench.py --repeat 3 --variant leader= --variant "direct=--direct-reads --direct-writes"
+```
+
+`--gateway-arg=ARG` (repeatable) adds an argument to every variant; with `--label NAME` it also
+serves to run one configuration alone. A gateway build that rejects an argument stops the run before
+anything is measured. `--direct-reads` and `--direct-writes` exist only in gateway builds that have
+the direct data paths.
+
+### Options
+
+`--sizes` (default `4K,1M,16M,64M`), `--concurrency` (default `1,8`; one load process each),
+`--duration` seconds per PUT and per GET cell (10), `--repeat` (1; tables show medians), `--keys`
+objects each process cycles through (2), `--max-put-mib` upload limit of one PUT cell (2048),
+`--dir` for the cluster's data, `--min-free-gib` (4; cells that would not fit are skipped and a
+running cell stops below it), `--backend file|io_uring`, `--base-port` (27600), `--node-bin`,
+`--gateway-bin` and `--out`.
+
+### What is measured
+
+- Throughput and latency are taken by the load processes. Objects are written before timing starts
+  and the first one is read back and compared. Payloads are random and unsigned
+  (`UNSIGNED-PAYLOAD`), over plain HTTP on kept-alive connections. PUT overwrites existing keys.
+  p99 is left out below 100 operations.
+- CPU seconds per GiB of the gateway, the metadata node and the three data nodes together, from
+  `/proc/<pid>/stat` (Linux) or `ps` (macOS). Both count in 10 ms steps; a cell that used under 0.2 s
+  is marked `coarse`. Background work of the nodes during the cell (garbage collection, set to every
+  2 s here) is included.
+- `client cores` is the load processes' own CPU use. Near the concurrency (small objects especially)
+  the Python client, not Atlas, may be the limit.
+- `leader read share` is the metadata node's `atlas_native_read_bytes_total` growth over the bytes
+  the clients got: about 1 when GETs go through the leader, about 0 when they go direct. A direct
+  variant that shows about 1 fell back. **There is no such check for PUT**: the node counts committed
+  writes on both paths, so look at the metadata and gateway CPU columns and the gateway log.
+
+The report is `<out>/report.md` (default `./s3bench-<UTC time>/`), with every run of every cell in
+`results.json` and the node and gateway logs beside it. Exit status 1 means a request failed or a
+cell was skipped or cut short. Not covered: multipart, ranged and list requests, TLS, several
+gateways, several hosts, and cold caches.
+
+Tests (no cluster): `python3 -m unittest discover -s scripts -p 'test_s3bench.py' -v`.
+
