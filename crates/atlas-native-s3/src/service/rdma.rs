@@ -8,6 +8,8 @@
 //! stops at the next chunk: its temporary file is left for [`Bucket::remove_leftovers`] and
 //! nothing is published.
 
+use super::{created, Notice};
+use crate::{versioning::Versioning, versioning_api::lock_request};
 use std::{
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
@@ -123,7 +125,11 @@ fn refuse_if_retained(b: &Bucket, key: &str) -> Result<(), StoreError> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    match b.retention(key) {
+    // A versioned bucket keeps the locked version, so the key may take a new one.
+    if b.versioning()? != Versioning::Never {
+        return Ok(());
+    }
+    match b.retention(key, None) {
         Ok(until) if until > now => Err(StoreError::Locked(format!(
             "the object is retention-locked until {until} (unix seconds)"
         ))),
@@ -139,6 +145,7 @@ pub(super) async fn put(
     token: RdmaToken,
     b: Arc<Bucket>,
     req: S3Request<PutObjectInput>,
+    note: Option<Notice>,
 ) -> S3Result<S3Response<PutObjectOutput>> {
     let Some(transfer) = gateway.transfer.clone() else {
         return Err(declined_upload());
@@ -152,6 +159,11 @@ pub(super) async fn put(
     }
     let condition = write_condition(input.if_match.as_ref(), input.if_none_match.as_ref())?;
     let tags = tag_header(input.tagging.as_deref())?;
+    let lock = lock_request(
+        input.object_lock_mode.as_ref().map(|m| m.as_str()),
+        input.object_lock_retain_until_date.clone(),
+        input.object_lock_legal_hold_status.as_ref(),
+    )?;
     let expected = Checksum {
         checksum_crc32: input.checksum_crc32,
         checksum_crc32c: input.checksum_crc32c,
@@ -185,6 +197,7 @@ pub(super) async fn put(
     {
         let (b, key, c) = (b.clone(), input.key.clone(), condition.clone());
         blocking(move || {
+            b.check_lock_request(&lock)?;
             b.check(&key, &c)?;
             refuse_if_retained(&b, &key)
         })
@@ -214,9 +227,10 @@ pub(super) async fn put(
         ),
         tags,
         condition,
+        lock,
     };
     let target = {
-        let (b, key, spec) = (b.clone(), input.key, spec.clone());
+        let (b, key, spec) = (b.clone(), input.key.clone(), spec.clone());
         blocking(move || b.prepare_put(&key, &spec)).await?
     };
     let Some((parent, name)) = target else {
@@ -258,10 +272,17 @@ pub(super) async fn put(
         discard(&b, w).await;
         return Err(e);
     }
-    let o = blocking(move || b.commit(w, &name, md5, None, spec)).await?;
+    let key = input.key;
+    let o = blocking(move || {
+        let o = b.commit(w, &key, &name, md5, None, spec)?;
+        created(note, o.size, &o.etag);
+        Ok(o)
+    })
+    .await?;
     Ok(completed(
         PutObjectOutput {
             e_tag: Some(etag(o.etag)),
+            version_id: o.version_id,
             checksum_crc32: actual.checksum_crc32,
             checksum_crc32c: actual.checksum_crc32c,
             checksum_crc64nvme: actual.checksum_crc64nvme,

@@ -494,9 +494,11 @@ fn refused_declined_and_failed_transfers_leave_objects_as_they_were() {
         let share = s.gateway.buckets().find(|b| b.name == "share").unwrap();
         let share = share.clone();
         let until = time::OffsetDateTime::now_utc().unix_timestamp() as u64 + 3600;
-        tokio::task::spawn_blocking(move || share.set_retention("locked.bin", until).unwrap())
-            .await
-            .unwrap();
+        tokio::task::spawn_blocking(move || {
+            share.set_retention("locked.bin", None, until).unwrap()
+        })
+        .await
+        .unwrap();
         let new = pattern(9 * MIB, 4);
         let token = fake.register("new", new.clone());
         let crc = crc32(&new);

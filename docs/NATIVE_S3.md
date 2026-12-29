@@ -169,6 +169,7 @@ not S3 over RDMA.
 | Key ending in `/` (`a/b/`) | Directory marker: the directory `a/b`, listed as an empty object |
 | ETag, `Content-Type`, `Cache-Control`, `Content-Encoding`, `Content-Disposition`, `Content-Language`, `x-amz-meta-*` | Extended attribute `user.atlas.s3` on the file |
 | Object tags | Extended attribute `user.atlas.s3.tags` on the file |
+| Noncurrent version, delete marker | A file in `.atlas_s3_versions/<SHA-256 of the key>/` (mode 0700) |
 | In-progress multipart upload | Directory `.atlas_s3_uploads/<id>` (mode 0700), one file per part |
 | Bucket creation date | Stamped on the root (`user.atlas.s3.created`) the first time a gateway serves it writable |
 
@@ -211,6 +212,12 @@ not S3 over RDMA.
   numbered 1–10000; every part but the last must be at least 5 MiB.
 - **Buckets:** `ListBuckets` (only the buckets the key may use), `HeadBucket`,
   `GetBucketLocation`, `ListObjects` and `ListObjectsV2`.
+- **Versioning:** `PutBucketVersioning`, `GetBucketVersioning`, `ListObjectVersions`, and
+  `versionId` on `GetObject`, `HeadObject`, `DeleteObject`, `DeleteObjects`, the tagging,
+  retention and legal-hold operations, and `x-amz-copy-source` ([below](#versioning)).
+- **Object Lock:** `PutObjectLockConfiguration`, `GetObjectLockConfiguration`,
+  `PutObjectLegalHold`, `GetObjectLegalHold`, and the `x-amz-object-lock-*` headers on
+  `PutObject`, `CopyObject` and `CreateMultipartUpload` ([below](#object-lock)).
 - **Object retention:** `PutObjectRetention` / `GetObjectRetention`, `Mode=COMPLIANCE` only.
   While the retention date is in the future the object cannot be deleted (`DeleteObject`,
   `DeleteObjects`) or overwritten (`PutObject`, `CopyObject`, multipart completion): `403
@@ -224,7 +231,7 @@ not S3 over RDMA.
   against the configured keys; s3s also accepts Signature V2 (untested here). Unsigned requests
   are refused.
 
-Everything else (bucket creation and deletion, versioning, bucket-level object lock configuration, legal hold, bucket
+Everything else (bucket creation and deletion, MFA delete, bucket
 policies and ACLs, bucket tagging, conditional deletes, server-side encryption, the bucket notification
 API, website hosting) returns `NotImplemented`. Buckets are added and removed in the gateway's bucket list, not
 over S3.
@@ -278,6 +285,68 @@ not enforce this and it has not been tested.) Upgrade **every gateway replica** 
 relying on conditions: an older gateway checks `If-None-Match: *` before the write only, and ignores
 conditions on copies, multipart completions and deletes.
 
+## Versioning
+
+A bucket is unversioned until `PutBucketVersioning` enables it; after that it is `Enabled` or
+`Suspended`, never unversioned again. The state is the xattr `user.atlas.s3.versioning` on the
+filesystem's root, so every replica follows it. It needs no configuration in the gateway, and any
+access key that may write the bucket may change it. An unversioned bucket behaves as before.
+
+**What a mount or NFS client sees.** The current version is the file at its key, as before. A
+deleted object is gone from the directory tree. Noncurrent versions and delete markers are files
+in the hidden directory `.atlas_s3_versions` at the root (owned by `s3.uid`, mode 0700). Leave it
+alone: the gateway trusts its contents.
+
+| | Enabled | Suspended |
+|---|---|---|
+| Write | New version id; the replaced version is kept | Version `null`, replacing any `null` version; other versions are kept |
+| Delete without `versionId` | A delete marker; the object is kept | A `null` delete marker replaces any `null` version |
+| Delete with `versionId` | That version or marker is removed for good | The same |
+
+- Objects from before versioning, and files created through a mount, are version `null`.
+- A version id is 32 hex characters; versions of a key list newest first.
+- Removing the latest version or delete marker makes the newest remaining version current again.
+- A write keeps the version it replaces by hard-linking its file, without copying data, and
+  publishes with the same compare-and-swap as [conditional writes](#conditional-writes). So every
+  write to a versioned bucket needs a cluster that supports it: an older leader answers
+  `501 NotImplemented`, and a partly upgraded cluster `503`.
+- Every version's bytes count against the filesystem's quota until the version is removed. There
+  are no lifecycle rules here to expire them.
+- Copying an object onto itself creates a new version.
+- Directory markers (`a/b/`) are not versioned: they are always version `null`.
+
+**Writes through mounts and NFS are not versioned.** Overwriting a file in place changes the
+current version itself (it keeps its id). Replacing a file by rename, or removing it, loses the
+current content: no version and no delete marker is recorded. Versions already noncurrent are
+unaffected.
+
+**Upgrading.** A gateway from before versioning ignores the bucket's state: it overwrites and
+deletes without keeping anything, and ignores legal holds. Upgrade every gateway replica before
+enabling versioning, and do not roll back afterwards.
+
+## Object Lock
+
+Only `COMPLIANCE` mode exists. `GOVERNANCE` is refused.
+
+- `PutObjectLockConfiguration` needs versioning enabled. It cannot be turned off again, and
+  versioning can then no longer be suspended. A rule sets a default retention of 1–36500 days or
+  1–100 years (of 365 days); sending no rule clears the default.
+- New versions get the default retention, or the one in their `x-amz-object-lock-*` headers, before
+  they become visible. A multipart upload is locked from when it completes. Lock headers on a
+  bucket without Object Lock are `400 InvalidRequest`.
+- A retained or held **version** cannot be removed (`403 AccessDenied`). Writing the key again or
+  deleting it without a `versionId` still succeeds, as in AWS, and leaves the locked version in
+  place behind the new version or delete marker.
+- A version is removed by renaming an empty tombstone over it, which the metadata cluster refuses
+  in the same replicated step if the file is retained or its legal hold changed. A retention or
+  hold confirmed before that step holds.
+- Legal hold (`ON`/`OFF`, no expiry) needs Object Lock. Retention set with `PutObjectRetention`
+  still works without it, as before.
+- Directory markers get no default retention and take no lock headers or legal hold.
+
+Locks are enforced by the S3 gateway. A mount or NFS client with access to the filesystem can
+change or remove locked files, the version store included (see [`WORM.md`](WORM.md)).
+
 ## Object tagging
 
 Up to 10 tags per object; keys of 1–128 characters, unique and case sensitive; values of up to 256
@@ -291,8 +360,9 @@ A violation is `400 InvalidTag` and changes nothing.
 - Changing tags changes neither the ETag nor the modification time, and never fails an `If-Match`.
 - Tags live in the xattr `user.atlas.s3.tags`: they follow the file through renames, snapshots and
   replication, and a mount can read or change them (a value that isn't a tag list reads as no tags).
-- Not provided: the `x-amz-tagging-count` header, `versionId` (refused unless `null`), bucket
-  tagging, and bucket policies. [Lifecycle rules](#lifecycle) can filter on tags.
+- Each version has its own tags.
+- Not provided: the `x-amz-tagging-count` header, bucket
+  tagging, and anything that acts on tags (policies; [Lifecycle rules](#lifecycle) can filter on tags).
 
 ## Lifecycle
 
@@ -520,6 +590,14 @@ with 501 and `x-amz-rdma-reply: 501`, and nothing is stored.
   connection alive with whitespace until it's done (the response is a 200 whose body reports
   success or the error, as S3 does). A completion keeps running if the client disconnects.
   Parts count against the filesystem's quota until the upload completes or is aborted.
+- `ListObjectVersions` reads the list of every key that has history for each page, so it slows
+  as that number grows.
+- A removal of the latest version that races a new delete marker for the same key can leave the
+  object visible above the marker. A removal that stops half way (gateway killed) can leave a
+  version listed; remove it again. If restoring a version is impossible because a file now holds
+  one of its key's directories, it stays noncurrent.
+- A write that reads the bucket's versioning state just before it is first enabled can still
+  replace an object without keeping it.
 - **Abandoned multipart uploads stay** until aborted, by a client or by a [lifecycle rule](#lifecycle)
   with the lifecycle pass switched on. `ListMultipartUploads` finds them.
 - Retention is enforced atomically only against writes that publish by rename (`PutObject`, a copy

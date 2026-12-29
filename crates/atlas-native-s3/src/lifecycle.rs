@@ -21,7 +21,8 @@ use s3s::{dto, s3_error, S3Error, S3ErrorCode, S3Result};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    store::{parse_key, Bucket, Listed, StoreError, Upload, RETAIN_XATTR},
+    object_lock::RETAIN_XATTR,
+    store::{parse_key, Bucket, Listed, StoreError, Upload},
     tagging::{self, Tags},
 };
 

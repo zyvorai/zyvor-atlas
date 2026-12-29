@@ -67,7 +67,14 @@ replicated step that publishes them, once every metadata node is upgraded; delet
 retention changes, directory markers and copies of an object onto itself check it just before
 acting, so a request racing the lock can slip past it, and on a hard-linked file a lock racing an
 overwrite can land on the replaced file ([limits](NATIVE_S3.md#limits)). Object tags are not
-covered. It protects an object against the S3 API only. A client with a
+covered.
+
+Buckets with [versioning](NATIVE_S3.md#versioning) can also turn on
+[Object Lock](NATIVE_S3.md#object-lock): default retention and legal hold, still compliance mode
+only. There a lock protects a **version**: the key can be written again or marked deleted, and the
+locked version stays readable by its id.
+
+A lock protects an object against the S3 API only. A client with a
 FUSE, NFS or SMB mount of the same filesystem can still unlink the file, so combine it with a
 locked **filesystem snapshot**, which they cannot touch.
 

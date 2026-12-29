@@ -36,6 +36,8 @@ use s3s::{auth::SimpleAuth, service::S3ServiceBuilder};
 use serde_json::json;
 
 mod rdma;
+#[path = "s3/versioning.rs"]
+mod versioning;
 
 const TOKEN: &str = "s3-test-token";
 const ADMIN: (&str, &str) = ("admin", "admin-secret-0123456789");
@@ -1184,7 +1186,7 @@ fn objects_carry_tags_within_aws_limits() {
         assert_eq!(status(r).await, 404);
         assert_eq!(status(put_tags("none", xml(&[]))).await, 404);
         let r = http.get(format!("{}?tagging&versionId=abc", url("a")));
-        assert_eq!(status(r).await, 501);
+        assert_eq!(status(r).await, 404);
         // A read-only bucket serves tags but doesn't change them.
         let frozen = format!("http://{addr}/frozen/a?tagging");
         assert_eq!(status(http.get(&frozen)).await, 200);
@@ -1676,7 +1678,7 @@ fn temporary_files_that_were_not_removed_are_removed_later() {
     bucket.discard(w);
     let w = bucket.writer(ROOT_INO).unwrap();
     bucket
-        .commit(w, "kept", None, None, Default::default())
+        .commit(w, "kept", "kept", None, None, Default::default())
         .unwrap();
     assert_eq!(bucket.remove_leftovers(), 0);
     assert_eq!(bucket.head("kept").unwrap().size, 0);
