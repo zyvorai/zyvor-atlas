@@ -933,6 +933,7 @@ dependencies = [
  "hyper-util",
  "libc",
  "reqwest 0.13.5",
+ "ring",
  "rustls",
  "s3s",
  "serde",

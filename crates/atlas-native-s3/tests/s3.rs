@@ -1664,3 +1664,6 @@ fn temporary_files_that_were_not_removed_are_removed_later() {
     assert_eq!(bucket.head("kept").unwrap().size, 0);
     assert_eq!(temporaries(), 0);
 }
+
+#[path = "s3_notify/mod.rs"]
+mod s3_notify;

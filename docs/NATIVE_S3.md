@@ -128,8 +128,8 @@ configured) stops the new pod at startup, and the rollout keeps the old pods ser
   are refused.
 
 Everything else (bucket creation and deletion, versioning, bucket-level object lock configuration, legal hold, lifecycle rules, bucket
-policies and ACLs, bucket tagging, conditional deletes, server-side encryption, notifications, website
-hosting) returns `NotImplemented`. Buckets are added and removed in the gateway's bucket list, not
+policies and ACLs, bucket tagging, conditional deletes, server-side encryption, the bucket notification
+API, website hosting) returns `NotImplemented`. Buckets are added and removed in the gateway's bucket list, not
 over S3.
 
 ## Conditional writes
@@ -208,6 +208,91 @@ A violation is `400 InvalidTag` and changes nothing.
 - Secret keys never appear in logs, errors or API responses; a malformed key file is reported by
   line number only.
 
+## Event notifications
+
+The gateway can POST a record to a webhook when an S3 request creates or removes an object. It is
+off unless `--notifications-file` (chart: `s3.notifications.existingSecret`) is set.
+
+```json
+{
+  "destinations": [
+    {
+      "id": "ingest",
+      "url": "https://hooks.example.com/s3",
+      "bucket": "team-share",
+      "events": ["s3:ObjectCreated:*"],
+      "prefix": "incoming/",
+      "suffix": ".parquet",
+      "secret": "<16-256 bytes>"
+    }
+  ],
+  "queue_capacity": 1000,
+  "max_attempts": 8,
+  "timeout_secs": 10
+}
+```
+
+```sh
+kubectl -n atlas-native create secret generic atlas-s3-notifications --from-file=notifications.json
+```
+
+**Destinations come only from this file.** `PutBucketNotificationConfiguration` is not
+implemented, so no S3 request can add or change a URL. Redirects are not followed, proxy
+environment variables are ignored, the URL may not carry a user or password, and `http://` needs
+`"allow_http": true` on that destination. The gateway does not restrict which addresses a listed
+name resolves to: list only hosts you trust. Webhook certificates are checked against the system
+trust store. The file is read at startup; restart the gateway to apply a change.
+
+Events: `s3:ObjectCreated:Put`, `:Copy`, `:CompleteMultipartUpload`, `s3:ObjectRemoved:Delete`, and
+the `*` of either family. Tagging and retention changes send nothing.
+
+**The request** is one record in the layout AWS documents for S3 event notifications (version 2.1),
+with these differences: `eventSource` is `atlas:s3`, `awsRegion` is empty, there is no
+`requestParameters` or `ownerIdentity`, and `x-amz-request-id` is the delivery id, not the S3
+request's. The object key is form encoded (a space is `+`).
+
+| Header | Value |
+|---|---|
+| `x-atlas-delivery` | The same on every attempt at one event: use it to discard duplicates |
+| `x-atlas-timestamp` | Unix seconds of this attempt |
+| `x-atlas-signature` | `sha256=` and the hex HMAC-SHA256, keyed with `secret`, of `<timestamp>.<delivery>.<raw body>` |
+
+A receiver should compute the signature over the raw bytes, compare it in constant time and refuse
+timestamps far from its own clock.
+
+**Delivery is best effort. Do not use it where a missed event matters** without also reconciling
+against a listing.
+
+- An S3 request never waits for a webhook. Each destination has a queue of `queue_capacity` events
+  in memory; when it is full, new events are dropped.
+- A `2xx` answer is success. A timeout, connection error, `408`, `425`, `429` or `5xx` is retried
+  after 1, 2, 4, ... seconds (at most 60) until `max_attempts`, then dropped. Other answers,
+  redirects included, drop the event at once. With the defaults an outage of about two minutes is
+  ridden out for the oldest event.
+- Queues are not persisted. A crash loses them; a clean shutdown gives them 10 s.
+- A webhook can receive an event twice (its answer was lost, say).
+- Each gateway replica sends one event at a time to a destination, in the order it queued them, so
+  a slow webhook delays everything behind it. There is no order across replicas; the `sequencer`
+  is the replica's wall clock and only roughly orders events for a key.
+- Only changes made through S3 are reported. Writes and deletes through FUSE, NFS, SMB or
+  replication are not.
+- Deleting a key that does not exist sends nothing. The gateway looks before it deletes, so
+  requests racing on one key can produce a missing or extra `ObjectRemoved` event.
+- Drops are logged with the destination id (queue overflow: the first, then every hundredth).
+  There is no metric yet.
+
+## Replication
+
+For a second copy on another atlas-native cluster use
+[asynchronous replication](NATIVE_REPLICATION.md). It replicates the filesystem behind a bucket,
+objects, metadata and tags included, from snapshots, whichever protocol wrote them.
+
+Replication to another S3 endpoint is **not provided**. Driving it from the event queue above would
+silently lose objects on a crash or a long outage and would miss everything written through mounts
+or NFS. Doing it reliably needs a job that works from snapshot differences and records its
+progress, which does not exist yet. Meanwhile a scheduled `aws s3 sync` or `rclone sync` from the
+gateway (a snapshot bucket gives a consistent source) covers periodic copies.
+
 ## Errors that come from being a filesystem
 
 | Situation | Response |
@@ -251,6 +336,10 @@ A violation is `400 InvalidTag` and changes nothing.
   writes go through the client's write-back path, as for a FUSE mount.
 
 ## Verification
+
+Notifications are tested by the unit tests in `src/notify.rs` and by `tests/notify.rs`, which runs
+the gateway against an in-process cluster and a local plain-HTTP receiver. They have not been run
+against a real webhook over HTTPS or deployed with the chart.
 
 Integration tests (`crates/atlas-native-s3/tests/s3.rs`) run the gateway against an in-process
 3-metadata, 3-data-node cluster: signed and unsigned access, per-key grants, a 12 MiB multipart
