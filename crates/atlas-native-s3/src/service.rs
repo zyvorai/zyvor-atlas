@@ -280,6 +280,10 @@ pub(crate) fn s3_err(e: StoreError) -> S3Error {
             let code = match why {
                 E::KeyRequired | E::NotEncrypted => S3ErrorCode::InvalidRequest,
                 E::KeyMismatch => S3ErrorCode::AccessDenied,
+                E::KeyService(_) => {
+                    tracing::warn!(error = %why, "refused: the key service failed");
+                    S3ErrorCode::ServiceUnavailable
+                }
                 E::Unavailable(_) | E::Corrupt(_) => {
                     tracing::warn!(error = %why, "refused an encrypted object");
                     S3ErrorCode::InvalidObjectState

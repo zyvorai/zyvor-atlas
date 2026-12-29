@@ -27,9 +27,10 @@ refused() { # <text the error must name> <helm args...>
 
 FLAGS=(--sse- --lifecycle- --iam-file --sts-key-file --audit-log)
 MOUNTS=('name: sse-keys' 'name: iam' 'name: sts-key')
+VAULT_MOUNTS=('name: vault-token' 'name: vault-ca')
 
 render
-for s in "${FLAGS[@]}" "${MOUNTS[@]}"; do lacks "$s"; done
+for s in "${FLAGS[@]}" "${MOUNTS[@]}" "${VAULT_MOUNTS[@]}"; do lacks "$s"; done
 default=$out
 # Values absent altogether, as after `helm upgrade --reuse-values`, mean off.
 render --set s3.sse=null --set s3.lifecycle=null --set s3.iam=null --set s3.sts=null \
@@ -41,6 +42,28 @@ has '- --sse-s3-key-file=/etc/atlas-native-s3/sse/sse-keys.json'
 has 'secretName: my-sse'
 has '{ name: sse-keys, mountPath: /etc/atlas-native-s3/sse, readOnly: true }'
 lacks '- --sse-c'
+
+VAULT=(--set s3.sse.s3.vault.address=https://vault:8200 --set s3.sse.s3.vault.key=atlas
+  --set s3.sse.s3.vault.tokenExistingSecret=my-token)
+render "${VAULT[@]}"
+has '- "--sse-s3-vault-address=https://vault:8200"'
+has '- "--sse-s3-vault-key=atlas"'
+has '- --sse-s3-vault-token-file=/etc/atlas-native-s3/vault-token/token'
+has 'secretName: my-token'
+has '{ name: vault-token, mountPath: /etc/atlas-native-s3/vault-token, readOnly: true }'
+lacks '--sse-s3-key-file'
+lacks '--sse-s3-vault-ca-file'
+lacks '--sse-s3-vault-mount'
+lacks 'name: vault-ca'
+
+render "${VAULT[@]}" --set s3.sse.s3.vault.caExistingSecret=my-ca --set s3.sse.s3.vault.mount=kms
+has '- --sse-s3-vault-ca-file=/etc/atlas-native-s3/vault-ca/ca.crt'
+has '- "--sse-s3-vault-mount=kms"'
+has 'secretName: my-ca'
+has '{ name: vault-ca, mountPath: /etc/atlas-native-s3/vault-ca, readOnly: true }'
+
+render --set s3.sse.s3.vault=null
+[[ $out == "$default" ]] || fail "the render changes without s3.sse.s3.vault"
 
 render --set s3.sse.customerKeys=true --set s3.tls.existingSecret=my-tls
 has '- --sse-c'
@@ -78,6 +101,11 @@ render --set s3.tls.existingSecret=my-tls --set s3.sse.customerKeys=true \
 for s in "${FLAGS[@]}" "${MOUNTS[@]}"; do has "$s"; done
 
 refused s3.tls.existingSecret --set s3.sse.customerKeys=true
+refused s3.sse.s3.vault "${VAULT[@]}" --set s3.sse.s3.existingSecret=my-sse
+for part in address key tokenExistingSecret; do
+  refused s3.sse.s3.vault "${VAULT[@]}" --set "s3.sse.s3.vault.$part="
+done
+refused s3.sse.s3.vault --set s3.sse.s3.vault.caExistingSecret=my-ca
 refused s3.lifecycle.intervalSecs --set s3.lifecycle.dryRun=true
 for bad in -1 1.5 '"1h"'; do
   refused s3.lifecycle.intervalSecs --set-json "s3.lifecycle.intervalSecs=$bad"

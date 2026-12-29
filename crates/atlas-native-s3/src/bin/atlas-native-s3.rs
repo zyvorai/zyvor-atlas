@@ -29,7 +29,7 @@ use atlas_native_s3::{
     iam::{self, Iam},
     notify::{NotificationsSpec, Notifier},
     service::Gateway,
-    sse::{KeyProvider, LocalKeys, Sse},
+    sse::{KeyProvider, LocalKeys, Sse, VaultArgs},
     store::Bucket,
 };
 use clap::Parser;
@@ -97,8 +97,10 @@ struct Args {
     tls_key: Option<PathBuf>,
     /// Offer SSE-S3, with the keys in this file:
     /// `{"active": "k1", "keys": {"k1": "<64 hex characters>"}}`. Off without it.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "sse_s3_vault_address")]
     sse_s3_key_file: Option<PathBuf>,
+    #[command(flatten)]
+    vault: VaultArgs,
     /// Offer SSE-C. Needs `--tls-cert`: customer keys are accepted over HTTPS only.
     #[arg(long, requires = "tls_cert")]
     sse_c: bool,
@@ -277,6 +279,13 @@ fn sse(args: &Args) -> Result<Sse, String> {
                 .map_err(|e| format!("SSE-S3 key file {}: {e}", p.display()))
         })
         .transpose()?;
+    let provider = match provider {
+        Some(p) => Some(p),
+        // Its HTTP client may not be built on an async thread.
+        None => tokio::task::block_in_place(|| args.vault.provider())
+            .map_err(|e| format!("SSE-S3 Vault: {e}"))?
+            .map(|k| Arc::new(k) as Arc<dyn KeyProvider>),
+    };
     Ok(Sse::new(provider, args.sse_c))
 }
 
@@ -481,7 +490,7 @@ async fn run(args: Args) -> Result<(), String> {
     tracing::info!(
         listen = %args.listen,
         tls = acceptor.is_some(),
-        sse_s3 = args.sse_s3_key_file.is_some(),
+        sse_s3 = args.sse_s3_key_file.is_some() || args.vault.sse_s3_vault_address.is_some(),
         sse_c = args.sse_c,
         buckets = specs.len(),
         direct_reads = args.direct_reads,

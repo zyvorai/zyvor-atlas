@@ -12,6 +12,7 @@ pub mod format;
 pub mod keys;
 mod object;
 mod transport;
+mod vault;
 
 use std::{fmt, sync::Arc};
 
@@ -25,6 +26,7 @@ use zeroize::Zeroizing;
 pub use keys::{KeyProvider, LocalKeys, Secret};
 pub use object::{Sealed, Sink};
 pub use transport::{SecureTransport, Secured};
+pub use vault::{VaultArgs, VaultConfig, VaultKeys};
 
 /// The only algorithm S3 names for SSE-S3 and SSE-C.
 pub const AES256: &str = "AES256";
@@ -40,6 +42,9 @@ pub enum SseError {
     KeyMismatch,
     #[error("the object is not encrypted with a customer key")]
     NotEncrypted,
+    /// An external key service failed or answered wrongly; the request may be tried again.
+    #[error("the key service could not be used: {0}")]
+    KeyService(String),
     #[error("the encrypted object cannot be served: {0}")]
     Unavailable(String),
     #[error("the encrypted object failed verification: {0}")]
