@@ -1664,3 +1664,51 @@ fn temporary_files_that_were_not_removed_are_removed_later() {
     assert_eq!(bucket.head("kept").unwrap().size, 0);
     assert_eq!(temporaries(), 0);
 }
+
+/// An upload that asks for RDMA has an empty body; storing it would lose the data.
+#[test]
+fn uploads_asking_for_rdma_are_refused_and_store_nothing() {
+    let c = Cluster::start();
+    c.create_fs("rdma");
+    let gateway = Gateway::new(vec![c.bucket("rdma", "rdma", false)], None);
+    let _keep = gateway.clone();
+    let ops = c.ops("rdma");
+    let rt = runtime();
+    let addr = serve(&rt, gateway, false);
+    let url = |k: &str| format!("http://{addr}/rdma/{k}");
+    rt.block_on(async {
+        let http = reqwest::Client::new();
+        let data = pattern(100_000, 1);
+        let r = http.put(url("kept.bin")).body(data.clone()).send().await;
+        assert_eq!(r.unwrap().status(), 200);
+
+        let refused = |r: reqwest::Response| {
+            assert_eq!(r.status(), 501);
+            assert_eq!(r.headers()["x-amz-rdma-reply"], "501");
+        };
+        for key in ["kept.bin", "new.bin", "dir/new.bin", "marker/"] {
+            let r = http.put(url(key)).header("x-amz-rdma-token", "client");
+            refused(r.send().await.unwrap());
+        }
+
+        let created = http.post(format!("{}?uploads", url("parts.bin")));
+        let created = created.send().await.unwrap().text().await.unwrap();
+        let id = tags(&created, "UploadId").pop().expect(&created);
+        let part = format!("{}?partNumber=1&uploadId={id}", url("parts.bin"));
+        refused(
+            http.put(part)
+                .header("x-amz-rdma-token", "client")
+                .send()
+                .await
+                .unwrap(),
+        );
+        let listed = http.get(format!("{}?uploadId={id}", url("parts.bin")));
+        let listed = listed.send().await.unwrap().text().await.unwrap();
+        assert!(listed.contains("<ListPartsResult"), "{listed}");
+        assert!(tags(&listed, "PartNumber").is_empty(), "{listed}");
+    });
+    assert_eq!(read_path(&ops, "kept.bin"), pattern(100_000, 1));
+    for key in ["new.bin", "dir", "marker"] {
+        assert!(ops.lookup(ROOT_INO, key).is_err(), "{key} was created");
+    }
+}

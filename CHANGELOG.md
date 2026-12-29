@@ -9,6 +9,12 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Fixed (native S3: RDMA uploads stored empty objects)
+
+- A `PutObject` or `UploadPart` carrying `x-amz-rdma-token` (an empty body; the data was to move over RDMA) was
+  stored as an empty object or part, replacing any object at the key, unless it also carried a checksum of the
+  data. It is now refused (`501`, `x-amz-rdma-reply: 501`) and nothing is stored.
+
 ### Fixed (volume names, expand auditing, snapshot images)
 
 - Discovery no longer renames an RBD volume to its image name: the name it was created under is kept.
