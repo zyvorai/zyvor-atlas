@@ -16,6 +16,7 @@ use atlas_native_fuse::{
 };
 use atlas_native_s3::{
     config::{self, BucketSpec, CredentialSpec},
+    notify::{NotificationsSpec, Notifier},
     service::Gateway,
     store::Bucket,
 };
@@ -30,6 +31,9 @@ use tokio_rustls::TlsAcceptor;
 
 /// How often temporary files that could not be removed are tried again.
 const LEFTOVER_RETRY: Duration = Duration::from_secs(30);
+
+/// How long queued event notifications get at shutdown.
+const NOTIFY_GRACE: Duration = Duration::from_secs(10);
 
 #[derive(Parser)]
 #[command(version, about = "Serve atlas-native filesystems over the S3 API")]
@@ -58,6 +62,10 @@ struct Args {
     /// JSON list of access keys: `[{"access_key": "...", "secret_key": "..."}]`.
     #[arg(long)]
     credentials_file: PathBuf,
+    /// JSON file of webhook destinations for bucket event notifications (off without it). It
+    /// holds signing secrets.
+    #[arg(long, env = "ATLAS_NATIVE_S3_NOTIFICATIONS_FILE")]
+    notifications_file: Option<PathBuf>,
     #[arg(long, default_value = "0.0.0.0:9000")]
     listen: SocketAddr,
     /// Serve HTTPS with this PEM certificate chain (and `--tls-key`).
@@ -291,7 +299,20 @@ async fn run(args: Args) -> Result<(), String> {
                 .collect::<Result<Vec<_>, _>>()
         })?
     };
-    let gateway = Gateway::new(buckets, Some(grants));
+    let mut gateway = Gateway::new(buckets, Some(grants));
+    let notifier = match &args.notifications_file {
+        Some(path) => {
+            // The parse error never quotes the file: it holds secrets.
+            let spec: NotificationsSpec =
+                serde_json::from_slice(&read(path, "notifications file")?)
+                    .map_err(|e| format!("notifications file is not valid (line {})", e.line()))?;
+            let names = specs.iter().map(|s| s.bucket.as_str()).collect();
+            let notifier = Notifier::start(spec, &names)?;
+            gateway = gateway.with_notifications(notifier.clone());
+            Some(notifier)
+        }
+        None => None,
+    };
     let service = {
         let mut b = S3ServiceBuilder::new(gateway.clone());
         b.set_auth(auth);
@@ -377,6 +398,9 @@ async fn run(args: Args) -> Result<(), String> {
         () = tokio::time::sleep(Duration::from_secs(30)) => tracing::warn!("requests still running after 30 s"),
     }
     sweeper.abort();
+    if let Some(n) = notifier {
+        n.shutdown(NOTIFY_GRACE).await;
+    }
     tokio::task::block_in_place(|| {
         for b in gateway.buckets() {
             let left = b.remove_leftovers();

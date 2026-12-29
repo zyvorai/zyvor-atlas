@@ -35,6 +35,13 @@ before `0.2.0` were not tracked here — see `git log` for that history.
   throwaway local cluster, and compares gateway argument sets side by side (`docs/NATIVE_HWBENCH.md`). Its
   results from one shared host are not performance claims.
 
+### Added (atlas-native S3 event notifications)
+
+- The S3 gateway can POST signed S3-style event records to webhooks when objects are created or
+  removed through S3 (`--notifications-file`, chart `s3.notifications.existingSecret`; off by
+  default). Destinations come only from that file. Delivery is best effort: queued events are lost
+  on a crash. See `docs/NATIVE_S3.md`.
+
 ### Fixed (volume names, expand auditing, snapshot images)
 
 - Discovery no longer renames an RBD volume to its image name: the name it was created under is kept.

@@ -934,6 +934,7 @@ dependencies = [
  "libc",
  "rcgen",
  "reqwest 0.13.5",
+ "ring",
  "rustls",
  "rusty-s3",
  "s3s",

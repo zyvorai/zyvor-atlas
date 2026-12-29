@@ -358,6 +358,11 @@ s3:
   credentials:
     existingSecret: ""
     keys: []
+  # Webhook event notifications (docs/NATIVE_S3.md, "Event notifications"); off when empty. A
+  # Secret with `notifications.json`: it names every destination the gateway may call, and holds
+  # their signing secrets. Restart the gateways after changing it.
+  notifications:
+    existingSecret: ""
   # Owner of the files and directories S3 writes create. S3 keys bypass POSIX permissions.
   uid: 0
   gid: 0

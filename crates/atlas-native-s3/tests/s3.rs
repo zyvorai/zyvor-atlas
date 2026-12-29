@@ -2188,3 +2188,6 @@ fn unreachable_data_nodes_fall_back_to_the_leader() {
     assert!(write_fallbacks > 0 && read_fallbacks > 0);
     no_temporary_files(&c.ops("cut"));
 }
+
+#[path = "s3_notify/mod.rs"]
+mod s3_notify;

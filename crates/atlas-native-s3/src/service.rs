@@ -21,6 +21,7 @@ mod rdma;
 
 use crate::{
     checksum,
+    notify::{Event, Notice, Notifier},
     rdma::{declined_upload, token as rdma_token, ObjectTransfer},
     store::{
         hex, Bucket, Condition, Headers, Listed, ObjectSpec, StoreError, Writer, CHUNK, EMPTY_ETAG,
@@ -45,6 +46,7 @@ pub struct Gateway {
     grants: Option<HashMap<String, Grant>>,
     /// `None` (always, in the binary): requests for RDMA are declined.
     transfer: Option<Arc<dyn ObjectTransfer>>,
+    notifier: Option<Arc<Notifier>>,
 }
 
 impl Gateway {
@@ -56,6 +58,7 @@ impl Gateway {
                 .collect(),
             grants,
             transfer: None,
+            notifier: None,
         }
     }
 
@@ -63,6 +66,23 @@ impl Gateway {
     pub fn with_object_transfer(mut self, transfer: Arc<dyn ObjectTransfer>) -> Self {
         self.transfer = Some(transfer);
         self
+    }
+
+    /// Sends event notifications for the changes made through this gateway.
+    pub fn with_notifications(mut self, notifier: Arc<Notifier>) -> Self {
+        self.notifier = Some(notifier);
+        self
+    }
+
+    fn watch(
+        &self,
+        creds: Option<&Credentials>,
+        bucket: &str,
+        key: &str,
+        event: Event,
+    ) -> Option<Notice> {
+        let principal = creds.map_or("", |c| c.access_key.as_str());
+        self.notifier.as_ref()?.watch(bucket, key, event, principal)
     }
 
     pub fn buckets(&self) -> impl Iterator<Item = &Arc<Bucket>> {
@@ -154,6 +174,28 @@ where
         .await
         .map_err(|_| s3_error!(InternalError, "a storage task failed"))?
         .map_err(s3_err)
+}
+
+fn created(note: Option<Notice>, size: u64, etag: &str) {
+    if let Some(n) = note {
+        n.send(Some((size, etag)));
+    }
+}
+
+/// Deletes `key`. Deleting nothing succeeds but is not an event, so a watched key is looked at
+/// first; a change racing the delete can make that answer wrong.
+fn delete(b: &Bucket, key: &str, note: Option<Notice>) -> Result<(), StoreError> {
+    let note = note.filter(|_| {
+        !matches!(
+            b.head(key),
+            Err(StoreError::NoSuchKey | StoreError::InvalidKey(_))
+        )
+    });
+    b.delete(key)?;
+    if let Some(n) = note {
+        n.send(None);
+    }
+    Ok(())
 }
 
 fn timestamp(ns: i64) -> Timestamp {
@@ -650,6 +692,12 @@ impl S3 for Gateway {
         if let Some(token) = rdma_token(&req.headers, &req.uri, req.credentials.is_some())? {
             return rdma::put(self, token, b, req).await;
         }
+        let note = self.watch(
+            req.credentials.as_ref(),
+            &req.input.bucket,
+            &req.input.key,
+            Event::Put,
+        );
         let trailers = req.trailing_headers;
         let input = req.input;
         let condition = write_condition(input.if_match.as_ref(), input.if_none_match.as_ref())?;
@@ -694,6 +742,7 @@ impl S3 for Gateway {
             blocking(move || b.prepare_put(&key, &spec)).await?
         };
         let Some((parent, name)) = target else {
+            created(note, 0, EMPTY_ETAG);
             return Ok(S3Response::new(PutObjectOutput {
                 e_tag: Some(etag(EMPTY_ETAG.into())),
                 ..Default::default()
@@ -711,7 +760,13 @@ impl S3 for Gateway {
             discard(&b, w).await;
             return Err(e);
         }
-        let o = blocking(move || b.commit(w, &name, md5, None, spec)).await?;
+        // Queued where the commit happens: that task runs on even if the client goes away.
+        let o = blocking(move || {
+            let o = b.commit(w, &name, md5, None, spec)?;
+            created(note, o.size, &o.etag);
+            Ok(o)
+        })
+        .await?;
         Ok(S3Response::new(PutObjectOutput {
             e_tag: Some(etag(o.etag)),
             checksum_crc32: actual.checksum_crc32,
@@ -852,7 +907,8 @@ impl S3 for Gateway {
             ));
         }
         let key = input.key;
-        blocking(move || b.delete(&key)).await?;
+        let note = self.watch(req.credentials.as_ref(), &input.bucket, &key, Event::Delete);
+        blocking(move || delete(&b, &key, note)).await?;
         Ok(S3Response::new(DeleteObjectOutput::default()))
     }
 
@@ -884,10 +940,22 @@ impl S3 for Gateway {
         if keys.len() > 1000 {
             return Err(s3_error!(MalformedXML, "at most 1000 keys per request"));
         }
+        let keys: Vec<(String, Option<Notice>)> = keys
+            .into_iter()
+            .map(|k| {
+                let note = self.watch(
+                    req.credentials.as_ref(),
+                    &req.input.bucket,
+                    &k,
+                    Event::Delete,
+                );
+                (k, note)
+            })
+            .collect();
         let results = blocking(move || {
             Ok(keys
                 .into_iter()
-                .map(|k| (b.delete(&k), k))
+                .map(|(k, note)| (delete(&b, &k, note), k))
                 .collect::<Vec<_>>())
         })
         .await?;
@@ -960,6 +1028,7 @@ impl S3 for Gateway {
             input.metadata,
         );
         let key = input.key;
+        let note = self.watch(creds, &input.bucket, &key, Event::Copy);
         let o = if src_bucket == input.bucket && src_key == key {
             if !replace {
                 return Err(s3_error!(
@@ -973,9 +1042,14 @@ impl S3 for Gateway {
                     "a conditional copy of an object onto itself is not supported"
                 ));
             }
-            blocking(move || dst.set_headers(&key, new_headers, new_tags.as_ref())).await?
-        } else {
             blocking(move || {
+                let o = dst.set_headers(&key, new_headers, new_tags.as_ref())?;
+                created(note, o.size, &o.etag);
+                Ok(o)
+            })
+            .await?
+        } else {
+            let copy = move || {
                 let s = src.head(&src_key)?;
                 let h = if replace {
                     new_headers
@@ -1000,6 +1074,11 @@ impl S3 for Gateway {
                     return Err(e);
                 }
                 dst.commit(w, &name, None, None, spec)
+            };
+            blocking(move || {
+                let o = copy()?;
+                created(note, o.size, &o.etag);
+                Ok(o)
             })
             .await?
         };
@@ -1308,11 +1387,22 @@ impl S3 for Gateway {
             let (b, id, key, c) = (b.clone(), id.clone(), key.clone(), condition.clone());
             blocking(move || b.check_completion(&id, &key, &c)).await?;
         }
+        let note = self.watch(
+            req.credentials.as_ref(),
+            &bucket,
+            &key,
+            Event::CompleteMultipartUpload,
+        );
         // Assembling a large object takes a while: s3s keeps the connection alive meanwhile.
         Ok(S3Response::new(CompleteMultipartUploadOutput {
             future: Some(Box::pin(async move {
                 let k = key.clone();
-                let o = blocking(move || b.complete_upload(&id, &k, &parts, condition)).await?;
+                let o = blocking(move || {
+                    let o = b.complete_upload(&id, &k, &parts, condition)?;
+                    created(note, o.size, &o.etag);
+                    Ok(o)
+                })
+                .await?;
                 Ok(CompleteMultipartUploadOutput {
                     bucket: Some(bucket),
                     key: Some(key),
