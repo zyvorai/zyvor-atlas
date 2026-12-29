@@ -53,6 +53,8 @@ jobs:
         run: ./scripts/check-helm-production.sh
       - name: atlas-native chart, S3 gateway direct reads and writes
         run: ./scripts/helm-native-s3-direct-check.sh
+      - name: atlas-native chart, S3 gateway encryption, lifecycle, policies and audit log
+        run: ./scripts/helm-native-s3-features-check.sh
       - name: Migrations parity (migrations/ vs migrations-postgres/)
         run: ./scripts/check-migrations-parity.sh
       - name: Migrations are immutable once committed (sqlx checksums)

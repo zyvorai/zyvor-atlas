@@ -9,6 +9,27 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Added (atlas-native chart: S3 gateway encryption, lifecycle, policies, audit log)
+
+- `s3.sse`, `s3.lifecycle`, `s3.iam`, `s3.sts` and `s3.auditLog`, all off by default; keys and policies come
+  from existing Secrets. They need a gateway image newer than 0.13.7. Render-checked only, not run on a cluster.
+
+### Added (native S3: policy actions for versions, Object Lock and lifecycle)
+
+- `--iam-file` policies can now allow what they refused before: versions (`s3:GetObjectVersion`,
+  `s3:DeleteObjectVersion`, the `...VersionTagging` actions, `s3:ListBucketVersions`), bucket versioning,
+  Object Lock configuration, legal hold and lifecycle. See `docs/NATIVE_S3_ACCESS.md`.
+- **Check existing policies:** patterns such as `s3:*`, `s3:Get*` or `s3:Put*` now match these actions.
+- Stricter than AWS: a `Deny` on the unversioned action also covers versions, and a `Deny` on deleting
+  (or on setting retention) bars changing the bucket's lifecycle (or Object Lock configuration).
+
+### Added (native S3: lifecycle in versioned buckets)
+
+- `NoncurrentVersionExpiration` (with `NewerNoncurrentVersions`) and `ExpiredObjectDeleteMarker` are accepted
+  instead of `501`. `Expiration` now applies to buckets with versioning enabled, where it adds a delete marker and
+  destroys nothing. A stored `Expiration` rule in such a bucket, skipped until now, takes effect on upgrade.
+  With versioning suspended, current objects are still not expired. See `docs/NATIVE_S3.md`, "Lifecycle".
+
 ### Fixed (native S3: RDMA uploads stored empty objects)
 
 - A `PutObject` or `UploadPart` carrying `x-amz-rdma-token` (an empty body; the data was to move over RDMA) was

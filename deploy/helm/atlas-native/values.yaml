@@ -388,6 +388,34 @@ s3:
     gidIndex: 1
   # Domains for virtual-hosted-style addressing (<bucket>.<domain>); path style always works.
   domains: []
+  # Everything from here to auditLog is off by default and needs a gateway image newer than
+  # 0.13.7 (set image.tag): an older one does not know the flags and does not start.
+  # Restart the gateways after changing any of these Secrets.
+  # Server-side encryption (docs/NATIVE_S3_SSE.md). Mounts and NFS see ciphertext, and a
+  # gateway must not be downgraded once a bucket holds encrypted objects.
+  sse:
+    # SSE-S3: a Secret with `sse-keys.json`, {"active": "k1", "keys": {"k1": "<64 hex>"}}.
+    # Losing it loses the objects; keep old keys when rotating.
+    s3:
+      existingSecret: ""
+    # SSE-C: clients send their own key with each request. Needs tls.existingSecret above.
+    customerKeys: false
+  # Applying bucket lifecycle rules (docs/NATIVE_S3.md, "Lifecycle"). It deletes objects
+  # permanently; try dryRun first, which only logs. 0 = never.
+  lifecycle:
+    intervalSecs: 0
+    dryRun: false
+  # Access policies and OIDC roles (docs/NATIVE_S3_ACCESS.md): a Secret with `iam.json`, plus
+  # any jwks_file or ca_file it names by a relative path.
+  iam:
+    existingSecret: ""
+  # The signing key of temporary credentials, needed when iam.json has `oidc`: a Secret with
+  # `sts.key`, at least 32 random bytes.
+  sts:
+    existingSecret: ""
+  # One JSON record per request on the pods' standard output.
+  auditLog:
+    enabled: false
   service:
     type: ClusterIP
     port: 9000
