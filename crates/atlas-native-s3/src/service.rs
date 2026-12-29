@@ -24,7 +24,11 @@ use crate::{
     checksum,
     lifecycle::Lifecycle,
     notify::{Event, Notice, Notifier},
-    rdma::{declined_upload, token as rdma_token, ObjectTransfer},
+    rdma::{declined_headers, declined_upload, token as rdma_token, ObjectTransfer},
+    sse::{
+        Choice, CustomerHeaders, CustomerKey, Mode, ObjectKey, Sealed, SecureTransport, Sink, Sse,
+        AES256,
+    },
     store::{
         hex, Bucket, Condition, Headers, Listed, ObjectSpec, StoreError, Writer, CHUNK, EMPTY_ETAG,
     },
@@ -51,6 +55,82 @@ pub struct Gateway {
     /// `None` (always, in the binary): requests for RDMA are declined.
     transfer: Option<Arc<dyn ObjectTransfer>>,
     notifier: Option<Arc<Notifier>>,
+    /// Server-side encryption; all off by default.
+    sse: Sse,
+}
+
+/// The customer-key headers of an input, under the field prefix `$p`.
+macro_rules! customer {
+    ($self:ident, $input:ident, $secure:ident) => {
+        $self.sse.customer_key(
+            CustomerHeaders {
+                algorithm: $input.sse_customer_algorithm.as_deref(),
+                key: $input.sse_customer_key.as_deref(),
+                md5: $input.sse_customer_key_md5.as_deref(),
+            },
+            $secure,
+        )?
+    };
+    (copy_source $self:ident, $input:ident, $secure:ident) => {
+        $self.sse.customer_key(
+            CustomerHeaders {
+                algorithm: $input.copy_source_sse_customer_algorithm.as_deref(),
+                key: $input.copy_source_sse_customer_key.as_deref(),
+                md5: $input.copy_source_sse_customer_key_md5.as_deref(),
+            },
+            $secure,
+        )?
+    };
+}
+
+/// What a write's headers ask for.
+macro_rules! choice {
+    ($self:ident, $input:ident, $secure:ident) => {{
+        let customer = customer!($self, $input, $secure);
+        let kms = $input.ssekms_key_id.is_some()
+            || $input.ssekms_encryption_context.is_some()
+            || $input.bucket_key_enabled == Some(true);
+        $self.sse.choose(
+            $input.server_side_encryption.as_ref().map(|a| a.as_str()),
+            kms,
+            customer,
+        )?
+    }};
+}
+
+fn secure<T>(req: &S3Request<T>) -> bool {
+    req.extensions.get::<SecureTransport>().is_some()
+}
+
+/// The `x-amz-server-side-encryption*` headers of a response.
+#[derive(Default)]
+struct Answer {
+    server_side: Option<ServerSideEncryption>,
+    customer_algorithm: Option<String>,
+    customer_md5: Option<String>,
+}
+
+fn answer(mode: Option<Mode>, customer_md5: Option<String>) -> Answer {
+    match mode {
+        None => Answer::default(),
+        Some(Mode::S3) => Answer {
+            server_side: Some(ServerSideEncryption::from_static(AES256)),
+            ..Default::default()
+        },
+        Some(Mode::Customer) => Answer {
+            customer_algorithm: Some(AES256.into()),
+            customer_md5,
+            ..Default::default()
+        },
+    }
+}
+
+fn chosen(c: &Choice) -> Answer {
+    match c {
+        Choice::Plain => Answer::default(),
+        Choice::S3 => answer(Some(Mode::S3), None),
+        Choice::Customer(k) => answer(Some(Mode::Customer), Some(k.md5.clone())),
+    }
 }
 
 impl Gateway {
@@ -63,6 +143,7 @@ impl Gateway {
             grants,
             transfer: None,
             notifier: None,
+            sse: Sse::default(),
         }
     }
 
@@ -87,6 +168,12 @@ impl Gateway {
     ) -> Option<Notice> {
         let principal = creds.map_or("", |c| c.access_key.as_str());
         self.notifier.as_ref()?.watch(bucket, key, event, principal)
+    }
+
+    /// Offers server-side encryption.
+    pub fn with_sse(mut self, sse: Sse) -> Self {
+        self.sse = sse;
+        self
     }
 
     pub fn buckets(&self) -> impl Iterator<Item = &Arc<Bucket>> {
@@ -168,6 +255,18 @@ pub(crate) fn s3_err(e: StoreError) -> S3Error {
         }
         StoreError::ConditionalUnavailable => {
             S3Error::with_message(S3ErrorCode::ServiceUnavailable, e.to_string())
+        }
+        StoreError::Sse(ref why) => {
+            use crate::sse::SseError as E;
+            let code = match why {
+                E::KeyRequired | E::NotEncrypted => S3ErrorCode::InvalidRequest,
+                E::KeyMismatch => S3ErrorCode::AccessDenied,
+                E::Unavailable(_) | E::Corrupt(_) => {
+                    tracing::warn!(error = %why, "refused an encrypted object");
+                    S3ErrorCode::InvalidObjectState
+                }
+            };
+            S3Error::with_message(code, e.to_string())
         }
         StoreError::Io(_) => S3Error::with_message(S3ErrorCode::InternalError, e.to_string()),
     }
@@ -251,7 +350,7 @@ fn content_md5(v: Option<&str>) -> S3Result<Option<[u8; 16]>> {
         .map_err(|_| s3_error!(InvalidDigest))
 }
 
-fn base64_decode(s: &str) -> Option<Vec<u8>> {
+pub(crate) fn base64_decode(s: &str) -> Option<Vec<u8>> {
     let val = |c: u8| -> Option<u32> {
         Some(match c {
             b'A'..=b'Z' => c - b'A',
@@ -307,15 +406,17 @@ fn decode_token(t: &str) -> S3Result<String> {
     String::from_utf8(bytes).map_err(|_| bad())
 }
 
-/// Streams a request body into `w`, hashing it with `hasher`; removes the file on failure.
+/// Streams a request body into `w`, hashing it with `hasher` and encrypting it into `sink`;
+/// removes the file on failure.
 async fn write_body(
     b: &Arc<Bucket>,
     mut w: Writer,
     mut hasher: ChecksumHasher,
     body: Option<StreamingBlob>,
-) -> S3Result<(Writer, ChecksumHasher)> {
+    mut sink: Option<Sink>,
+) -> S3Result<(Writer, ChecksumHasher, Option<Sink>)> {
     let Some(mut body) = body else {
-        return Ok((w, hasher));
+        return Ok((w, hasher, sink));
     };
     let mut buf: Vec<u8> = Vec::with_capacity(CHUNK);
     loop {
@@ -336,16 +437,20 @@ async fn write_body(
             let bucket = b.clone();
             let joined = tokio::task::spawn_blocking(move || {
                 hasher.update(&data);
-                let r = bucket.write(&mut w, &data);
-                (w, hasher, r)
+                let r = match &mut sink {
+                    Some(s) => bucket.write_sealed(&mut w, s, &data),
+                    None => bucket.write(&mut w, &data),
+                };
+                (w, hasher, sink, r)
             })
             .await;
             match joined {
-                Ok((w2, h2, Ok(()))) => {
+                Ok((w2, h2, s2, Ok(()))) => {
                     w = w2;
                     hasher = h2;
+                    sink = s2;
                 }
-                Ok((w2, _, Err(e))) => {
+                Ok((w2, _, _, Err(e))) => {
                     discard(b, w2).await;
                     return Err(s3_err(e));
                 }
@@ -353,9 +458,36 @@ async fn write_body(
             }
         }
         if done {
-            return Ok((w, hasher));
+            return Ok((w, hasher, sink));
         }
     }
+}
+
+/// Completes a write's encryption: the record to publish, the plaintext's MD5 checked against
+/// `expected`, and the ETag. As in S3, SSE-S3 keeps the content's MD5 and SSE-C does not.
+async fn finish_sink(
+    b: &Arc<Bucket>,
+    mut w: Writer,
+    sink: Sink,
+    expected: Option<[u8; 16]>,
+) -> S3Result<(Writer, crate::sse::Record, Option<String>)> {
+    let bucket = b.clone();
+    let (w, done) = tokio::task::spawn_blocking(move || {
+        let done = bucket.finish_sink(&mut w, sink);
+        (w, done)
+    })
+    .await
+    .map_err(|_| s3_error!(InternalError, "a storage task failed"))?;
+    let error = match done {
+        Ok(d) if expected.is_none_or(|m| m == d.md5) => {
+            let tag = (d.record.mode == Mode::S3).then(|| hex(&d.md5));
+            return Ok((w, d.record, tag));
+        }
+        Ok(_) => s3_err(StoreError::BadDigest),
+        Err(e) => s3_err(e),
+    };
+    discard(b, w).await;
+    Err(error)
 }
 
 async fn discard(b: &Arc<Bucket>, w: Writer) {
@@ -363,15 +495,27 @@ async fn discard(b: &Arc<Bucket>, w: Writer) {
     let _ = tokio::task::spawn_blocking(move || b.discard(w)).await;
 }
 
-/// Streams `len` bytes of file `ino` from `start`, reading ahead one chunk.
-fn read_stream(b: Arc<Bucket>, ino: u64, start: u64, len: u64) -> StreamingBlob {
+/// Streams `len` bytes of the content of file `ino` from `start`, reading ahead one chunk and
+/// decrypting with `sealed`.
+fn read_stream(
+    b: Arc<Bucket>,
+    ino: u64,
+    sealed: Option<Sealed>,
+    start: u64,
+    len: u64,
+) -> StreamingBlob {
+    let sealed = sealed.map(Arc::new);
     let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(2);
     tokio::spawn(async move {
         let (mut pos, end) = (start, start + len);
         while pos < end {
             let n = (end - pos).min(CHUNK as u64) as usize;
-            let bucket = b.clone();
-            let item = match tokio::task::spawn_blocking(move || bucket.read(ino, pos, n)).await {
+            let (bucket, sealed) = (b.clone(), sealed.clone());
+            let read = move || match &sealed {
+                Some(s) => s.read(&bucket, pos, n),
+                None => bucket.read(ino, pos, n),
+            };
+            let item = match tokio::task::spawn_blocking(read).await {
                 Ok(Ok(d)) if !d.is_empty() => {
                     pos += d.len() as u64;
                     Ok(Bytes::from(d))
@@ -390,6 +534,33 @@ fn read_stream(b: Arc<Bucket>, ino: u64, start: u64, len: u64) -> StreamingBlob 
         }
     });
     StreamingBlob::wrap(futures_util::stream::poll_fn(move |cx| rx.poll_recv(cx)))
+}
+
+/// A writer for part `number`, encrypting as the upload does, with the upload's mode.
+fn part_sink(
+    b: &Bucket,
+    sse: &Sse,
+    id: &str,
+    key: &str,
+    number: i32,
+    customer: Option<&CustomerKey>,
+) -> Result<(Writer, Option<(Mode, Sink)>), StoreError> {
+    let object_key: Option<ObjectKey> = match b.upload_sse(id, key)? {
+        Some(r) => Some(sse.upload_key(&r, customer)?),
+        None if customer.is_some() => return Err(crate::sse::SseError::NotEncrypted.into()),
+        None => None,
+    };
+    let mut w = b.part_writer(id, key, number)?;
+    match object_key
+        .map(|k| b.seal_part(&mut w, &k).map(|s| (k.mode, s)))
+        .transpose()
+    {
+        Ok(sink) => Ok((w, sink)),
+        Err(e) => {
+            b.discard(w);
+            Err(e)
+        }
+    }
 }
 
 /// `bytes=first-last` (inclusive) of a `size`-byte object, as `(offset, len)`.
@@ -663,8 +834,15 @@ impl S3 for Gateway {
         req: S3Request<HeadObjectInput>,
     ) -> S3Result<S3Response<HeadObjectOutput>> {
         let b = self.bucket(req.credentials.as_ref(), &req.input.bucket, false)?;
+        let secure = secure(&req);
         let input = req.input;
+        let customer = customer!(self, input, secure);
+        let md5 = customer.as_ref().map(|k| k.md5.clone());
         let (o, x) = versions::read(&b, input.key, input.version_id).await?;
+        let sealed = {
+            let (b, o, sse) = (b.clone(), o.clone(), self.sse.clone());
+            blocking(move || b.open_sealed(&o, &sse, customer.as_ref())).await?
+        };
         preconditions(
             &o.etag,
             o.mtime_ns,
@@ -673,12 +851,17 @@ impl S3 for Gateway {
             input.if_modified_since.as_ref(),
             input.if_unmodified_since.as_ref(),
         )?;
+        let size = sealed.as_ref().map_or(o.size, |s| s.size);
+        let a = answer(sealed.map(|s| s.mode), md5);
         Ok(S3Response::new(HeadObjectOutput {
             version_id: x.version_id,
             object_lock_mode: x.mode,
             object_lock_retain_until_date: x.until,
             object_lock_legal_hold_status: x.hold,
-            content_length: Some(o.size as i64),
+            server_side_encryption: a.server_side,
+            sse_customer_algorithm: a.customer_algorithm,
+            sse_customer_key_md5: a.customer_md5,
+            content_length: Some(size as i64),
             e_tag: Some(etag(o.etag.clone())),
             last_modified: Some(timestamp(o.mtime_ns)),
             metadata: metadata(&o.headers),
@@ -697,8 +880,16 @@ impl S3 for Gateway {
     ) -> S3Result<S3Response<GetObjectOutput>> {
         let b = self.bucket(req.credentials.as_ref(), &req.input.bucket, false)?;
         let token = rdma_token(&req.headers, &req.uri, req.credentials.is_some())?;
+        let secure = secure(&req);
         let input = req.input;
+        let customer = customer!(self, input, secure);
+        let md5 = customer.as_ref().map(|k| k.md5.clone());
         let (o, x) = versions::read(&b, input.key.clone(), input.version_id.clone()).await?;
+        let sealed = {
+            let (b, o, sse) = (b.clone(), o.clone(), self.sse.clone());
+            blocking(move || b.open_sealed(&o, &sse, customer.as_ref())).await?
+        };
+        let size = sealed.as_ref().map_or(o.size, |s| s.size);
         preconditions(
             &o.etag,
             o.mtime_ns,
@@ -708,18 +899,29 @@ impl S3 for Gateway {
             input.if_unmodified_since.as_ref(),
         )?;
         let (start, len, content_range) = match &input.range {
-            None => (0, o.size, None),
+            None => (0, size, None),
             Some(r) => {
-                let r = r.check(o.size)?;
+                let r = r.check(size)?;
                 let len = r.end - r.start;
                 (
                     r.start,
                     len,
-                    Some(format!("bytes {}-{}/{}", r.start, r.end - 1, o.size)),
+                    Some(format!("bytes {}-{}/{}", r.start, r.end - 1, size)),
                 )
             }
         };
+        let a = answer(sealed.as_ref().map(|s| s.mode), md5);
+        let sealed = match sealed {
+            Some(s) => {
+                let b = b.clone();
+                Some(blocking(move || s.probe(&b, start).map(|()| s)).await?)
+            }
+            None => None,
+        };
         let mut output = GetObjectOutput {
+            server_side_encryption: a.server_side,
+            sse_customer_algorithm: a.customer_algorithm,
+            sse_customer_key_md5: a.customer_md5,
             content_length: Some(len as i64),
             content_range,
             version_id: x.version_id,
@@ -736,11 +938,17 @@ impl S3 for Gateway {
             cache_control: o.headers.cache_control,
             ..Default::default()
         };
-        if let Some(token) = token {
+        // RDMA moves the file's bytes as they are, so an encrypted object goes over HTTP.
+        let declined = token.is_some() && sealed.is_some();
+        if let Some(token) = token.filter(|_| !declined) {
             return rdma::get(self, token, b, o.ino, (start, len), output).await;
         }
-        output.body = Some(read_stream(b, o.ino, start, len));
-        Ok(S3Response::new(output))
+        output.body = Some(read_stream(b, o.ino, sealed, start, len));
+        let mut response = S3Response::new(output);
+        if declined {
+            declined_headers(&mut response.headers);
+        }
+        Ok(response)
     }
 
     async fn put_object(
@@ -748,6 +956,7 @@ impl S3 for Gateway {
         req: S3Request<PutObjectInput>,
     ) -> S3Result<S3Response<PutObjectOutput>> {
         let b = self.bucket(req.credentials.as_ref(), &req.input.bucket, true)?;
+        let secure = secure(&req);
         let note = self.watch(
             req.credentials.as_ref(),
             &req.input.bucket,
@@ -760,6 +969,7 @@ impl S3 for Gateway {
         }
         let trailers = req.trailing_headers;
         let input = req.input;
+        let choice = choice!(self, input, secure);
         let condition = write_condition(input.if_match.as_ref(), input.if_none_match.as_ref())?;
         let tags = tag_header(input.tagging.as_deref())?;
         let lock = lock_request(
@@ -807,11 +1017,22 @@ impl S3 for Gateway {
             tags,
             condition,
             lock,
+            sse: None,
         };
         let mut body = input.body;
         if input.key.ends_with('/') {
+            if !matches!(choice, Choice::Plain) {
+                return Err(s3_error!(
+                    NotImplemented,
+                    "a directory marker has no content to encrypt"
+                ));
+            }
             require_empty(body.take()).await?;
         }
+        let object_key = {
+            let (sse, choice) = (self.sse.clone(), choice.clone());
+            blocking(move || Ok(sse.new_key(&choice)?)).await?
+        };
         let target = {
             let (b, key, spec) = (b.clone(), input.key.clone(), spec.clone());
             blocking(move || b.prepare_put(&key, &spec)).await?
@@ -823,11 +1044,22 @@ impl S3 for Gateway {
                 ..Default::default()
             }));
         };
-        let w = {
+        let (w, sink) = {
             let b = b.clone();
-            blocking(move || b.writer(parent)).await?
+            blocking(move || {
+                let mut w = b.writer(parent)?;
+                let sink = match object_key.map(|k| b.seal_object(&mut w, k)) {
+                    Some(Err(e)) => {
+                        b.discard(w);
+                        return Err(e);
+                    }
+                    sink => sink.transpose()?,
+                };
+                Ok((w, sink))
+            })
+            .await?
         };
-        let (w, hasher) = write_body(&b, w, hasher, body).await?;
+        let (mut w, hasher, sink) = write_body(&b, w, hasher, body, sink).await?;
         let actual = hasher.finalize();
         if let Err(e) = checksum::add_trailers(&mut expected, trailers.as_ref())
             .and_then(|()| checksum::verify(&actual, &expected))
@@ -835,16 +1067,25 @@ impl S3 for Gateway {
             discard(&b, w).await;
             return Err(e);
         }
+        let (mut spec, mut md5, mut tag) = (spec, md5, None);
+        if let Some(sink) = sink {
+            let (done, record, etag) = finish_sink(&b, w, sink, md5.take()).await?;
+            (w, spec.sse, tag) = (done, Some(record), etag);
+        }
         let key = input.key;
         // Queued where the commit happens: that task runs on even if the client goes away.
         let o = blocking(move || {
-            let o = b.commit(w, &key, &name, md5, None, spec)?;
-            created(note, o.size, &o.etag);
+            let o = b.commit(w, &key, &name, md5, tag, spec)?;
+            created(note, o.content_len(), &o.etag);
             Ok(o)
         })
         .await?;
+        let a = chosen(&choice);
         Ok(S3Response::new(PutObjectOutput {
             version_id: o.version_id,
+            server_side_encryption: a.server_side,
+            sse_customer_algorithm: a.customer_algorithm,
+            sse_customer_key_md5: a.customer_md5,
             e_tag: Some(etag(o.etag)),
             checksum_crc32: actual.checksum_crc32,
             checksum_crc32c: actual.checksum_crc32c,
@@ -1090,11 +1331,15 @@ impl S3 for Gateway {
         &self,
         req: S3Request<CopyObjectInput>,
     ) -> S3Result<S3Response<CopyObjectOutput>> {
+        let secure = secure(&req);
         let creds = req.credentials.as_ref();
         let input = req.input;
         let (src_bucket, src_key, src_version) = source(&input.copy_source)?;
         let src = self.bucket(creds, &src_bucket, false)?;
         let dst = self.bucket(creds, &input.bucket, true)?;
+        let source_key = customer!(copy_source self, input, secure);
+        let choice = choice!(self, input, secure);
+        let sse = self.sse.clone();
         copy_preconditions(
             &src,
             &src_key,
@@ -1146,7 +1391,7 @@ impl S3 for Gateway {
             let (b, k, v) = (src.clone(), src_key.clone(), src_version.clone());
             blocking(move || versions::source_version(&b, &k, v)).await?
         };
-        let o = if onto_itself && src_version.is_none() {
+        let (o, choice) = if onto_itself && src_version.is_none() {
             if !replace {
                 return Err(s3_error!(
                     InvalidRequest,
@@ -1162,9 +1407,24 @@ impl S3 for Gateway {
             if in_place {
                 blocking(move || {
                     dst.check_lock_request(&lock)?;
+                    // Only headers change here: the content stays as it was encrypted.
+                    let s = dst.head(&key)?;
+                    let sealed = dst.is_sealed(&s)?;
+                    let unchanged = match choice {
+                        Choice::Plain => !sealed || s.sse.is_some_and(|r| r.mode == Mode::S3),
+                        Choice::S3 => s.sse.is_some_and(|r| r.mode == Mode::S3),
+                        Choice::Customer(_) => false,
+                    };
+                    if !unchanged || source_key.is_some() {
+                        return Err(StoreError::Conflict(
+                        "an object's encryption cannot be changed in place; copy it to a new key"
+                            .into(),
+                    ));
+                    }
                     let o = dst.set_headers(&key, new_headers, new_tags.as_ref())?;
-                    created(note, o.size, &o.etag);
-                    Ok(o)
+                    created(note, o.content_len(), &o.etag);
+                    let choice = if sealed { Choice::S3 } else { Choice::Plain };
+                    Ok((o, choice))
                 })
                 .await?
             } else {
@@ -1173,11 +1433,14 @@ impl S3 for Gateway {
                     tags: new_tags,
                     condition,
                     lock,
+                    sse,
+                    source_key,
+                    choice,
                 };
                 blocking(move || {
-                    let o = versions::copy(&src, &src_key, None, &dst, &key, spec)?;
-                    created(note, o.size, &o.etag);
-                    Ok(o)
+                    let done = versions::copy(&src, &src_key, None, &dst, &key, spec)?;
+                    created(note, done.0.content_len(), &done.0.etag);
+                    Ok(done)
                 })
                 .await?
             }
@@ -1187,17 +1450,25 @@ impl S3 for Gateway {
                 tags: new_tags,
                 condition,
                 lock,
+                sse,
+                source_key,
+                choice,
             };
             blocking(move || {
-                let o = versions::copy(&src, &src_key, src_version.as_deref(), &dst, &key, spec)?;
-                created(note, o.size, &o.etag);
-                Ok(o)
+                let done =
+                    versions::copy(&src, &src_key, src_version.as_deref(), &dst, &key, spec)?;
+                created(note, done.0.content_len(), &done.0.etag);
+                Ok(done)
             })
             .await?
         };
+        let a = chosen(&choice);
         Ok(S3Response::new(CopyObjectOutput {
             version_id: o.version_id,
             copy_source_version_id: copied_version,
+            server_side_encryption: a.server_side,
+            sse_customer_algorithm: a.customer_algorithm,
+            sse_customer_key_md5: a.customer_md5,
             copy_object_result: Some(CopyObjectResult {
                 e_tag: Some(etag(o.etag)),
                 last_modified: Some(timestamp(o.mtime_ns)),
@@ -1293,7 +1564,9 @@ impl S3 for Gateway {
         req: S3Request<CreateMultipartUploadInput>,
     ) -> S3Result<S3Response<CreateMultipartUploadOutput>> {
         let b = self.bucket(req.credentials.as_ref(), &req.input.bucket, true)?;
+        let secure = secure(&req);
         let input = req.input;
+        let choice = choice!(self, input, secure);
         let h = headers(
             input.content_type,
             input.content_encoding,
@@ -1309,8 +1582,17 @@ impl S3 for Gateway {
             input.object_lock_legal_hold_status.as_ref(),
         )?;
         let key = input.key.clone();
-        let id = blocking(move || b.create_upload(&key, h, tags, lock)).await?;
+        let a = chosen(&choice);
+        let sse = self.sse.clone();
+        let id = blocking(move || {
+            let record = sse.new_key(&choice)?.map(|k| k.upload_record());
+            b.create_upload(&key, h, tags, lock, record)
+        })
+        .await?;
         Ok(S3Response::new(CreateMultipartUploadOutput {
+            server_side_encryption: a.server_side,
+            sse_customer_algorithm: a.customer_algorithm,
+            sse_customer_key_md5: a.customer_md5,
             bucket: Some(input.bucket),
             key: Some(input.key),
             upload_id: Some(id),
@@ -1327,8 +1609,11 @@ impl S3 for Gateway {
         if rdma_token(&req.headers, &req.uri, req.credentials.is_some())?.is_some() {
             return Err(declined_upload());
         }
+        let secure = secure(&req);
         let trailers = req.trailing_headers;
         let input = req.input;
+        let customer = customer!(self, input, secure);
+        let md5_of_key = customer.as_ref().map(|k| k.md5.clone());
         let mut expected = Checksum {
             checksum_crc32: input.checksum_crc32,
             checksum_crc32c: input.checksum_crc32c,
@@ -1343,11 +1628,13 @@ impl S3 for Gateway {
         )?;
         let md5 = content_md5(input.content_md5.as_deref())?;
         let (id, key, number) = (input.upload_id, input.key, input.part_number);
-        let w = {
-            let b = b.clone();
-            blocking(move || b.part_writer(&id, &key, number)).await?
+        let (w, sink) = {
+            let (b, sse) = (b.clone(), self.sse.clone());
+            blocking(move || part_sink(&b, &sse, &id, &key, number, customer.as_ref())).await?
         };
-        let (w, hasher) = write_body(&b, w, hasher, input.body).await?;
+        let mode = sink.as_ref().map(|(m, _)| *m);
+        let (mut w, hasher, sink) =
+            write_body(&b, w, hasher, input.body, sink.map(|(_, s)| s)).await?;
         let actual = hasher.finalize();
         if let Err(e) = checksum::add_trailers(&mut expected, trailers.as_ref())
             .and_then(|()| checksum::verify(&actual, &expected))
@@ -1355,8 +1642,17 @@ impl S3 for Gateway {
             discard(&b, w).await;
             return Err(e);
         }
-        let tag = blocking(move || b.commit_part(w, number, md5)).await?;
+        let (mut md5, mut tag) = (md5, None);
+        if let Some(sink) = sink {
+            let (done, _, etag) = finish_sink(&b, w, sink, md5.take()).await?;
+            (w, tag) = (done, etag);
+        }
+        let tag = blocking(move || b.commit_part(w, number, md5, tag)).await?;
+        let a = answer(mode, md5_of_key);
         Ok(S3Response::new(UploadPartOutput {
+            server_side_encryption: a.server_side,
+            sse_customer_algorithm: a.customer_algorithm,
+            sse_customer_key_md5: a.customer_md5,
             e_tag: Some(etag(tag)),
             checksum_crc32: actual.checksum_crc32,
             checksum_crc32c: actual.checksum_crc32c,
@@ -1371,11 +1667,16 @@ impl S3 for Gateway {
         &self,
         req: S3Request<UploadPartCopyInput>,
     ) -> S3Result<S3Response<UploadPartCopyOutput>> {
+        let secure = secure(&req);
         let creds = req.credentials.as_ref();
         let input = req.input;
         let (src_bucket, src_key, src_version) = source(&input.copy_source)?;
         let src = self.bucket(creds, &src_bucket, false)?;
         let dst = self.bucket(creds, &input.bucket, true)?;
+        let source_key = customer!(copy_source self, input, secure);
+        let customer = customer!(self, input, secure);
+        let md5_of_key = customer.as_ref().map(|k| k.md5.clone());
+        let sse = self.sse.clone();
         copy_preconditions(
             &src,
             &src_key,
@@ -1392,19 +1693,43 @@ impl S3 for Gateway {
             input.part_number,
             input.copy_source_range,
         );
-        let (tag, mtime) = blocking(move || {
+        let (tag, mtime, mode) = blocking(move || {
             let s = versions::object(&src, &src_key, src_version.as_deref())?;
-            let (offset, len) = copy_range(range.as_deref(), s.size)
-                .map_err(|e| StoreError::Invalid(e.to_string()))?;
-            let mut w = dst.part_writer(&id, &key, number)?;
-            if let Err(e) = dst.copy_from(&src, s.ino, offset, len, &mut w) {
-                dst.discard(w);
-                return Err(e);
+            let from = src.open_sealed(&s, &sse, source_key.as_ref())?;
+            if from.is_some() && dst.upload_sse(&id, &key)?.is_none() {
+                return Err(StoreError::Invalid(
+                    "the source is encrypted and the upload is not".into(),
+                ));
             }
-            Ok((dst.commit_part(w, number, None)?, SystemTime::now()))
+            let size = from.as_ref().map_or(s.size, |f| f.size);
+            let (offset, len) = copy_range(range.as_deref(), size)
+                .map_err(|e| StoreError::Invalid(e.to_string()))?;
+            let (mut w, sink) = part_sink(&dst, &sse, &id, &key, number, customer.as_ref())?;
+            let (mode, mut sink) = sink.unzip();
+            let copied = dst
+                .copy_content(&src, &s, from.as_ref(), offset, len, &mut w, sink.as_mut())
+                .and_then(|()| sink.map(|k| dst.finish_sink(&mut w, k)).transpose());
+            let tag = match copied {
+                Ok(done) => done
+                    .filter(|d| d.record.mode == Mode::S3)
+                    .map(|d| hex(&d.md5)),
+                Err(e) => {
+                    dst.discard(w);
+                    return Err(e);
+                }
+            };
+            Ok((
+                dst.commit_part(w, number, None, tag)?,
+                SystemTime::now(),
+                mode,
+            ))
         })
         .await?;
+        let a = answer(mode, md5_of_key);
         Ok(S3Response::new(UploadPartCopyOutput {
+            server_side_encryption: a.server_side,
+            sse_customer_algorithm: a.customer_algorithm,
+            sse_customer_key_md5: a.customer_md5,
             copy_part_result: Some(CopyPartResult {
                 e_tag: Some(etag(tag)),
                 last_modified: Some(Timestamp::from(mtime)),
@@ -1486,7 +1811,10 @@ impl S3 for Gateway {
         req: S3Request<CompleteMultipartUploadInput>,
     ) -> S3Result<S3Response<CompleteMultipartUploadOutput>> {
         let b = self.bucket(req.credentials.as_ref(), &req.input.bucket, true)?;
+        let secure = secure(&req);
         let input = req.input;
+        // Optional on a completion; a key that is sent must be the upload's.
+        let customer = customer!(self, input, secure);
         let condition = write_condition(input.if_match.as_ref(), input.if_none_match.as_ref())?;
         let parts: Vec<(i32, String)> = input
             .multipart_upload
@@ -1514,18 +1842,40 @@ impl S3 for Gateway {
             &key,
             Event::CompleteMultipartUpload,
         );
+        let sse = self.sse.clone();
+        let mode = {
+            let (b, id, key, sse) = (b.clone(), id.clone(), key.clone(), sse.clone());
+            blocking(move || {
+                // A missing upload is reported by the completion itself, below.
+                let record = match b.upload_sse(&id, &key) {
+                    Ok(r) => r,
+                    Err(_) => return Ok(None),
+                };
+                if let Some(c) = &customer {
+                    let Some(r) = &record else {
+                        return Err(crate::sse::SseError::NotEncrypted.into());
+                    };
+                    sse.upload_key(r, Some(c))?;
+                }
+                Ok(record.map(|r| r.mode))
+            })
+            .await?
+        };
+        let a = answer(mode, None);
         // Assembling a large object takes a while: s3s keeps the connection alive meanwhile.
         Ok(S3Response::new(CompleteMultipartUploadOutput {
+            server_side_encryption: a.server_side.clone(),
             future: Some(Box::pin(async move {
                 let k = key.clone();
                 let o = blocking(move || {
-                    let o = b.complete_upload(&id, &k, &parts, condition)?;
-                    created(note, o.size, &o.etag);
+                    let o = b.complete_upload(&id, &k, &parts, condition, &sse)?;
+                    created(note, o.content_len(), &o.etag);
                     Ok(o)
                 })
                 .await?;
                 Ok(CompleteMultipartUploadOutput {
                     version_id: o.version_id,
+                    server_side_encryption: a.server_side,
                     bucket: Some(bucket),
                     key: Some(key),
                     e_tag: Some(etag(o.etag)),
@@ -1598,7 +1948,7 @@ async fn list(
                 page.next = Some(key.clone());
                 contents.push(Object {
                     key: Some(page.enc(key)),
-                    size: Some(object.size as i64),
+                    size: Some(object.content_len() as i64),
                     last_modified: Some(timestamp(object.mtime_ns)),
                     e_tag: Some(etag(object.etag)),
                     ..Default::default()

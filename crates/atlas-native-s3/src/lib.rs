@@ -12,6 +12,7 @@ pub mod notify;
 pub mod object_lock;
 pub mod rdma;
 pub mod service;
+pub mod sse;
 pub mod store;
 pub mod tagging;
 pub mod versioning;

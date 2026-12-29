@@ -4,6 +4,10 @@
 //! The S3 requests and responses of versioning and Object Lock, over [`Bucket`].
 
 use crate::{notify::Notice, service::delete};
+use crate::{
+    sse::{Choice, CustomerKey, Mode, Sse},
+    store::hex,
+};
 use std::sync::Arc;
 
 use s3s::{dto::*, s3_error, S3Error, S3ErrorCode, S3Response, S3Result};
@@ -157,9 +161,15 @@ pub(crate) struct CopySpec {
     pub tags: Option<Tags>,
     pub condition: Condition,
     pub lock: LockRequest,
+    pub sse: Sse,
+    /// The key of an SSE-C source.
+    pub source_key: Option<CustomerKey>,
+    /// The encryption asked of the copy.
+    pub choice: Choice,
 }
 
-/// Copies an object, or one of its versions, to `key` of `dst`.
+/// Copies an object, or one of its versions, to `key` of `dst`. Returns what was written and how
+/// it was encrypted.
 pub(crate) fn copy(
     src: &Bucket,
     src_key: &str,
@@ -167,11 +177,23 @@ pub(crate) fn copy(
     dst: &Bucket,
     key: &str,
     spec: CopySpec,
-) -> Result<StoredObject, StoreError> {
+) -> Result<(StoredObject, Choice), StoreError> {
     let s = object(src, src_key, src_version)?;
     dst.check_lock_request(&spec.lock)?;
     dst.check(key, &spec.condition)?;
-    let spec = ObjectSpec {
+    let from = src.open_sealed(&s, &spec.sse, spec.source_key.as_ref())?;
+    // A copy of an encrypted object is never stored in the clear.
+    let choice = match (spec.choice, &from) {
+        (Choice::Plain, Some(_)) if spec.sse.offers_s3() => Choice::S3,
+        (Choice::Plain, Some(_)) => {
+            return Err(StoreError::Invalid(
+                "the source is encrypted: the copy must ask for encryption".into(),
+            ))
+        }
+        (choice, _) => choice,
+    };
+    let object_key = spec.sse.new_key(&choice)?;
+    let mut out = ObjectSpec {
         headers: spec.headers.unwrap_or_else(|| s.headers.clone()),
         tags: match spec.tags {
             Some(t) => t,
@@ -179,16 +201,36 @@ pub(crate) fn copy(
         },
         condition: spec.condition,
         lock: spec.lock,
+        sse: None,
     };
-    let Some((parent, name)) = dst.prepare_put(key, &spec)? else {
-        return dst.head(key);
+    if key.ends_with('/') && object_key.is_some() {
+        return Err(StoreError::Invalid(
+            "a directory marker has no content to encrypt".into(),
+        ));
+    }
+    let Some((parent, name)) = dst.prepare_put(key, &out)? else {
+        return Ok((dst.head(key)?, choice));
     };
     let mut w = dst.writer(parent)?;
-    if let Err(e) = dst.copy_from(src, s.ino, 0, s.size, &mut w) {
-        dst.discard(w);
-        return Err(e);
+    let size = from.as_ref().map_or(s.size, |f| f.size);
+    let copied = (|| -> Result<_, StoreError> {
+        let mut sink = object_key.map(|k| dst.seal_object(&mut w, k)).transpose()?;
+        dst.copy_content(src, &s, from.as_ref(), 0, size, &mut w, sink.as_mut())?;
+        sink.map(|k| dst.finish_sink(&mut w, k)).transpose()
+    })();
+    let mut tag = None;
+    match copied {
+        Ok(Some(done)) => {
+            tag = (done.record.mode == Mode::S3).then(|| hex(&done.md5));
+            out.sse = Some(done.record);
+        }
+        Ok(None) => {}
+        Err(e) => {
+            dst.discard(w);
+            return Err(e);
+        }
     }
-    dst.commit(w, key, &name, None, None, spec)
+    Ok((dst.commit(w, key, &name, None, tag, out)?, choice))
 }
 
 /// The `x-amz-copy-source-version-id` to report.
@@ -335,7 +377,7 @@ pub(crate) async fn list_versions(
                         key: Some(enc(key)),
                         version_id: Some(version.id),
                         is_latest: Some(version.latest),
-                        size: Some(o.size as i64),
+                        size: Some(o.content_len() as i64),
                         e_tag: Some(etag(o.etag)),
                         last_modified: Some(timestamp(o.mtime_ns)),
                         ..Default::default()

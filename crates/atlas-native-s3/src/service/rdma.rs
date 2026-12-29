@@ -85,7 +85,7 @@ pub(super) async fn get(
         Some(t) => open(t, token).await?,
     };
     let Some(mut memory) = memory else {
-        output.body = Some(read_stream(b, ino, start, len));
+        output.body = Some(read_stream(b, ino, None, start, len));
         let mut resp = S3Response::new(output);
         declined_headers(&mut resp.headers);
         return Ok(resp);
@@ -151,6 +151,14 @@ pub(super) async fn put(
         return Err(declined_upload());
     };
     let input = req.input;
+    // Nothing here encrypts: a client that asked for it sends the data over HTTP.
+    if input.server_side_encryption.is_some()
+        || input.sse_customer_algorithm.is_some()
+        || input.sse_customer_key.is_some()
+        || input.ssekms_key_id.is_some()
+    {
+        return Err(declined_upload());
+    }
     if input.key.ends_with('/') {
         return Err(s3_error!(
             InvalidArgument,
@@ -228,6 +236,7 @@ pub(super) async fn put(
         tags,
         condition,
         lock,
+        sse: None,
     };
     let target = {
         let (b, key, spec) = (b.clone(), input.key.clone(), spec.clone());

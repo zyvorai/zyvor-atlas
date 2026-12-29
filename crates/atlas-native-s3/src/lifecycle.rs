@@ -540,7 +540,7 @@ impl Pass<'_> {
                 if key.ends_with('/')
                     || self
                         .rules
-                        .expiring(key, object.size, born, None, self.now)
+                        .expiring(key, object.content_len(), born, None, self.now)
                         .is_none()
                 {
                     continue;
@@ -604,10 +604,9 @@ impl Pass<'_> {
         };
         let born = born_ns.div_euclid(1_000_000_000);
         let tags = b.tags_of(a.ino)?;
-        let Some(rule) = self
-            .rules
-            .expiring(key, a.size, born, Some(&tags), self.now)
-        else {
+        // Size filters are about the content, which is shorter than an encrypted file.
+        let size = b.object(&a)?.content_len();
+        let Some(rule) = self.rules.expiring(key, size, born, Some(&tags), self.now) else {
             return Ok(());
         };
         // Judged by this gateway's clock only to report it: the cluster decides.
