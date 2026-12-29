@@ -21,7 +21,7 @@ use s3s::{
 mod rdma;
 
 use crate::{
-    audit, checksum,
+    audit, checksum, encryption,
     iam::Iam,
     lifecycle::Lifecycle,
     notify::{Event, Notice, Notifier},
@@ -252,6 +252,9 @@ pub(crate) fn s3_err(e: StoreError) -> S3Error {
         }
         StoreError::Conflict(m) => custom("ObjectConflict", 409, m),
         StoreError::ReadOnly => s3_error!(AccessDenied, "the bucket is read-only"),
+        StoreError::EncryptionUnavailable => {
+            S3Error::with_message(S3ErrorCode::NotImplemented, e.to_string())
+        }
         StoreError::Locked(m) => S3Error::with_message(S3ErrorCode::AccessDenied, m),
         StoreError::Quota => custom("QuotaExceeded", 507, e.to_string()),
         StoreError::InvalidPart(m) => S3Error::with_message(S3ErrorCode::InvalidPart, m),
@@ -568,6 +571,7 @@ fn part_sink(
     let object_key: Option<ObjectKey> = match b.upload_sse(id, key)? {
         Some(r) => Some(sse.upload_key(&r, customer)?),
         None if customer.is_some() => return Err(crate::sse::SseError::NotEncrypted.into()),
+        None if b.default_encryption()? => return Err(encryption::unencrypted_upload()),
         None => None,
     };
     let mut w = b.part_writer(id, key, number)?;
@@ -857,6 +861,30 @@ impl S3 for Gateway {
         Ok(S3Response::new(DeleteBucketLifecycleOutput::default()))
     }
 
+    async fn put_bucket_encryption(
+        &self,
+        req: S3Request<PutBucketEncryptionInput>,
+    ) -> S3Result<S3Response<PutBucketEncryptionOutput>> {
+        let b = self.bucket(req.credentials.as_ref(), &req.input.bucket, true)?;
+        encryption::put(b, &self.sse, req.input).await
+    }
+
+    async fn get_bucket_encryption(
+        &self,
+        req: S3Request<GetBucketEncryptionInput>,
+    ) -> S3Result<S3Response<GetBucketEncryptionOutput>> {
+        let b = self.bucket(req.credentials.as_ref(), &req.input.bucket, false)?;
+        encryption::get(b).await
+    }
+
+    async fn delete_bucket_encryption(
+        &self,
+        req: S3Request<DeleteBucketEncryptionInput>,
+    ) -> S3Result<S3Response<DeleteBucketEncryptionOutput>> {
+        let b = self.bucket(req.credentials.as_ref(), &req.input.bucket, true)?;
+        encryption::delete(b).await
+    }
+
     async fn head_object(
         &self,
         req: S3Request<HeadObjectInput>,
@@ -1057,9 +1085,14 @@ impl S3 for Gateway {
             }
             require_empty(body.take()).await?;
         }
-        let object_key = {
-            let (sse, choice) = (self.sse.clone(), choice.clone());
-            blocking(move || Ok(sse.new_key(&choice)?)).await?
+        let (choice, object_key) = {
+            let (b, key, sse) = (b.clone(), input.key.clone(), self.sse.clone());
+            blocking(move || {
+                let choice = b.write_choice(&key, choice, &sse)?;
+                let object_key = sse.new_key(&choice)?;
+                Ok((choice, object_key))
+            })
+            .await?
         };
         let target = {
             let (b, key, spec) = (b.clone(), input.key.clone(), spec.clone());
@@ -1387,18 +1420,29 @@ impl S3 for Gateway {
         let output = &mut response.output;
         output.errors.get_or_insert_with(Vec::new).extend(refusals);
         audit::note(&req.extensions, |entry| {
-            let outcome = |key: Option<&String>, result: &str| audit::ObjectOutcome {
-                key: key.cloned().unwrap_or_default(),
-                result: result.to_string(),
-            };
-            let deleted = output.deleted.iter().flatten();
-            let errors = output.errors.iter().flatten();
-            entry.objects = deleted
-                .map(|d| outcome(d.key.as_ref(), "deleted"))
-                .chain(
-                    errors.map(|e| outcome(e.key.as_ref(), e.code.as_deref().unwrap_or("error"))),
-                )
-                .collect();
+            let outcome =
+                |key: Option<&String>, id: Option<&String>, result: &str| audit::ObjectOutcome {
+                    key: key.cloned().unwrap_or_default(),
+                    result: result.to_string(),
+                    version_id: id.and_then(|v| audit::version_id(v)),
+                    delete_marker: false,
+                };
+            let deleted = output.deleted.iter().flatten().map(|d| {
+                let marker = d.version_id.is_none() && d.delete_marker == Some(true);
+                let id = d
+                    .version_id
+                    .as_ref()
+                    .or(d.delete_marker_version_id.as_ref());
+                audit::ObjectOutcome {
+                    delete_marker: marker,
+                    ..outcome(d.key.as_ref(), id, "deleted")
+                }
+            });
+            let errors = output.errors.iter().flatten().map(|e| {
+                let result = e.code.as_deref().unwrap_or("error");
+                outcome(e.key.as_ref(), e.version_id.as_ref(), result)
+            });
+            entry.objects = deleted.chain(errors).collect();
         });
         output.errors = output.errors.take().filter(|e| !e.is_empty());
         if quiet {
@@ -1473,10 +1517,15 @@ impl S3 for Gateway {
         let key = input.key;
         let note = self.watch(creds, &input.bucket, &key, Event::Copy);
         let onto_itself = src_bucket == input.bucket && src_key == key;
-        // In a versioned bucket a copy onto itself is a new version like any other copy.
+        // In a versioned bucket a copy onto itself is a new version like any other copy. So is
+        // one of a plaintext object where the bucket encrypts by default: it is written again.
         let in_place = onto_itself && src_version.is_none() && {
-            let b = dst.clone();
-            blocking(move || b.versioning()).await? == Versioning::Never
+            let (b, key) = (dst.clone(), key.clone());
+            let customer = matches!(choice, Choice::Customer(_));
+            blocking(move || {
+                Ok(b.versioning()? == Versioning::Never && (customer || !b.needs_sealing(&key)?))
+            })
+            .await?
         };
         let copied_version = {
             let (b, k, v) = (src.clone(), src_key.clone(), src_version.clone());
@@ -1693,11 +1742,12 @@ impl S3 for Gateway {
             input.object_lock_legal_hold_status.as_ref(),
         )?;
         let key = input.key.clone();
-        let a = chosen(&choice);
         let sse = self.sse.clone();
-        let id = blocking(move || {
+        let (id, a) = blocking(move || {
+            let choice = b.write_choice(&key, choice, &sse)?;
             let record = sse.new_key(&choice)?.map(|k| k.upload_record());
-            b.create_upload(&key, h, tags, lock, record)
+            let id = b.create_upload(&key, h, tags, lock, record)?;
+            Ok((id, chosen(&choice)))
         })
         .await?;
         Ok(S3Response::new(CreateMultipartUploadOutput {
@@ -2000,26 +2050,37 @@ impl S3 for Gateway {
             .await?
         };
         let a = answer(mode, None);
+        let server_side = a.server_side.clone();
+        let versioned = {
+            let b = b.clone();
+            blocking(move || b.versioning()).await? != Versioning::Never
+        };
+        let completion = async move {
+            let k = key.clone();
+            let o = blocking(move || {
+                let o = b.complete_upload(&id, &k, &parts, condition, &sse)?;
+                created(note, o.content_len(), &o.etag);
+                Ok(o)
+            })
+            .await?;
+            Ok::<_, S3Error>(CompleteMultipartUploadOutput {
+                version_id: o.version_id,
+                server_side_encryption: a.server_side,
+                bucket: Some(bucket),
+                key: Some(key),
+                e_tag: Some(etag(o.etag)),
+                ..Default::default()
+            })
+        };
+        // `x-amz-version-id` is a response header, so a versioned bucket is answered only once
+        // the object is assembled.
+        if versioned {
+            return Ok(S3Response::new(completion.await?));
+        }
         // Assembling a large object takes a while: s3s keeps the connection alive meanwhile.
         Ok(S3Response::new(CompleteMultipartUploadOutput {
-            server_side_encryption: a.server_side.clone(),
-            future: Some(Box::pin(async move {
-                let k = key.clone();
-                let o = blocking(move || {
-                    let o = b.complete_upload(&id, &k, &parts, condition, &sse)?;
-                    created(note, o.content_len(), &o.etag);
-                    Ok(o)
-                })
-                .await?;
-                Ok(CompleteMultipartUploadOutput {
-                    version_id: o.version_id,
-                    server_side_encryption: a.server_side,
-                    bucket: Some(bucket),
-                    key: Some(key),
-                    e_tag: Some(etag(o.etag)),
-                    ..Default::default()
-                })
-            })),
+            server_side_encryption: server_side,
+            future: Some(Box::pin(completion)),
             ..Default::default()
         }))
     }

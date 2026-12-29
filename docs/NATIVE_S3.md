@@ -212,6 +212,8 @@ not S3 over RDMA.
   numbered 1–10000; every part but the last must be at least 5 MiB.
 - **Buckets:** `ListBuckets` (only the buckets the key may use), `HeadBucket`,
   `GetBucketLocation`, `ListObjects` and `ListObjectsV2`.
+- **Default encryption:** `PutBucketEncryption`, `GetBucketEncryption` and
+  `DeleteBucketEncryption`, SSE-S3 only ([`NATIVE_S3_SSE.md`](NATIVE_S3_SSE.md#default-bucket-encryption)).
 - **Versioning:** `PutBucketVersioning`, `GetBucketVersioning`, `ListObjectVersions`, and
   `versionId` on `GetObject`, `HeadObject`, `DeleteObject`, `DeleteObjects`, the tagging,
   retention and legal-hold operations, and `x-amz-copy-source` ([below](#versioning)).
@@ -234,12 +236,16 @@ not S3 over RDMA.
   are refused.
 
 Everything else (bucket creation and deletion, MFA delete, bucket policies and ACLs, bucket tagging,
-conditional deletes, SSE-KMS and default bucket encryption, the bucket notification API, website
+conditional deletes, SSE-KMS (per request or as a bucket default), the bucket notification API, website
 hosting) returns `NotImplemented`. Buckets are added and removed in the gateway's bucket list, not
 over S3.
 
 **Server-side encryption** (SSE-S3 and SSE-C) is available and off by default. Encrypted objects
 are ciphertext to mounts and NFS. See [`NATIVE_S3_SSE.md`](NATIVE_S3_SSE.md).
+
+**Upgrading.** A gateway from before default bucket encryption ignores the setting and stores writes
+in the clear. Upgrade every gateway replica before setting a default, and do not roll back while one
+is set.
 
 ## Conditional writes
 
@@ -262,8 +268,9 @@ with `If-Match` loses no update. A key that keeps changing for 16 attempts gets
 `409 ConditionalRequestConflict`.
 
 - A condition that fails before the body is read (PUT) or the parts are copied (multipart) gets the
-  status above. A multipart completion that loses the race afterwards reports the error inside its
-  `200` response, as any late completion error does, and keeps the upload.
+  status above. A multipart completion that loses the race afterwards keeps the upload, and
+  reports the error as any late completion error does: inside its `200` response in an unversioned
+  bucket, with the error's status in a [versioned](#versioning) one.
 - Directory markers (`a/b/`) are conditional through the marker attribute's create or replace.
 - If the answer to a write's rename is lost (a leader change, say), the gateway repeats it, and the
   repeat is recognised. If the key was replaced or deleted again in between, the repeat finds
@@ -319,6 +326,9 @@ alone: the gateway trusts its contents.
   client or by a [lifecycle rule](#lifecycle).
 - Copying an object onto itself creates a new version.
 - Directory markers (`a/b/`) are not versioned: they are always version `null`.
+- `CompleteMultipartUpload` answers with `x-amz-version-id`. To send that header, a bucket with
+  versioning enabled or suspended is answered only once the object is assembled, with no
+  [keep-alive](#limits).
 
 **Writes through mounts and NFS are not versioned.** Overwriting a file in place changes the
 current version itself (it keeps its id). Replacing a file by rename, or removing it, loses the
@@ -627,10 +637,18 @@ with 501 and `x-amz-rdma-reply: 501`, and nothing is stored.
 ## Limits
 
 - **Completing a multipart upload copies the parts** into the final object, so every byte is
-  written twice and completion takes time in proportion to the object's size. s3s keeps the
-  connection alive with whitespace until it's done (the response is a 200 whose body reports
-  success or the error, as S3 does). A completion keeps running if the client disconnects.
-  Parts count against the filesystem's quota until the upload completes or is aborted.
+  written twice and completion takes time in proportion to the object's size. In an unversioned
+  bucket s3s keeps the connection alive with whitespace until it's done (the response is a 200
+  whose body reports success or the error, as S3 does). A completion keeps running if the client
+  disconnects. Parts count against the filesystem's quota until the upload completes or is
+  aborted.
+- **In a versioned bucket a completion sends nothing until it is done**, because
+  `x-amz-version-id` is a header. For large objects, raise the client's read timeout (60 s by
+  default in the AWS CLI and SDKs) and any proxy's idle timeout. A client that gives up does not
+  stop the completion; its retry gets `NoSuchUpload` if the first has finished, and if it is still
+  running can write a second version with the same content.
+- A completion that reads the versioning state just before versioning is first enabled can write a
+  version without naming it in a header.
 - `ListObjectVersions` reads the list of every key that has history for each page, so it slows
   as that number grows.
 - A removal of the latest version that races a new delete marker for the same key can leave the

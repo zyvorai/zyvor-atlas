@@ -13,7 +13,8 @@ custom_edit_url: "https://github.com/zyvorai/zyvor-atlas/edit/main/docs/NATIVE_S
 
 The [S3 gateway](./s3.md) can encrypt objects before it stores them: **SSE-S3**, under keys
 the operator configures, and **SSE-C**, under a key the client sends with each request. Both are
-off by default. Without them, objects are stored as before.
+off by default. Without them, objects are stored as before. A bucket can also
+[encrypt by default](#default-bucket-encryption) with SSE-S3.
 
 > **Mounts and NFS see ciphertext.** An encrypted object is an encrypted file. FUSE, CSI and NFS
 > clients, snapshots and replicas all get the encrypted bytes; only the gateway decrypts. Do not
@@ -58,7 +59,7 @@ aws s3 cp model.bin s3://team-share/model.bin --sse-c AES256 --sse-c-key fileb:/
 
 | Request | With the header | Without |
 |---|---|---|
-| `PutObject`, `CreateMultipartUpload` | Encrypted | Stored in the clear: there is no bucket default |
+| `PutObject`, `CreateMultipartUpload` | Encrypted | SSE-S3 if the bucket [encrypts by default](#default-bucket-encryption), else stored in the clear |
 | `GetObject`, `HeadObject` | SSE-C: required | SSE-S3: decrypted |
 | `UploadPart`, `UploadPartCopy` | SSE-C: the upload's key, required | SSE-S3 follows the upload |
 | `CompleteMultipartUpload` | SSE-C: optional, checked if sent | |
@@ -74,6 +75,51 @@ aws s3 cp model.bin s3://team-share/model.bin --sse-c AES256 --sse-c-key fileb:/
 - ETags: an SSE-S3 object's is the MD5 of its content, as in AWS; an SSE-C object's is not.
 - Directory markers (`a/b/`) have no content and are refused if a write asks to encrypt one.
 - `ListObjects`, `HeadObject` and ranges are in plaintext bytes.
+
+## Default bucket encryption
+
+```sh
+aws s3api put-bucket-encryption --bucket team-share \
+  --server-side-encryption-configuration \
+  '{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"AES256"}}]}'
+aws s3api get-bucket-encryption --bucket team-share
+aws s3api delete-bucket-encryption --bucket team-share
+```
+
+**Upgrade every gateway replica of the bucket first, and do not roll back while a default is set.**
+An older gateway ignores the setting and stores what it is sent in the clear. Give every replica the
+same SSE-S3 key file: one without it refuses writes that would need it.
+
+- The only default is SSE-S3 (`AES256`). `aws:kms`, `aws:kms:dsse`, `BucketKeyEnabled: true` and
+  blocking SSE-C are `501 NotImplemented`. So is setting a default on a gateway without a key file.
+  A bucket without a default answers `GetBucketEncryption` with
+  `404 ServerSideEncryptionConfigurationNotFoundError`.
+- The default applies to writes that carry no encryption headers: `PutObject`, `CopyObject`
+  (including of an older version, and onto itself) and `CreateMultipartUpload`. A request that asks
+  for SSE-C or SSE-S3 gets what it asks for.
+- A copy of a plaintext object onto itself (`REPLACE`) writes it again, encrypted. This is how to
+  encrypt an existing object. In a versioned bucket the earlier version stays in the clear until it
+  is deleted. A retention-locked object cannot be rewritten.
+- **RDMA uploads are declined** (`501`, `x-amz-rdma-reply: 501`): send the data over HTTP.
+- **A multipart upload created before the default** is in the clear, so it takes no more parts and
+  cannot be completed (`InvalidRequest`): abort it and start again. Its stored parts stay in the
+  clear until aborted.
+- A gateway without the SSE-S3 keys refuses a write that would need the default (`501`). A setting it
+  cannot read (damaged, or written by a newer build) refuses these writes (`500`). Neither stores
+  anything.
+- Keys ending in `/` hold no content and are written as before.
+- Objects already stored do not change. Removing the default does not decrypt anything.
+
+The setting is checked when a write starts and again as it is published, so a plaintext write that
+is in flight when the default is set is refused. It is not one atomic step with the publish: a
+write that passes the last check just as the default is set is stored in the clear.
+
+The setting is the xattr `user.atlas.s3.encryption` on the bucket's root. Anyone who can write the
+filesystem through a mount or NFS can remove it, and mounts write plaintext files regardless.
+
+`s3:GetEncryptionConfiguration` reads it. `s3:PutEncryptionConfiguration` sets **and removes** it
+([policies](./s3-access.md#actions)). Without a policy, any key that may write the bucket can
+do both.
 
 ## With the gateway's other features
 
@@ -166,5 +212,5 @@ whatever `RUST_LOG` says, because their finer levels can print request headers.
 Unit tests (`src/sse/`) cover every segment boundary, a flipped bit at every header byte, truncation,
 extension and reordering. Integration tests (`tests/sse.rs`) run against an in-process cluster:
 ranges, multipart and copies in both modes, refusals, and files tampered with through the filesystem
-client. TLS there is simulated by marking the connection as the binary does; the flags and real TLS
+client. Default encryption is covered by `tests/default_encryption.rs`. TLS there is simulated by marking the connection as the binary does; the flags and real TLS
 are not covered by these tests. Not tested: AWS SDKs, the Helm chart, a lab cluster, performance.

@@ -76,6 +76,8 @@ pub enum StoreError {
     InvalidKey(String),
     #[error("{0}")]
     Conflict(String),
+    #[error("the bucket encrypts by default and SSE-S3 is not enabled on this gateway")]
+    EncryptionUnavailable,
     #[error("the bucket is read-only")]
     ReadOnly,
     #[error("{0}")]
@@ -850,6 +852,13 @@ impl Bucket {
                 self.set_meta(ino, TAGS_XATTR, &tags)?;
             }
             self.lock_new(state, ino, &lock)?;
+            // Every object is published here. The default may have been set after this write
+            // decided to be plaintext, so it is judged again.
+            if sse.is_none() && self.default_encryption()? {
+                return Err(StoreError::InvalidRequest(
+                    "the bucket encrypts by default: send the write again".into(),
+                ));
+            }
             if state == Versioning::Never {
                 return self.publish(parent, tmp, ino, name, &condition);
             }
@@ -1363,6 +1372,9 @@ impl Bucket {
         let (dir, upload) = self.upload_dir(id, key)?;
         // Before the parts are copied; the publish judges it again.
         self.check(key, &condition)?;
+        if upload.sse.is_none() && self.default_encryption()? {
+            return Err(crate::encryption::unencrypted_upload());
+        }
         if parts.is_empty() {
             return Err(StoreError::InvalidPart(
                 "at least one part is required".into(),

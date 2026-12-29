@@ -410,6 +410,7 @@ fn versioned_deletes_under_a_policy_are_recorded_and_notified() {
     assert!(b.version("a", &version).is_ok(), "the version survives");
     assert_eq!(b.versions("a").unwrap().len(), 2);
     assert_eq!(b.versions("keep/b").unwrap().len(), 1);
+    let marker = b.delete_marker("a").unwrap().unwrap();
 
     let record = log
         .records()
@@ -419,9 +420,9 @@ fn versioned_deletes_under_a_policy_are_recorded_and_notified() {
     assert_eq!(
         record["objects"],
         json!([
-            { "key": "a", "result": "deleted" },
+            { "key": "a", "result": "deleted", "delete_marker": true, "version_id": marker },
             { "key": "keep/b", "result": "AccessDenied" },
-            { "key": "a", "result": "AccessDenied" },
+            { "key": "a", "result": "AccessDenied", "version_id": version },
         ])
     );
     let got = events(&rt, &notify, &got);
@@ -494,26 +495,49 @@ fn removing_a_version_that_does_not_exist_sends_nothing() {
     );
 }
 
-/// S3 answers a completion in a versioned bucket with `x-amz-version-id`. The gateway sets it
-/// on an output that s3s sends after the response's headers, so it only arrives as a trailer,
-/// which S3 clients do not read.
+/// S3 answers a completion in a versioned bucket with `x-amz-version-id`, a header, so the
+/// gateway answers only once the object is assembled. An unversioned bucket is answered at once,
+/// and the connection kept alive.
 #[test]
-#[ignore = "bug: CompleteMultipartUpload's x-amz-version-id is only sent as an HTTP trailer"]
 fn a_multipart_completion_names_its_version() {
     let c = setup();
-    c.bucket("data", "data", false)
-        .set_versioning(true)
-        .unwrap();
+    let b = c.bucket("data", "data", false);
     let rt = runtime();
-    let s3 = serve(&rt, gateway(&c), false, &Captured::default());
+    let log = Captured::default();
+    let s3 = serve(&rt, gateway(&c), false, &log);
+    let part = [b"part".to_vec()];
     rt.block_on(async {
-        let done = s3.multipart("/data/k", &[], &[], &[b"part".to_vec()]).await;
-        assert_eq!(done.header("x-amz-version-id"), latest(&s3, "k").await);
+        let done = s3.multipart("/data/plain", &[], &[], &part).await;
+        assert_eq!(done.header("x-amz-version-id"), "");
+        assert_eq!(done.header("transfer-encoding"), "chunked");
+    });
+    b.set_versioning(true).unwrap();
+    let version = rt.block_on(async {
+        let done = s3.multipart("/data/k", &[], &[], &part).await;
+        let version = done.header("x-amz-version-id");
+        assert_eq!(version, latest(&s3, "k").await);
+        version
+    });
+    assert!(records(&log)
+        .iter()
+        .any(|r| r["operation"] == "CompleteMultipartUpload" && r["version_id"] == *version));
+    b.set_versioning(false).unwrap();
+    rt.block_on(async {
+        let done = s3.multipart("/data/k", &[], &[], &part).await;
+        // As on a write: a suspended bucket names no version.
+        assert_eq!(done.header("x-amz-version-id"), "");
+        assert_eq!(done.header("transfer-encoding"), "");
     });
 }
 
+fn records(log: &Captured) -> Vec<Value> {
+    let text = log.text();
+    text.lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
 #[test]
-#[ignore = "gap: audit records name no version, so a permanent removal looks like any delete"]
 fn audit_records_say_which_version_was_removed() {
     let c = setup();
     c.bucket("data", "data", false)
@@ -532,9 +556,43 @@ fn audit_records_say_which_version_was_removed() {
         s3.delete_objects("data", &[("k", Some(&v2))]).await.ok();
         (v1, v2)
     });
-    let text = log.text();
-    assert!(text.contains(&v1), "DeleteObject: {text}");
-    assert!(text.contains(&v2), "DeleteObjects: {text}");
+    let (marker, listed) = rt.block_on(async {
+        s3.put("/data/k", &[], "3").await.ok();
+        let marker = s3
+            .send("DELETE", "/data/k", "", &[], "")
+            .await
+            .expect(204)
+            .header("x-amz-version-id");
+        let listed = s3.delete_objects("data", &[("k", None)]).await.ok();
+        // Removing a marker is a removal, not a new marker.
+        s3.send("DELETE", "/data/k", &format!("versionId={marker}"), &[], "")
+            .await
+            .expect(204);
+        (
+            marker,
+            tags(&listed.text(), "DeleteMarkerVersionId").remove(0),
+        )
+    });
+    let records = records(&log);
+    let deletes: Vec<&Value> = records.iter().filter(|r| r["method"] == "DELETE").collect();
+    let said = |r: &Value| (r["version_id"].clone(), r["delete_marker"].clone());
+    assert_eq!(
+        deletes.iter().map(|r| said(r)).collect::<Vec<_>>(),
+        [
+            (json!(v1), Value::Null),
+            (json!(marker), json!(true)),
+            (json!(marker), Value::Null),
+        ]
+    );
+    let many: Vec<_> = records
+        .iter()
+        .filter(|r| r["operation"] == "DeleteObjects")
+        .map(|r| said(&r["objects"][0]))
+        .collect();
+    assert_eq!(
+        many,
+        [(json!(v2), Value::Null), (json!(listed), json!(true))]
+    );
 }
 
 #[test]

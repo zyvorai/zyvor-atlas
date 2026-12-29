@@ -260,6 +260,9 @@ fn needs(operation: &str, versioned: bool) -> Needs {
         "GetBucketLifecycleConfiguration" => p::GET_LIFECYCLE,
         // As in AWS, removing the rules is the same permission as setting them.
         "PutBucketLifecycleConfiguration" | "DeleteBucketLifecycle" => p::PUT_LIFECYCLE,
+        "GetBucketEncryption" => p::GET_ENCRYPTION,
+        // Removing the default is what weakens protection: no less a permission than setting it.
+        "PutBucketEncryption" | "DeleteBucketEncryption" => p::PUT_ENCRYPTION,
         "HeadObject" | "GetObject" => p::GET_OBJECT,
         "PutObject"
         | "CopyObject"

@@ -192,6 +192,7 @@ pub(crate) fn copy(
         }
         (choice, _) => choice,
     };
+    let choice = dst.write_choice(key, choice, &spec.sse)?;
     let object_key = spec.sse.new_key(&choice)?;
     let mut out = ObjectSpec {
         headers: spec.headers.unwrap_or_else(|| s.headers.clone()),

@@ -165,6 +165,14 @@ pub(super) async fn put(
             "a key ending in `/` holds no data, so it cannot be written over RDMA"
         ));
     }
+    // Nor here where the bucket encrypts by default: the data comes over HTTP instead.
+    let encrypted = {
+        let b = b.clone();
+        blocking(move || b.default_encryption()).await?
+    };
+    if encrypted {
+        return Err(declined_upload());
+    }
     let condition = write_condition(input.if_match.as_ref(), input.if_none_match.as_ref())?;
     let tags = tag_header(input.tagging.as_deref())?;
     let lock = lock_request(

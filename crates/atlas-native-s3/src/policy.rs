@@ -45,6 +45,9 @@ pub const GET_LOCK_CONFIG: &str = "s3:GetBucketObjectLockConfiguration";
 pub const PUT_LOCK_CONFIG: &str = "s3:PutBucketObjectLockConfiguration";
 pub const GET_LIFECYCLE: &str = "s3:GetLifecycleConfiguration";
 pub const PUT_LIFECYCLE: &str = "s3:PutLifecycleConfiguration";
+pub const GET_ENCRYPTION: &str = "s3:GetEncryptionConfiguration";
+/// Setting the default encryption and removing it, as in AWS.
+pub const PUT_ENCRYPTION: &str = "s3:PutEncryptionConfiguration";
 
 /// Every action the gateway asks about. An `Action` pattern must match at least one, so a typo in
 /// a `Deny` is an error rather than a statement that never applies.
@@ -79,6 +82,8 @@ const ACTIONS: &[&str] = &[
     PUT_LOCK_CONFIG,
     GET_LIFECYCLE,
     PUT_LIFECYCLE,
+    GET_ENCRYPTION,
+    PUT_ENCRYPTION,
 ];
 
 /// The action on the current object that `action` is the versioned form of. A `Deny` of it also
