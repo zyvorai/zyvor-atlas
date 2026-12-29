@@ -34,6 +34,9 @@ use reqwest::Method;
 use s3s::{auth::SimpleAuth, service::S3ServiceBuilder};
 use serde_json::json;
 
+#[path = "s3_access/mod.rs"]
+mod access;
+
 const TOKEN: &str = "s3-test-token";
 const ADMIN: (&str, &str) = ("admin", "admin-secret-0123456789");
 const READER: (&str, &str) = ("reader", "reader-secret-0123456789");

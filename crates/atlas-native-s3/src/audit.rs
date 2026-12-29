@@ -1,0 +1,211 @@
+// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
+
+//! The audit log: one JSON object per line for every request (`docs/NATIVE_S3_ACCESS.md`).
+//!
+//! A record is filled in as the request passes through the gateway and written when the response
+//! is ready. It has no field for a header, a query string, a secret key, a signature or a token,
+//! so none of them can reach the log.
+
+use std::{
+    future::Future,
+    io::Write,
+    net::IpAddr,
+    path::Path,
+    pin::Pin,
+    sync::{Arc, Mutex, MutexGuard},
+};
+
+use http::{Request, Response};
+use hyper::body::Incoming;
+use s3s::{service::S3Service, Body, HttpError};
+use serde::Serialize;
+use time::{format_description::well_known::Rfc3339, OffsetDateTime};
+
+/// How a connection arrived; policy conditions and audit records use it.
+#[derive(Debug, Clone, Copy)]
+pub struct ConnInfo {
+    pub peer: Option<IpAddr>,
+    pub tls: bool,
+}
+
+#[derive(Debug, Default, Clone, Serialize)]
+pub struct Entry {
+    pub time: String,
+    pub request_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_ip: Option<IpAddr>,
+    pub method: String,
+    /// The URL path, without the query string.
+    pub path: String,
+    /// The access key, or `role:<name>`; absent when the request did not authenticate.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub principal: Option<String>,
+    /// The temporary access key in use, or issued.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    /// The web identity's `sub` and `iss`, on `AssumeRoleWithWebIdentity`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub issuer: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub operation: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bucket: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub copy_source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<String>,
+    /// What happened to each key of a `DeleteObjects`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub objects: Vec<ObjectOutcome>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
+    /// `allowed`, `denied`, `error` or `aborted` (the client went away first).
+    pub result: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ObjectOutcome {
+    pub key: String,
+    pub result: String,
+}
+
+/// The record of one request, carried in its extensions.
+#[derive(Debug, Clone, Default)]
+pub struct Trail(Arc<Mutex<Entry>>);
+
+impl Trail {
+    pub fn lock(&self) -> MutexGuard<'_, Entry> {
+        // A record is plain data, so one left by a panicking thread is still worth writing.
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// Changes the request's record, if it has one.
+pub(crate) fn note(ext: &http::Extensions, f: impl FnOnce(&mut Entry)) {
+    if let Some(t) = ext.get::<Trail>() {
+        f(&mut t.lock());
+    }
+}
+
+/// Where records go. A record that cannot be written is reported in the gateway's own log; the
+/// request is still served.
+#[derive(Clone)]
+pub struct AuditLog(Arc<Mutex<Box<dyn Write + Send>>>);
+
+impl AuditLog {
+    pub fn new(to: impl Write + Send + 'static) -> Self {
+        Self(Arc::new(Mutex::new(Box::new(to))))
+    }
+
+    /// Appends to `path`, or writes to standard output for `-`.
+    pub fn open(path: &Path) -> std::io::Result<Self> {
+        if path == Path::new("-") {
+            return Ok(Self::new(std::io::stdout()));
+        }
+        let mut options = std::fs::OpenOptions::new();
+        options.append(true).create(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o640);
+        Ok(Self::new(options.open(path)?))
+    }
+
+    pub fn write(&self, entry: &Entry) {
+        let Ok(mut line) = serde_json::to_vec(entry) else {
+            return;
+        };
+        line.push(b'\n');
+        let mut to = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Err(e) = to.write_all(&line).and_then(|()| to.flush()) {
+            tracing::error!(error = %e, request_id = %entry.request_id, "audit record lost");
+        }
+    }
+}
+
+pub(crate) fn now() -> String {
+    OffsetDateTime::now_utc()
+        .format(&Rfc3339)
+        .unwrap_or_default()
+}
+
+fn result_of(status: u16) -> &'static str {
+    match status {
+        200..=399 => "allowed",
+        401 | 403 => "denied",
+        _ => "error",
+    }
+}
+
+/// Writes the record when dropped, so a request whose connection closes early is recorded too.
+struct Pending {
+    log: Option<AuditLog>,
+    trail: Trail,
+    status: Option<u16>,
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        let Some(log) = &self.log else { return };
+        let mut entry = self.trail.lock().clone();
+        entry.time = now();
+        entry.status = self.status;
+        entry.result = self.status.map_or("aborted", result_of);
+        log.write(&entry);
+    }
+}
+
+/// The S3 service of one connection: tells each request how it arrived and audits it.
+#[derive(Clone)]
+pub struct Front {
+    service: S3Service,
+    conn: ConnInfo,
+    log: Option<AuditLog>,
+}
+
+impl Front {
+    pub fn new(service: S3Service, conn: ConnInfo, log: Option<AuditLog>) -> Self {
+        Self { service, conn, log }
+    }
+}
+
+impl hyper::service::Service<Request<Incoming>> for Front {
+    type Response = Response<Body>;
+    type Error = HttpError;
+    type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send>>;
+
+    fn call(&self, mut req: Request<Incoming>) -> Self::Future {
+        let trail = Trail::default();
+        {
+            let mut e = trail.lock();
+            e.request_id = uuid::Uuid::new_v4().to_string();
+            e.source_ip = self.conn.peer.map(|p| p.to_canonical());
+            e.method = req.method().to_string();
+            e.path = req.uri().path().to_string();
+        }
+        req.extensions_mut().insert(self.conn);
+        req.extensions_mut().insert(trail.clone());
+        let mut pending = Pending {
+            log: self.log.clone(),
+            trail,
+            status: None,
+        };
+        let response = hyper::service::Service::call(&self.service, req);
+        Box::pin(async move {
+            let r = response.await;
+            pending.status = Some(r.as_ref().map_or(500, |r| r.status().as_u16()));
+            drop(pending);
+            r
+        })
+    }
+}

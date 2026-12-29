@@ -9,6 +9,16 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Added (atlas-native S3: policies, temporary credentials, audit log)
+
+- `atlas-native-s3 --iam-file` sets IAM-style policies per access key and per bucket. They only
+  narrow the existing grants; without the flag nothing changes. See `docs/NATIVE_S3_ACCESS.md`.
+- `AssumeRoleWithWebIdentity` at `POST /` exchanges an OIDC token for temporary credentials
+  (`oidc` in the IAM file, `--sts-key-file`).
+- `--audit-log` writes one JSON record per request.
+- Not in the Helm chart yet. Tested in-process only; not against a real identity provider or an AWS
+  SDK.
+
 ### Fixed (volume names, expand auditing, snapshot images)
 
 - Discovery no longer renames an RBD volume to its image name: the name it was created under is kept.

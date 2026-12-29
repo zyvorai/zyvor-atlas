@@ -13,7 +13,9 @@ use atlas_native_fuse::{
     ops::{Ops, OpsConfig},
 };
 use atlas_native_s3::{
+    audit::{AuditLog, ConnInfo, Front},
     config::{self, BucketSpec, CredentialSpec},
+    iam::{self, Iam},
     service::Gateway,
     store::Bucket,
 };
@@ -22,7 +24,7 @@ use hyper_util::{
     rt::{TokioExecutor, TokioIo},
     server::conn::auto::Builder as ConnBuilder,
 };
-use s3s::{auth::SimpleAuth, host::MultiDomain, service::S3ServiceBuilder};
+use s3s::{auth::SimpleAuth, host::MultiDomain};
 use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
 
@@ -56,6 +58,16 @@ struct Args {
     /// JSON list of access keys: `[{"access_key": "...", "secret_key": "..."}]`.
     #[arg(long)]
     credentials_file: PathBuf,
+    /// JSON access policies for keys and buckets, and OIDC roles (`docs/NATIVE_S3_ACCESS.md`).
+    #[arg(long)]
+    iam_file: Option<PathBuf>,
+    /// File of at least 32 random bytes that signs temporary credentials; the same on every
+    /// replica. Needed when the IAM file has `oidc`.
+    #[arg(long, requires = "iam_file")]
+    sts_key_file: Option<PathBuf>,
+    /// Append one JSON record per request to this file (`-`: standard output).
+    #[arg(long)]
+    audit_log: Option<PathBuf>,
     #[arg(long, default_value = "0.0.0.0:9000")]
     listen: SocketAddr,
     /// Serve HTTPS with this PEM certificate chain (and `--tls-key`).
@@ -172,6 +184,31 @@ async fn run(args: Args) -> Result<(), String> {
         )?;
     let grants = config::grants(&creds, &specs)?;
     let mut auth = SimpleAuth::new();
+    // Read before anything is served: a policy that cannot be applied stops the start.
+    let iam = args
+        .iam_file
+        .as_ref()
+        .map(|path| {
+            let sts_key = args
+                .sts_key_file
+                .as_ref()
+                .map(|p| read(p, "STS key file"))
+                .transpose()?;
+            Iam::parse(
+                &read(path, "IAM file")?,
+                path.parent().unwrap_or(std::path::Path::new(".")),
+                &creds.iter().map(|c| c.access_key.as_str()).collect(),
+                &specs.iter().map(|s| s.bucket.as_str()).collect(),
+                sts_key.as_deref(),
+            )
+            .map_err(|e| format!("IAM file: {e}"))
+        })
+        .transpose()?;
+    let audit = args
+        .audit_log
+        .as_ref()
+        .map(|p| AuditLog::open(p).map_err(|e| format!("audit log {}: {e}", p.display())))
+        .transpose()?;
     for c in creds {
         auth.register(c.access_key, c.secret_key.into());
     }
@@ -185,10 +222,12 @@ async fn run(args: Args) -> Result<(), String> {
                 .collect::<Result<Vec<_>, _>>()
         })?
     };
-    let gateway = Gateway::new(buckets, Some(grants));
+    let mut gateway = Gateway::new(buckets, Some(grants));
+    if let Some(iam) = iam {
+        gateway = gateway.with_iam(iam);
+    }
     let service = {
-        let mut b = S3ServiceBuilder::new(gateway.clone());
-        b.set_auth(auth);
+        let mut b = iam::service_builder(gateway.clone(), auth);
         if !args.domain.is_empty() {
             b.set_host(MultiDomain::new(&args.domain).map_err(|e| format!("--domain: {e}"))?);
         }
@@ -233,9 +272,14 @@ async fn run(args: Args) -> Result<(), String> {
             _ = term.recv() => break,
         };
         let _ = socket.set_nodelay(true);
+        let conn_info = ConnInfo {
+            peer: Some(peer.ip()),
+            tls: acceptor.is_some(),
+        };
+        let service = Front::new(service.clone(), conn_info, audit.clone());
         match &acceptor {
             Some(acceptor) => {
-                let (acceptor, http, service) = (acceptor.clone(), http.clone(), service.clone());
+                let (acceptor, http) = (acceptor.clone(), http.clone());
                 let watcher = graceful.watcher();
                 tokio::spawn(async move {
                     match acceptor.accept(socket).await {
@@ -251,7 +295,7 @@ async fn run(args: Args) -> Result<(), String> {
             }
             None => {
                 let conn = graceful.watch(
-                    http.serve_connection(TokioIo::new(socket), service.clone())
+                    http.serve_connection(TokioIo::new(socket), service)
                         .into_owned(),
                 );
                 tokio::spawn(async move {

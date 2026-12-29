@@ -5,8 +5,12 @@
 //! (or a snapshot of one), each object a file, served through the same node API the FUSE client
 //! uses, so S3, NFS and FUSE clients share one namespace.
 
+pub mod audit;
 pub mod checksum;
 pub mod config;
+pub mod iam;
+pub mod policy;
 pub mod service;
 pub mod store;
+pub mod sts;
 pub mod tagging;

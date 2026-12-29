@@ -18,7 +18,9 @@ use s3s::{
 };
 
 use crate::{
-    checksum,
+    audit, checksum,
+    iam::Iam,
+    policy,
     store::{
         hex, Bucket, Condition, Headers, Listed, ObjectSpec, StoreError, Writer, CHUNK, EMPTY_ETAG,
     },
@@ -40,6 +42,7 @@ pub struct Gateway {
     /// Access key → grant. `None` serves every request without authentication (tests only; the
     /// binary always configures credentials).
     grants: Option<HashMap<String, Grant>>,
+    iam: Option<Arc<Iam>>,
 }
 
 impl Gateway {
@@ -50,7 +53,18 @@ impl Gateway {
                 .map(|b| (b.name.clone(), Arc::new(b)))
                 .collect(),
             grants,
+            iam: None,
         }
+    }
+
+    /// Narrows the grants with access policies; serve with [`crate::iam::service_builder`].
+    pub fn with_iam(mut self, iam: Iam) -> Self {
+        self.iam = Some(Arc::new(iam));
+        self
+    }
+
+    pub(crate) fn iam(&self) -> Option<&Arc<Iam>> {
+        self.iam.as_ref()
     }
 
     pub fn buckets(&self) -> impl Iterator<Item = &Arc<Bucket>> {
@@ -66,6 +80,7 @@ impl Gateway {
             .ok_or_else(|| s3_error!(AccessDenied))?;
         grants
             .get(key)
+            .or_else(|| self.iam.as_ref().and_then(|i| i.role_grant(key)))
             .map(Some)
             .ok_or_else(|| s3_error!(AccessDenied))
     }
@@ -863,6 +878,24 @@ impl S3 for Gateway {
         if keys.len() > 1000 {
             return Err(s3_error!(MalformedXML, "at most 1000 keys per request"));
         }
+        // Each key is judged on its own; a refused one is reported in the response.
+        let access_key = req.credentials.as_ref().map(|c| c.access_key.as_str());
+        let (mut keys_allowed, mut errors) = (Vec::new(), Vec::new());
+        for key in keys {
+            let permit = self.permit(
+                access_key,
+                &req.extensions,
+                Some(policy::DELETE_OBJECT),
+                Some(&req.input.bucket),
+                Some(&key),
+                None,
+            );
+            match permit {
+                Ok(()) => keys_allowed.push(key),
+                Err(e) => errors.push((e, key)),
+            }
+        }
+        let keys = keys_allowed;
         let results = blocking(move || {
             Ok(keys
                 .into_iter()
@@ -870,25 +903,43 @@ impl S3 for Gateway {
                 .collect::<Vec<_>>())
         })
         .await?;
-        let (mut deleted, mut errors) = (Vec::new(), Vec::new());
+        let mut deleted = Vec::new();
         for (r, key) in results {
             match r {
-                Ok(()) if !quiet => deleted.push(DeletedObject {
-                    key: Some(key),
-                    ..Default::default()
-                }),
-                Ok(()) => {}
-                Err(e) => {
-                    let e = s3_err(e);
-                    errors.push(Error {
-                        code: Some(e.code().as_str().to_owned()),
-                        key: Some(key),
-                        message: e.message().map(str::to_owned),
-                        ..Default::default()
-                    });
-                }
+                Ok(()) => deleted.push(key),
+                Err(e) => errors.push((s3_err(e), key)),
             }
         }
+        audit::note(&req.extensions, |entry| {
+            let outcome = |key: &String, result: &str| audit::ObjectOutcome {
+                key: key.clone(),
+                result: result.to_string(),
+            };
+            entry.objects = deleted
+                .iter()
+                .map(|k| outcome(k, "deleted"))
+                .chain(errors.iter().map(|(e, k)| outcome(k, e.code().as_str())))
+                .collect();
+        });
+        if quiet {
+            deleted.clear();
+        }
+        let deleted = deleted
+            .into_iter()
+            .map(|key| DeletedObject {
+                key: Some(key),
+                ..Default::default()
+            })
+            .collect();
+        let errors: Vec<Error> = errors
+            .into_iter()
+            .map(|(e, key)| Error {
+                code: Some(e.code().as_str().to_owned()),
+                key: Some(key),
+                message: e.message().map(str::to_owned),
+                ..Default::default()
+            })
+            .collect();
         Ok(S3Response::new(DeleteObjectsOutput {
             deleted: Some(deleted),
             errors: (!errors.is_empty()).then_some(errors),
@@ -904,6 +955,17 @@ impl S3 for Gateway {
         let input = req.input;
         let (src_bucket, src_key) = source(&input.copy_source)?;
         let src = self.bucket(creds, &src_bucket, false)?;
+        audit::note(&req.extensions, |e| {
+            e.copy_source = Some(format!("{src_bucket}/{src_key}"));
+        });
+        self.permit(
+            creds.map(|c| c.access_key.as_str()),
+            &req.extensions,
+            Some(policy::GET_OBJECT),
+            Some(&src_bucket),
+            Some(&src_key),
+            None,
+        )?;
         let dst = self.bucket(creds, &input.bucket, true)?;
         copy_preconditions(
             &src,
@@ -997,6 +1059,16 @@ impl S3 for Gateway {
         req: S3Request<ListObjectsInput>,
     ) -> S3Result<S3Response<ListObjectsOutput>> {
         let b = self.bucket(req.credentials.as_ref(), &req.input.bucket, false)?;
+        let prefix = req.input.prefix.as_deref().unwrap_or_default();
+        audit::note(&req.extensions, |e| e.prefix = Some(prefix.to_string()));
+        self.permit(
+            req.credentials.as_ref().map(|c| c.access_key.as_str()),
+            &req.extensions,
+            Some(policy::LIST_BUCKET),
+            Some(&req.input.bucket),
+            None,
+            Some(prefix),
+        )?;
         let input = req.input;
         let page = list(
             b,
@@ -1031,6 +1103,16 @@ impl S3 for Gateway {
         req: S3Request<ListObjectsV2Input>,
     ) -> S3Result<S3Response<ListObjectsV2Output>> {
         let b = self.bucket(req.credentials.as_ref(), &req.input.bucket, false)?;
+        let prefix = req.input.prefix.as_deref().unwrap_or_default();
+        audit::note(&req.extensions, |e| e.prefix = Some(prefix.to_string()));
+        self.permit(
+            req.credentials.as_ref().map(|c| c.access_key.as_str()),
+            &req.extensions,
+            Some(policy::LIST_BUCKET),
+            Some(&req.input.bucket),
+            None,
+            Some(prefix),
+        )?;
         let input = req.input;
         let token = input
             .continuation_token
@@ -1151,6 +1233,17 @@ impl S3 for Gateway {
         let input = req.input;
         let (src_bucket, src_key) = source(&input.copy_source)?;
         let src = self.bucket(creds, &src_bucket, false)?;
+        audit::note(&req.extensions, |e| {
+            e.copy_source = Some(format!("{src_bucket}/{src_key}"));
+        });
+        self.permit(
+            creds.map(|c| c.access_key.as_str()),
+            &req.extensions,
+            Some(policy::GET_OBJECT),
+            Some(&src_bucket),
+            Some(&src_key),
+            None,
+        )?;
         let dst = self.bucket(creds, &input.bucket, true)?;
         copy_preconditions(
             &src,
@@ -1230,6 +1323,16 @@ impl S3 for Gateway {
         req: S3Request<ListMultipartUploadsInput>,
     ) -> S3Result<S3Response<ListMultipartUploadsOutput>> {
         let b = self.bucket(req.credentials.as_ref(), &req.input.bucket, false)?;
+        let prefix = req.input.prefix.as_deref().unwrap_or_default();
+        audit::note(&req.extensions, |e| e.prefix = Some(prefix.to_string()));
+        self.permit(
+            req.credentials.as_ref().map(|c| c.access_key.as_str()),
+            &req.extensions,
+            Some(policy::LIST_UPLOADS),
+            Some(&req.input.bucket),
+            None,
+            Some(prefix),
+        )?;
         let input = req.input;
         let prefix = input.prefix.clone().unwrap_or_default();
         let uploads = blocking(move || b.list_uploads(&prefix)).await?;
