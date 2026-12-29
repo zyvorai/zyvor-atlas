@@ -52,8 +52,9 @@ that way with every listener on loopback
 Liveness probe — process is up (always `200` when the listener accepts).
 
 ### `GET /readyz`
-Readiness deep-check: SQLite open, Ceph/fake driver, optional k8s. Returns `200` when ready,
-`503` with per-check detail when not.
+Readiness deep-check: database, Ceph/fake driver, optional k8s, with per-check detail. Returns
+`503` only when the database cannot be read (`"status":"not_ready"`). An unreachable or slow backend
+driver answers `200` with `"status":"degraded"`, so the console stays reachable while it is down.
 
 ### `GET /doctor`
 Operator one-pager (unauthenticated, like `/readyz`). Always `200`; use `ok` in the body (and
@@ -94,6 +95,14 @@ The checks name cluster resources and probe live backends. With authentication o
 `GET /api/atlas/v1/doctor` (operator or admin with an unconfined tenant; others get `403`); the
 public `/doctor` then carries only `checks_hint`. With authentication off, `/doctor` includes them.
 `atlasctl doctor --token <token>` calls the authenticated route and falls back to `/doctor`.
+
+### `GET /api/atlas/v1/support-bundle`
+Admin only. One JSON document (`schema: atlas.support-bundle/1`) with `versions`, `doctor`,
+`health`, `backends`, the last 50 `failed_jobs`, up to 200 `open_alerts` and a `config` summary,
+covering every tenant. Job requests and results, alert evidence, backend connection references and
+credentials are left out, and free text is scrubbed of passwords, tokens, keys and URL paths. The
+scrubbing is pattern based, so review the file before sending it. `atlasctl support-bundle
+--output FILE` saves it, readable by you only.
 
 ### `GET /version`
 ```json
@@ -324,6 +333,8 @@ Run the alert rules on demand (also runs every `ATLAS_MONITOR_INTERVAL_SECS`).
   The pause is stored in the database: it survives a restart and applies to every replica.
 - `POST /api/atlas/v1/osds/{osd_id}/out` · `/in` · `/reweight?weight=0.8` — OSD maintenance as async
   jobs (`ceph osd out|in|reweight`); `202 + job id`.
+- `/api/atlas/v1/osd-replacements` — guided failed-disk replacement (admin): `plan`, start, `{id}`,
+  `{id}/advance`, `{id}/abort`. See [OSD_REPLACEMENT.md](https://github.com/zyvorai/zyvor-atlas/blob/main/docs/OSD_REPLACEMENT.md).
 - `GET /api/atlas/v1/osds/ok-to-stop?ids=0,1` — would stopping these OSDs together leave every placement
   group available (`ceph osd ok-to-stop`)? Read-only. Returns `{ok_to_stop, osd_ids, detail}`; a `false`
   answer carries Ceph's PG counts and reason in `detail` rather than being an error. `404` for an OSD that does
@@ -383,6 +394,17 @@ limits: [SNAPSHOTS.md](https://github.com/zyvorai/zyvor-atlas/blob/main/docs/SNA
 - `POST /api/atlas/v1/kubernetes/volume-group-snapshots` `{ namespace, name, match_labels, class? }` (operator) — 202.
 - `GET /api/atlas/v1/kubernetes/volume-group-snapshots?namespace=` · `GET .../{namespace}/{name}` (operator).
 - `DELETE /api/atlas/v1/kubernetes/volume-group-snapshots/{namespace}/{name}` (admin) — only ones Atlas created.
+- `GET /api/atlas/v1/kubernetes/volume-group-snapshot-schedules` · `POST` `{ namespace, name, match_labels, class?, interval_secs, keep? }` (operator, 201) · `DELETE .../{id}` (operator).
+
+### Application recovery points
+
+Namespace manifests plus a CSI snapshot of each PVC. Crash consistent, Secrets never captured; see
+[APPLICATION_RECOVERY.md](../disaster-recovery/application-recovery.md#application-recovery-points).
+
+- `POST /api/atlas/v1/app-recovery-points` `{ name, namespace, snapshot_class?, tenant_id?, application_consistent? }` (operator) — 201 ready, 202 pending.
+- `GET /api/atlas/v1/app-recovery-points` · `GET .../{id}` (operator; `GET .../{id}` finishes a pending point).
+- `POST /api/atlas/v1/app-recovery-points/{id}/restore` `{ target_namespace, start_workloads? }` (admin) — new namespaces only.
+- `DELETE /api/atlas/v1/app-recovery-points/{id}` (admin) — the snapshots and the catalog entry.
 
 ## KV-cache locations
 
@@ -391,11 +413,13 @@ A key prefix in a bound bucket that holds an inference engine's cold tier; see
 
 - `GET /api/atlas/v1/kv-cache` · `GET .../{id}`.
 - `POST /api/atlas/v1/kv-cache` `{ name, bucket_id, prefix, max_bytes?, max_age_secs?, metrics_url? }` (operator; `metrics_url` needs a platform admin).
-- `PUT /api/atlas/v1/kv-cache/{id}` `{ max_bytes?, max_age_secs?, metrics_url? }` (operator).
+- `PUT /api/atlas/v1/kv-cache/{id}` `{ max_bytes?, max_age_secs?, metrics_url?, auto_cleanup?, cleanup_interval_secs? }` (operator). `auto_cleanup` (default false) runs cleanup on a schedule; it needs a limit. Interval 300 s to 30 days, default 3600.
 - `DELETE /api/atlas/v1/kv-cache/{id}` (operator) — forgets the location, keeps its objects.
 - `GET /api/atlas/v1/kv-cache/{id}/usage` — objects, bytes, what cleanup would evict.
 - `GET /api/atlas/v1/kv-cache/{id}/hit-rate` — from the engine's metrics, or `available: false`.
 - `POST /api/atlas/v1/kv-cache/{id}/cleanup` `{ apply?, max_delete? }` (operator) — dry run unless `apply` is true.
+- `GET /api/atlas/v1/kv-cache/{id}/hard-limit` — the bucket's RGW quota read live: `{ enforced, mechanism, scope, max_size_bytes }`, or `enforced: false` with a `reason`.
+- `PUT .../hard-limit` `{ max_bytes }` / `DELETE .../hard-limit` (platform admin) — set and verify, or disable, the RGW quota of the whole bucket.
 
 ## Write path (async jobs) — slice 2
 
@@ -520,6 +544,41 @@ right image.
 See also QoS/resize/migrate under "Maintenance & cluster ops" above — those are day-2 operator
 actions on an existing RBD image, not creation.
 
+## Agent workspace review and publish
+
+A filesystem [agent workspace](../atlas-native/filesystem.md#agent-workspaces) can be submitted for review. `submit` takes a **sealed snapshot**;
+later writes to the workspace are not part of the review or of what is published. The source volume is never written.
+
+| Route | Role | Body | Returns |
+|---|---|---|---|
+| `POST /api/atlas/v1/workspaces/{id}/submit` | operator | `{"summary"}` (1 to 2000 characters) | `201` submission |
+| `GET /api/atlas/v1/workspaces/{id}/submissions` | any | | array of submissions |
+| `GET /api/atlas/v1/submissions[?state=]` | any | | array, newest first, not paged |
+| `GET /api/atlas/v1/submissions/{id}` | any | | submission |
+| `GET /api/atlas/v1/submissions/{id}/changes?limit=&cursor=` | any | | same shape as `/workspaces/{id}/changes`: base snapshot against sealed snapshot |
+| `POST /api/atlas/v1/submissions/{id}/approve` | operator | `{"reason"?}` | `200` submission |
+| `POST /api/atlas/v1/submissions/{id}/reject` | operator | `{"reason"?}` | `200` submission; the workspace is `active` again |
+| `POST /api/atlas/v1/submissions/{id}/publish` | operator | `{"name"}` | `201` submission with `published_volume_id` |
+
+A submission is `{id, workspace_id, workspace_name, tenant_id, state, summary, submitted_by, decided_by, decision_reason,
+published_volume_id, created_at, decided_at}`. `state` is `submitted`, `approved`, `rejected` or `published`; unset fields are
+`null`; times are RFC 3339. Everything is tenant-scoped: another tenant's submission is `404`.
+
+- **Who decides.** Approve and reject are refused (`403`) to the submitter and to the workspace owner (names compared without
+  regard to case). Approve, reject and publish are REST only: there is no MCP tool for them, and a scoped agent token is refused.
+  With authentication off every caller is the same actor, so nothing can be approved.
+- **State.** The workspace is `submitted`, then `approved`, then `published`; reject returns it to `active`. Changes of state are
+  compare-and-set (`409` to the loser). Only a filesystem workspace can be submitted (a block volume is `400`). Reset is refused
+  while the workspace is submitted or approved; `DELETE /workspaces/{id}` discards it and closes its open submission as `rejected`.
+- **Deadline.** A submitted or approved workspace is not discarded by its TTL. It is kept until the later of its expiry and
+  `ATLAS_WORKSPACE_REVIEW_TTL_SECS` (default 7 days) after the submit; after that it can no longer be approved or published and
+  the GC discards it. Reject does not extend the TTL.
+- **Sealed snapshot.** `DELETE /snapshots/{id}` refuses it (`409`, also with `force`) while its submission is open. It is deleted
+  with the workspace (or at its next reset); a published filesystem is independent of it. The changes of a submission can be
+  listed only while the sealed snapshot exists.
+- **Publish** clones the sealed snapshot into a new filesystem in the same tenant, under the tenant's quota.
+- Audit: `workspace.submit`, `workspace.approve`, `workspace.reject`, `workspace.publish`.
+
 ## Object storage & backups (RGW) — slice 3
 
 ### `POST /api/atlas/v1/buckets`
@@ -562,6 +621,63 @@ fake-driver deployment) so the console can show "unavailable" instead of hanging
 ### `DELETE /api/atlas/v1/buckets/{id}[?force=true]`
 Delete the bucket: removes its ObjectBucketClaim (Rook releases the bucket) + row (async job).
 **Blocked with `409`** if backups still reference the bucket; `?force=true` overrides. Requires operator.
+For an external backup target this only unregisters it (see `POST /backup-targets`).
+
+### `POST /api/atlas/v1/backup-targets`
+Register an existing bucket on an S3-compatible service outside the cluster as a backup target, so
+backups survive the loss of the Ceph cluster. Platform admin only. Credentials stay in a Kubernetes
+Secret holding `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`; Atlas stores only its name and reads
+it on each use.
+```json
+{ "name": "offsite", "endpoint": "https://s3.example.com", "bucket": "atlas-offsite",
+  "region": "us-east-1", "secret_namespace": "zyvor-system", "secret_name": "offsite-s3",
+  "tenant_id": "global", "allow_insecure": false }
+// 201 → { bucket_id, tenant_id, endpoint }
+```
+The returned `bucket_id` is used like any other in `POST /backup-jobs` and backup schedules. The
+target appears in `GET /buckets` with `"external": true`, visible to its `tenant_id` only.
+
+- `https` is required unless `allow_insecure` is true. A private CA goes in `ATLAS_S3_CA_CERT`.
+- The endpoint may not resolve to loopback, link-local (cloud metadata), unspecified or multicast
+  addresses. For a tenant other than `global` the tenant endpoint policy also applies
+  (`ATLAS_TENANT_ENDPOINT_DENY`, platform service names). It is checked again before each use, the
+  connection is pinned to the checked addresses, and redirects are not followed.
+- The bucket must already exist and be reachable with the credentials. Addressing is path-style.
+- The object, subresource and KV-cache routes refuse external targets.
+- `DELETE /buckets/{id}` (platform admin) only removes Atlas's registration; the bucket and its
+  objects are never touched. With backups it needs `?force=true`; they stay catalogued, cannot be
+  restored or deleted meanwhile, and are usable again after registering the same tenant, endpoint and
+  bucket. Schedules that use the target fail, and alert, until then.
+
+### `POST /api/atlas/v1/backup-targets/{id}/import`
+Recreate backup records from what an external target holds, for disaster recovery: the Atlas database
+is lost, or a new Atlas is pointed at the same bucket. Platform admin only.
+```json
+{ "dry_run": false }
+// 200 → { bucket_id, dry_run, truncated,
+//         imported: [{ backup_id, volume_id, tenant_id, format, created_at, size_bytes, pvc, parent_id }],
+//         already_present: ["bkp_…"], skipped: [{ key, reason }] }
+```
+
+To recover: create the credentials Secret again, register the target (`POST /backup-targets`, same
+tenant, endpoint and bucket), import with `dry_run`, import, then restore with `POST /restore-jobs`.
+The restore needs a Ceph cluster attached to this Atlas, and the target namespace must exist.
+
+- It can be run again: a record that already exists is never changed. The call is synchronous; if it
+  is interrupted, run it again. One call reads at most 100000 objects (`truncated`).
+- Only **data backups** (full and incremental) are imported. They come back as `completed`, with no
+  snapshot, so only `mode: "data"` restores them. No volume or snapshot record is recreated.
+- **Not importable:** `manifest` mode backups (they hold no data), and an incremental whose chain is
+  incomplete. Ceph RGW buckets cannot be imported, only external targets.
+- Older data backups, whose manifests name no tenant or storage class, are imported: the tenant is
+  the target's (the volume's if Atlas still has it), and the size is read from the data object.
+- The bucket is treated as untrusted. A manifest must agree with the key it is stored at and name
+  only its own data object; a tenant's target yields only that tenant's backups; a backup is not
+  attached to another tenant's volume; creation times in the future are clamped. A `global` target
+  is the platform's own, and the tenant its manifests name is believed. Data is not read at import:
+  its checksum is verified during restore.
+- Imported records count in retention like any other, and `DELETE /backups/{id}` removes their
+  objects from the bucket.
 
 ### `POST /api/atlas/v1/backup-jobs`
 Snapshot a volume and write a backup manifest to a (bound) bucket over S3, verifying the write.
@@ -573,8 +689,11 @@ Snapshot a volume and write a backup manifest to a (bound) bucket over S3, verif
 `keep` (default `ATLAS_BACKUP_KEEP`, 0=unlimited) retains only the most recent N backups for the
 volume, pruning older ones. `max_age_secs` (default `ATLAS_BACKUP_MAX_AGE_SECS`, 0=disabled) prunes
 backups for the volume older than the cutoff. Both prune via delete jobs after the backup completes.
+`mode` is `data` (default; full `rbd export-diff`), `incremental`
+([CHANGED_BLOCKS.md](https://github.com/zyvorai/zyvor-atlas/blob/main/docs/CHANGED_BLOCKS.md#incremental-backups)) or `manifest` (metadata only). `data`
+and `incremental` need a block volume.
 List with `GET /api/atlas/v1/backups?volume_id=<id>` to scope to one volume.
-`mode` (default `manifest`) — `data` also exports the **real RBD image data** (`rbd export-diff`) to
+`data` also exports the **real RBD image data** (`rbd export-diff`) to
 `<object_key>.rbd-diff` in the bucket and records `data_bytes`/`data_checksum` in the manifest. The
 data is **streamed** `rbd export-diff` → S3 multipart upload (16 MiB parts, sha256 over the stream) —
 there is no in-memory size cap. Restore streams the object back into `rbd import-diff`.
@@ -598,13 +717,19 @@ manifest from RGW, then provisions a **new PVC from the backup's VolumeSnapshot*
 { "backup_id": "bkp_915f18cde6e7f0cf", "name": "restored-vol", "mode": "snapshot" }
 // 202 → resource: { volume_id, from_backup, namespace, pvc }
 ```
-`mode` (default `snapshot`) restores from the CSI VolumeSnapshot; `data` reconstructs the volume from
+`mode` (default `snapshot`, or `data` for an imported backup) restores from the CSI VolumeSnapshot; `data` reconstructs the volume from
 the RBD diff in S3 (creates an empty PVC → downloads + checksum-verifies the diff → `rbd import-diff`).
 `404` if the backup is unknown.
 
+A `data` restore reads only the bucket, so it works when the source snapshot or volume is gone.
+`namespace` overrides the source volume's; it is required for an imported backup, whose default
+`mode` is `data`. `size_bytes` (data mode) may be larger than the backed-up volume, and is required
+when Atlas does not know that size.
+
 ### `DELETE /api/atlas/v1/backups/{id}`
 Remove a backup: deletes its S3 manifest + `.rbd-diff` data objects (idempotent) and the RBD
-snapshot (best-effort), then the row (async job). `202 + job id`. Requires operator.
+snapshot (best-effort), then the row (async job). `202 + job id`. Requires operator. `409` if an
+incremental backup depends on it ([CHANGED_BLOCKS.md](https://github.com/zyvorai/zyvor-atlas/blob/main/docs/CHANGED_BLOCKS.md#incremental-backups)).
 
 ### `GET /api/atlas/v1/backups/{id}/download?what=data|manifest`
 Returns a **time-limited presigned S3 URL** for the backup object, signed with the bucket's
@@ -703,9 +828,11 @@ which have no equivalent bound.
    "name": "billing-db-root-29a557037a28", "consistency": "crash", "state": "ready",
    "protected": false, "parent_snapshot_id": null, "created_at": "...", "locked_until": 1793000000 }]
 ```
+`GET /volumes/{id}/ransomware/block?from=&to=` (admin, read-only) samples what changed between two
+RBD snapshots of a Ceph volume; see [WORM.md](../atlas-native/worm.md#block-volumes-ceph-rbd).
+
 `GET /volumes/{id}/changed-blocks?from=&to=` (admin, read-only) lists the extents that differ between
-two RBD snapshots of a Ceph volume (`to` alone lists the allocated extents). It does not make Atlas
-backups incremental. Details: `docs/CHANGED_BLOCKS.md` in the repository.
+two RBD snapshots of a Ceph volume; see [CHANGED_BLOCKS.md](https://github.com/zyvorai/zyvor-atlas/blob/main/docs/CHANGED_BLOCKS.md).
 
 `locked_until` (unix seconds) appears only on a snapshot the gateway retention-locked
 (`POST /snapshots/{id}/lock`, ransomware protect); it is the end of the lock, so a value in the past

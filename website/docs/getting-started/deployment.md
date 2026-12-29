@@ -64,7 +64,7 @@ The script builds `localhost/atlas-gateway:dev` on the host (chart `appVersion` 
 Published images are separate: [`deploy/helm/atlas/values-release.yaml`](https://github.com/zyvorai/zyvor-atlas/blob/main/deploy/helm/atlas/values-release.yaml)
 still pins `ghcr.io/zyvorai/atlas:0.5.0`, so pass `--set image.tag=0.13.7` for the newest published tag
 (`ghcr.io/zyvorai/atlas-ceph` is the real-Ceph image; both are amd64 only). Container and Helm install
-commands are in the [README](https://github.com/zyvorai/zyvor-atlas/blob/main/README.md#install).
+commands are in the [install guide](https://github.com/zyvorai/zyvor-atlas/blob/main/docs/INSTALL.md).
 Do not deploy the floating `:latest` tag. What that build is allowed to claim is
 [STATUS.md](../evaluate/status.md).
 
@@ -144,6 +144,11 @@ spec:
 YAML
 kubectl -n default get pvc atlas-rbd-smoke      # → Bound
 ```
+
+### Snapshot support
+
+The Ceph deploy script and the Helm charts create missing snapshot CRDs, controller and classes, and
+report what Rook or KubeVirt must still provide: [SNAPSHOTS.md](https://github.com/zyvorai/zyvor-atlas/blob/main/docs/SNAPSHOTS.md).
 
 ## 3. Run Atlas in real Ceph mode
 
@@ -281,7 +286,8 @@ stays the default; see [HA.md](../control-plane/ha.md)).
 
 - **Job recovery on boot** — interrupted `running` jobs fail-safe; `queued` jobs re-enqueue.
 - **Graceful shutdown** — REST + gRPC drain on `SIGTERM` (`terminationGracePeriodSeconds: 30`).
-- **Liveness vs readiness** — `/livez` vs `/readyz` (DB + backend driver + worker heartbeats).
+- **Liveness vs readiness** — `/livez` vs `/readyz` (DB + backend driver + worker heartbeats; only the
+  database fails readiness, a down backend reports `degraded`).
 - **Self-state backup** — optional SQLite → S3/RGW via `ATLAS_STATE_BACKUP_*` (off by default).
 - **Gated rollout** — `deploy-remote.sh` checks `GET /upgrade/preflight` before rolling out (no
   HEALTH_ERR cluster / open critical alerts / in-flight jobs / lagging CDC). Rolling back across a

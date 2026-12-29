@@ -227,17 +227,15 @@ not S3 over RDMA.
   replaces an object after its lock was confirmed. Deletes, concurrent retention changes and some
   other cases are not atomic in that way, so the guarantee has gaps (see [Limits](#limits)). Tags
   are not object data: a locked object can be tagged, as in AWS. See [`WORM.md`](WORM.md).
+- **Lifecycle:** `PutBucketLifecycleConfiguration`, `GetBucketLifecycleConfiguration` and
+  `DeleteBucketLifecycle` ([below](#lifecycle)).
 - **Auth:** AWS Signature V4 (headers, presigned URLs and streaming payloads), checked by s3s
   against the configured keys; s3s also accepts Signature V2 (untested here). Unsigned requests
   are refused.
 
-Everything else (bucket creation and deletion, MFA delete, bucket
-policies and ACLs, bucket tagging, conditional deletes, server-side encryption, the bucket notification
-API, website hosting) returns `NotImplemented`. Buckets are added and removed in the gateway's bucket list, not
-
-Everything else (bucket creation and deletion, versioning, bucket-level object lock configuration, legal hold, lifecycle rules, bucket
-policies and ACLs, bucket tagging, conditional deletes, SSE-KMS and default bucket encryption,
-notifications, website hosting) returns `NotImplemented`. Buckets are added and removed in the gateway's bucket list, not
+Everything else (bucket creation and deletion, MFA delete, bucket policies and ACLs, bucket tagging,
+conditional deletes, SSE-KMS and default bucket encryption, the bucket notification API, website
+hosting) returns `NotImplemented`. Buckets are added and removed in the gateway's bucket list, not
 over S3.
 
 **Server-side encryption** (SSE-S3 and SSE-C) is available and off by default. Encrypted objects
@@ -384,8 +382,9 @@ atlas-native-s3 ... --lifecycle-interval-secs 3600                       # delet
 
 The `atlas-native` chart has no value for these flags yet.
 
-**Expiry deletes permanently.** It covers **current objects only**: there is no handling of object
-versions, noncurrent versions or delete markers.
+**Expiry deletes permanently.** It covers **current objects of unversioned buckets only**: it does not
+handle noncurrent versions or delete markers, and it skips expiry in a bucket with
+[versioning](#versioning) configured.
 
 ```sh
 aws --endpoint-url http://<service>:9000 s3api put-bucket-lifecycle-configuration \
@@ -467,6 +466,7 @@ What a gateway does today with `x-amz-rdma-token`, so that a client with RDMA en
 
 | Request | Answer |
 |---|---|
+| Any request with a token that is not among its signed headers | `403 AccessDenied` |
 | `PutObject`, `UploadPart` | `501 NotImplemented` with `x-amz-rdma-reply: 501`; nothing is stored. Send the data in the body, without the token. |
 | `GetObject` | The object over HTTP as usual (200 or 206), with `x-amz-rdma-reply: 501`. |
 
@@ -483,6 +483,8 @@ With a transport (only possible by writing code that calls `Gateway::with_object
 
 - The token must be among the request's signed headers (`403` otherwise). It is never logged or
   echoed.
+- Encrypted data does not move over RDMA: a PUT that asks for encryption is declined (`501`), and an
+  encrypted object is returned over HTTP with `x-amz-rdma-reply: 501`.
 - Signature, the key's grant, read-only buckets, write conditions and retention are checked before
   the client's memory is touched. Conditions and retention are judged again at publish, and the
   object still appears by rename.

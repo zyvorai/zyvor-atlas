@@ -76,7 +76,14 @@ replicated step that publishes them, once every metadata node is upgraded; delet
 retention changes, directory markers and copies of an object onto itself check it just before
 acting, so a request racing the lock can slip past it, and on a hard-linked file a lock racing an
 overwrite can land on the replaced file ([limits](./s3.md#limits)). Object tags are not
-covered. It protects an object against the S3 API only. A client with a
+covered.
+
+Buckets with [versioning](./s3.md#versioning) can also turn on
+[Object Lock](./s3.md#object-lock): default retention and legal hold, still compliance mode
+only. There a lock protects a **version**: the key can be written again or marked deleted, and the
+locked version stays readable by its id.
+
+A lock protects an object against the S3 API only. A client with a
 FUSE, NFS or SMB mount of the same filesystem can still unlink the file, so combine it with a
 locked **filesystem snapshot**, which they cannot touch.
 
@@ -114,6 +121,53 @@ pins that capacity; its `locked_until` is recorded like any other lock). On norm
 `ATLAS_RANSOMWARE_INTERVAL_SECS` (default 60, minimum 10) and run `protect` for
 `likely_ransomware` only, at most once per volume every 6 hours. It acts as
 `system:ransomware-guard`. Off by default.
+
+### Block volumes (Ceph RBD)
+
+```
+GET /api/atlas/v1/volumes/{id}/ransomware/block?from=<snap>&to=<snap>&max_bytes=&max_read_bytes=&max_secs=
+```
+
+Admin only, because it reads volume data. Read-only: it takes, locks and deletes nothing
+(`can_execute: false`), and it is not part of auto-protect or `protect`. `from` and `to` are RBD
+snapshot names of the volume's image, `from` the older one; Atlas does not take them for you.
+
+The driver sizes the change with `rbd diff --from-snap`, then reads `rbd export-diff --from-snap`
+and measures the Shannon entropy of 4 KiB blocks in a sample of the changed extents.
+
+| Limit | Default | Ceiling | Meaning |
+|---|---|---|---|
+| `max_bytes` | 256 MiB | 4 GiB | changed bytes examined |
+| `max_read_bytes` | 4 GiB | 64 GiB | changed bytes pulled from the cluster (the diff carries data inline, so skipped bytes are still read) |
+| `max_secs` | 120 | 900 | wall-clock time of the data scan (the extent listing is timed separately, up to the same figure) |
+
+When the change is larger than `max_bytes`, the examined chunks (4 KiB to 1 MiB, depending on the budget) are spread over what is read.
+If the size could not be determined they are the first ones in offset order.
+
+`status` is `complete` only when every changed byte was examined, otherwise `partial`. `coverage` is
+the examined share of the changed data (`null` if unknown). `verdict` is:
+
+- `suspicious`: at least 1 MiB was measured and half or more of it is high entropy.
+- `insufficient_data`: nothing suspicious found but the sample is partial, or the data is high
+  entropy but under 1 MiB. A partial sample is never reported `normal`.
+- `normal`: everything was examined and it is mostly not high entropy.
+
+`risk_score` is `0.7 * high-entropy share + 0.3 * change volume` (volume saturates at 25% of the
+provisioned size); it does not decide the verdict.
+
+Limits:
+
+- **False positives.** Compressed data (archives, media, compressed database pages) and
+  guest-side encryption (LUKS, TDE) look the same as ransomware. There is a test showing gzip output
+  judged `suspicious`. There is no `likely_ransomware` verdict for block volumes.
+- **False negatives.** Encryption mixed with a larger amount of ordinary writes (under half of the
+  sample), partial-block or low-entropy (for example base64) encryption, data outside the sample,
+  and wiping by discard or zeroing (reported in `zeroed_bytes`, not flagged) are not caught.
+- The request is synchronous and reads from the cluster; there is no background job or concurrency
+  limit for it.
+- Not run against a real Ceph cluster. The `rbd diff --format json` extent shape and the
+  `--from-snap` / `--no-progress` invocation are tested only as parsing and fixtures. The encryption
+  test encrypts sample data with ChaCha20-Poly1305 inside a synthetic diff stream.
 
 ## Verification status
 
