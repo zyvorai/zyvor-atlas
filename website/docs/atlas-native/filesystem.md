@@ -980,6 +980,8 @@ Known limits:
   `grant_key_file` always do.
 - Unlink-while-open works only within one mount (see Consistency).
 
+The S3 gateway has the same options ([`NATIVE_S3.md`](./s3.md), "Direct reads and writes").
+
 ### RDMA to the data nodes (`atlas-native-mount --rdma`, off by default)
 
 `--rdma` (with `--direct-reads` and/or `--direct-writes`) makes the mount's data-node clients ask

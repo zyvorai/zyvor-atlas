@@ -29,6 +29,15 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 - Direct commits sample no entropy, so ransomware assessment sees less of what is written this way.
 - Not measured, not run on a cluster, and not tried on RDMA hardware.
 
+### Added (S3 gateway: bucket versioning and Object Lock)
+- `PutBucketVersioning`, `ListObjectVersions`, delete markers and `versionId`; Object Lock default retention
+  (`COMPLIANCE` only) and legal hold. Versioning is off by default. See `docs/NATIVE_S3.md`.
+- In a versioned bucket a retained object's key can be written again or delete-marked; the locked version stays
+  and cannot be removed. Any key that may write the bucket can enable versioning and set default retention.
+- On unversioned buckets, a `versionId` other than `null` is now `404 NoSuchVersion` (it was ignored, so a
+  delete removed the current object), and Object Lock headers are now refused.
+- Mounts and NFS are not versioned. Upgrade every gateway replica before enabling versioning, and do not roll back.
+
 ### Added (S3 gateway benchmark)
 
 - `scripts/s3bench.py` measures the S3 gateway's PUT and GET throughput, latency and CPU seconds per GiB on a

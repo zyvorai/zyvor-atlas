@@ -199,3 +199,172 @@ as an end-to-end percentile. Fewer than 20 samples do not infer a queue cause;
 missing queue observations and inconsistent queue counters are explicit. The
 hottest issuer is restricted to the attributed volume when known. These are
 observational hints, not assertions that a particular disk or OSD failed.
+
+## Application recovery points
+
+This is a gateway feature, separate from the `atlas_recovery` tool above: one named backup of a
+Kubernetes namespace (manifests plus a CSI `VolumeSnapshot` of each PVC), restored into a new
+namespace. **It has not yet been run against a cluster.**
+
+**Consistency: crash consistent unless you ask for hooks.** Each volume is snapshotted separately.
+Without hooks there is no single point in time across volumes, so an application that spreads state
+over several PVCs may not recover. With [snapshot hooks](#snapshot-hooks) the application is
+quiesced or flushed around the snapshots.
+
+```bash
+curl -X POST "$ATLAS/api/atlas/v1/app-recovery-points" -H "Authorization: Bearer $ATLAS_TOKEN" \
+  -H 'Content-Type: application/json' -d '{"name":"shop-before-upgrade","namespace":"shop"}'
+curl -X POST "$ATLAS/api/atlas/v1/app-recovery-points/$ID/restore" -H "Authorization: Bearer $ATLAS_TOKEN" \
+  -H 'Content-Type: application/json' -d '{"target_namespace":"shop-restore"}'
+```
+
+### Setup
+
+- Extra RBAC, off by default because it lets the gateway create workloads in any namespace: Helm
+  `appRecovery.enabled=true`, or `kubectl apply -f deploy/k8s/atlas-app-recovery-rbac.yaml`.
+- The CSI snapshot CRDs and controller, and a `VolumeSnapshotClass` for the PVCs' driver.
+  `snapshot_class` defaults to `zyvor-rbd-snapclass`; one class is used per point, so a namespace
+  with PVCs from different CSI drivers cannot be backed up in one point.
+
+### Who may do what
+
+| Action | Role | Tenant rule |
+| --- | --- | --- |
+| Create, list, get | operator | A tenant sees only its own points, and may back up only namespaces listed for it in `ATLAS_TENANT_NAMESPACES` (no entry means none) |
+| Restore, delete | admin | A tenant sees only its own points |
+
+Platform namespaces (`kube-*`, `zyvor-system`, the Rook namespace) are refused. Create, restore
+and delete are audited as `app_recovery.create`, `app_recovery.restore` and `app_recovery.delete`.
+
+### What is captured
+
+ServiceAccounts, ConfigMaps, Services, Deployments, StatefulSets and PVCs. Objects owned by a
+controller are skipped (and listed in `skipped`).
+
+- **Secrets are never read or stored**, and there is no option to include them. Recreate them in
+  the restored namespace. Credentials written into a ConfigMap or a pod `env` value *are* stored in
+  the Atlas database (API responses show object names only).
+- **Not captured:** everything else, including DaemonSets, Jobs, CronJobs, bare Pods, Ingress and
+  Gateway routes, NetworkPolicies, RBAC, ResourceQuotas, LimitRanges, autoscalers, disruption
+  budgets and custom resources.
+
+### Status and storage
+
+A point is `ready` when every snapshot is. Creation waits about 30 seconds, then returns `pending`;
+`GET /app-recovery-points/{id}` moves it on. A point left in `creating` means the gateway stopped
+mid-request; take another under a new name.
+
+Once a snapshot is ready its `VolumeSnapshotContent` is set to `Retain`, so the point survives
+deletion of the source namespace. It is still a snapshot **on the same storage cluster**, not an
+off-cluster backup, and the manifests live in the Atlas database.
+
+### Delete
+
+`DELETE /app-recovery-points/{id}` (admin) sets each recorded `VolumeSnapshotContent` to `Delete`,
+removes the `VolumeSnapshot` (and the content, if the source namespace is gone), then the catalog
+entry. If a step fails the entry stays and the request can be repeated. A point still being created
+is refused. The imported `rst-*` objects in restored namespaces are left alone, but they point at
+the deleted storage snapshot: check that restored PVCs have bound before deleting the point.
+Deployments that enabled application recovery earlier need the RBAC re-applied, for `delete` on
+`volumesnapshotcontents`.
+
+### Snapshot hooks
+
+Hooks are commands an administrator configures for a namespace. A request only opts in, with
+`"application_consistent": true`; it cannot name or change a command, and without the flag no hook
+runs. Whoever may create a point of the namespace may trigger them.
+
+```bash
+curl -X POST "$ATLAS/api/atlas/v1/app-recovery-points" -H "Authorization: Bearer $ATLAS_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"shop-quiesced","namespace":"shop","application_consistent":true}'
+atlasctl recovery-point-create shop-quiesced shop --application-consistent
+```
+
+The gateway reads the JSON file named by `ATLAS_APP_HOOKS_FILE` on every request:
+
+```json
+{
+  "max_frozen_seconds": 60,
+  "hooks": [
+    {
+      "name": "data-volume",
+      "namespace": "shop",
+      "pod_selector": "app=db",
+      "container": "freezer",
+      "pre": ["/sbin/fsfreeze", "--freeze", "/data"],
+      "post": ["sh", "-c", "fsfreeze -u /data || { fsfreeze -f /data && fsfreeze -u /data; }"],
+      "timeout_seconds": 20
+    }
+  ]
+}
+```
+
+`fsfreeze` needs a container that has the volume mounted and `CAP_SYS_ADMIN`. A bare
+`fsfreeze --unfreeze` fails on a filesystem that is not frozen, so the post hook above proves that
+case by freezing and unfreezing; without this it would be retried forever. A database flush is
+the other common shape (`pre` flushes or checkpoints, `post` is `["true"]`); a lock that lives only
+as long as one client session cannot be held from one command to the next. Commands run without a
+shell and their output is discarded. Do not put credentials in them: use the pod's environment.
+
+- **Order.** Pre hooks run in the order listed, on every running pod the selector matches (at most
+  16), then the snapshots are cut, then post hooks run in reverse order.
+- **Limits.** Each command has `timeout_seconds` (default 30, at most 120). Everything from the
+  first pre hook until the last snapshot is cut must fit in `max_frozen_seconds` (default 60, at
+  most 300).
+- **Failure.** If a pre hook fails or times out, a limit is exceeded, or a post hook fails, the
+  point is `failed`, its snapshots are deleted and the request returns an error. A crash-consistent
+  point is never produced in its place.
+- **Post hooks always run** for every pre hook that was started. Each is journalled in the database
+  first. After a gateway restart another replica, or the restarted one, runs them once the 30 second
+  lease lapses, and marks the unfinished point `failed`. A failing post hook is retried with growing
+  delays, up to 10 minutes apart, for as long as it fails; after 30 attempts it is also recorded as
+  `stuck` in the audit log and the gateway log. It is never dropped, and new hooked captures of the
+  namespace are refused meanwhile. A post hook must succeed when its pre hook did nothing, and when
+  run twice.
+- **A timeout does not kill the command in the pod.** When a pre hook times out or ends without an
+  exit status, its post hook runs at once and again after its `timeout_seconds` (at least 30), since
+  the pre hook may freeze late. A command that hangs longer than that, or a gateway that stays down,
+  is not covered: give freeze commands their own bound, for example `timeout` in the pod and a
+  self-thaw timer.
+- **A deleted pod counts as thawed.** A frozen filesystem can outlive its pod on the node; check it
+  if a hooked pod was deleted during a capture.
+- **Audit.** Every execution is recorded as `app_recovery.hook`: `started`, then `succeeded` or
+  `failed`, with hook, pod and phase, not the command.
+
+**Enabling it.** Pod exec lets the gateway run any command in those pods, so it is off by default
+and granted per namespace. Helm: `appRecovery.enabled=true`, `appRecovery.hooks.enabled=true`,
+`appRecovery.hooks.namespaces=[shop]` and `appRecovery.hooks.config`. Plain manifests: apply
+`deploy/k8s/atlas-app-recovery-hooks-rbac.yaml` for each namespace and mount the file yourself.
+Anyone who can label pods or edit images in a hooked namespace controls what those commands reach
+inside it.
+
+### First hooked run on a disposable cluster
+
+1. Use a throwaway namespace with one pod and one PVC holding test data, on a cluster you can
+   rebuild. Never start with `fsfreeze` of a volume the node or Atlas needs, such as Atlas's own.
+2. Apply the hooks RBAC for that namespace only and check it:
+   `kubectl auth can-i create pods/exec -n NS --as=system:serviceaccount:zyvor-system:atlas-gateway`
+   must say yes, and no for any other namespace.
+3. Start with harmless hooks (`pre` and `post` write a line to a file). Take a point with
+   `application_consistent` and check the order in the file and the `app_recovery.hook` audit rows.
+4. Make `pre` `sleep 60` with `timeout_seconds` 5: the request fails, `post` runs twice.
+5. Make `post` fail: the namespace stays blocked and `post` is retried. Fix it and check it clears.
+6. Make `pre` sleep 20, delete the gateway pod meanwhile: `post` must run after the restart.
+7. Only then try the real freeze. Keep a shell open in the pod to run
+   `fsfreeze -u /data` by hand, and run the post command once on an unfrozen filesystem: it must
+   exit 0.
+8. Restore the point into a new namespace and compare the data.
+
+To clear a run whose post hook can never succeed: thaw the application by hand, then delete its row
+with `DELETE FROM app_recovery_hook_runs WHERE namespace='NS';`.
+
+### Restore
+
+The target namespace is created by the restore and must not exist; nothing is ever replaced.
+Deployments and StatefulSets come back at **zero replicas** (the old count is in the
+`zyvor.dev/original-replicas` annotation) so a copy does not start talking to production
+endpoints; `"start_workloads": true` keeps the captured counts. Cluster IPs, node ports and
+external IPs are not carried over. Each PVC is filled from a pre-provisioned snapshot imported into
+the new namespace. A `201` means the objects were created, not that the PVCs have bound or the
+application works. A failure part way leaves the namespace as it is; retry into another name.

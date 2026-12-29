@@ -99,7 +99,7 @@ Expected fake inventory: 3 pools (`rbd-nvme-prod`, `cephfs-data0`, `.rgw.root`),
 
 ## Sign in from the CLI or API
 
-When authentication is on (the [container and Helm installs](https://github.com/zyvorai/zyvor-atlas/blob/main/README.md#install)), exchange the
+When authentication is on (the [container and Helm installs](https://github.com/zyvorai/zyvor-atlas/blob/main/docs/INSTALL.md)), exchange the
 admin password for a token. Set `ATLAS_ADMIN_PASSWORD` in your shell to that password first.
 
 ```bash

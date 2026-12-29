@@ -64,6 +64,14 @@ aws s3 cp model.bin s3://team-share/model.bin --sse-c AES256 --sse-c-key fileb:/
 - Directory markers (`a/b/`) have no content and are refused if a write asks to encrypt one.
 - `ListObjects`, `HeadObject` and ranges are in plaintext bytes.
 
+## With the gateway's other features
+
+- **Versioning:** each version keeps its own encryption. An SSE-C version needs the key it was
+  written with, and copying a version follows the copy rules above.
+- **Lifecycle** size filters and **event notifications** use the size of the content, not of the file.
+- **Direct reads and writes** carry the encrypted bytes; encryption happens in the gateway.
+- **RDMA** is declined for encrypted data (see [S3 over RDMA](NATIVE_S3.md#s3-over-rdma-protocol-only-no-transport)).
+
 ## What it protects, and what it does not
 
 It protects object **content at rest**: someone with a disk, a snapshot, a replica, a backup or a

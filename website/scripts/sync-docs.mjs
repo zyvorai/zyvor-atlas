@@ -56,6 +56,8 @@ const DOCS = [
   ['NATIVE_NFS.md', 'atlas-native', 'nfs', 5, 'NFS gateway'],
   ['NATIVE_SMB.md', 'atlas-native', 'smb', 6, 'SMB gateway'],
   ['NATIVE_S3.md', 'atlas-native', 's3', 7, 'S3 gateway'],
+  ['NATIVE_S3_SSE.md', 'atlas-native', 's3-encryption', 7, 'S3 encryption'],
+  ['NATIVE_S3_ACCESS.md', 'atlas-native', 's3-access', 7, 'S3 access policies'],
   ['NATIVE_CSI.md', 'atlas-native', 'csi', 8, 'CSI driver'],
   ['NATIVE_EDGE.md', 'atlas-native', 'edge', 9, 'Edge'],
   ['NATIVE_REPLICATION.md', 'atlas-native', 'replication', 10, 'Replication'],
