@@ -726,10 +726,7 @@ mod tests {
     }
 
     fn config(rules: Vec<dto::LifecycleRule>) -> S3Result<Lifecycle> {
-        Lifecycle::from_s3(dto::BucketLifecycleConfiguration {
-            rules,
-            ..Default::default()
-        })
+        Lifecycle::from_s3(dto::BucketLifecycleConfiguration { rules })
     }
 
     fn all() -> Option<dto::LifecycleRuleFilter> {
