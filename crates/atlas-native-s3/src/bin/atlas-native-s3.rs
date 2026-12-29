@@ -15,6 +15,7 @@ use atlas_native_fuse::{
 use atlas_native_s3::{
     config::{self, BucketSpec, CredentialSpec},
     service::Gateway,
+    sse::{KeyProvider, LocalKeys, Secured, Sse},
     store::Bucket,
 };
 use clap::Parser;
@@ -63,6 +64,13 @@ struct Args {
     tls_cert: Option<PathBuf>,
     #[arg(long, requires = "tls_cert")]
     tls_key: Option<PathBuf>,
+    /// Offer SSE-S3, with the keys in this file:
+    /// `{"active": "k1", "keys": {"k1": "<64 hex characters>"}}`. Off without it.
+    #[arg(long)]
+    sse_s3_key_file: Option<PathBuf>,
+    /// Offer SSE-C. Needs `--tls-cert`: customer keys are accepted over HTTPS only.
+    #[arg(long, requires = "tls_cert")]
+    sse_c: bool,
     /// Domain for virtual-hosted-style requests (`<bucket>.<domain>`); repeatable.
     #[arg(long)]
     domain: Vec<String>,
@@ -132,6 +140,32 @@ fn bucket(args: &Args, spec: &BucketSpec) -> Result<Bucket, String> {
     Ok(b)
 }
 
+fn sse(args: &Args) -> Result<Sse, String> {
+    let provider = args
+        .sse_s3_key_file
+        .as_ref()
+        .map(|p| {
+            LocalKeys::load(p)
+                .map(|k| Arc::new(k) as Arc<dyn KeyProvider>)
+                .map_err(|e| format!("SSE-S3 key file {}: {e}", p.display()))
+        })
+        .transpose()?;
+    Ok(Sse::new(provider, args.sse_c))
+}
+
+/// The log filter with SSE-C on: the HTTP libraries print request headers, the customer key
+/// among them, below `warn`, so whatever `RUST_LOG` asks of them is replaced.
+fn without_header_logs(filter: &str) -> String {
+    let quiet = ["s3s", "hyper", "h2"];
+    filter
+        .split(',')
+        .filter(|d| !quiet.iter().any(|q| d.trim().starts_with(q)))
+        .map(str::to_string)
+        .chain(quiet.iter().map(|q| format!("{q}=warn")))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 fn tls(args: &Args) -> Result<Option<TlsAcceptor>, String> {
     use rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
     let (Some(cert), Some(key)) = (&args.tls_cert, &args.tls_key) else {
@@ -185,7 +219,7 @@ async fn run(args: Args) -> Result<(), String> {
                 .collect::<Result<Vec<_>, _>>()
         })?
     };
-    let gateway = Gateway::new(buckets, Some(grants));
+    let gateway = Gateway::new(buckets, Some(grants)).with_sse(sse(&args)?);
     let service = {
         let mut b = S3ServiceBuilder::new(gateway.clone());
         b.set_auth(auth);
@@ -201,6 +235,8 @@ async fn run(args: Args) -> Result<(), String> {
     tracing::info!(
         listen = %args.listen,
         tls = acceptor.is_some(),
+        sse_s3 = args.sse_s3_key_file.is_some(),
+        sse_c = args.sse_c,
         buckets = specs.len(),
         "serving S3"
     );
@@ -241,7 +277,7 @@ async fn run(args: Args) -> Result<(), String> {
                     match acceptor.accept(socket).await {
                         Ok(stream) => {
                             let conn = http
-                                .serve_connection(TokioIo::new(stream), service)
+                                .serve_connection(TokioIo::new(stream), Secured(service))
                                 .into_owned();
                             let _ = watcher.watch(conn).await;
                         }
@@ -282,14 +318,17 @@ async fn run(args: Args) -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
-    atlas_native_fuse::logging::init(
-        "atlas_native_s3=info,atlas_native_fuse=info,s3s=warn",
-        std::io::stderr,
-    );
+    const LOG: &str = "atlas_native_s3=info,atlas_native_fuse=info,s3s=warn";
+    let args = Args::parse();
+    if args.sse_c {
+        let filter = std::env::var("RUST_LOG").unwrap_or_else(|_| LOG.into());
+        // No other thread runs yet.
+        std::env::set_var("RUST_LOG", without_header_logs(&filter));
+    }
+    atlas_native_fuse::logging::init(LOG, std::io::stderr);
     // reqwest's rustls backend can't pick between ring and aws-lc-rs when both are compiled in.
     #[allow(deprecated)] // rustls 0.23.48: ring provider has no post-quantum kx
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let args = Args::parse();
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -306,5 +345,18 @@ fn main() -> ExitCode {
             eprintln!("atlas-native-s3: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sse_c_silences_the_libraries_that_log_headers() {
+        assert_eq!(
+            without_header_logs("debug,s3s::ops=trace,hyper_util=debug,atlas_native_s3=debug"),
+            "debug,atlas_native_s3=debug,s3s=warn,hyper=warn,h2=warn"
+        );
     }
 }

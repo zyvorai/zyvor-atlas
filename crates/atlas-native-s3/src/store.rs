@@ -26,7 +26,13 @@ use atlas_native_fuse::ops::{Errno, Ops, Renamed, HIDDEN_PREFIX};
 use s3s::crypto::{Checksum, Md5};
 use serde::{Deserialize, Serialize};
 
-use crate::tagging::{self, Tags, TAGS_XATTR};
+use crate::{
+    sse::{
+        format::{plain_len, PART_PREFIX},
+        Record, Sse, SseError, UploadRecord,
+    },
+    tagging::{self, Tags, TAGS_XATTR},
+};
 
 /// Names starting with this are the gateway's (and the FUSE client's) own: never valid in a key,
 /// never listed.
@@ -86,6 +92,8 @@ pub enum StoreError {
     ConditionalUnsupported,
     #[error("not every metadata node is known to support conditional writes yet")]
     ConditionalUnavailable,
+    #[error(transparent)]
+    Sse(#[from] SseError),
     #[error("filesystem error (errno {0})")]
     Io(Errno),
 }
@@ -194,6 +202,9 @@ struct ObjectMeta {
     etag: String,
     size: u64,
     mtime_ns: i64,
+    /// Present when the content is encrypted; `size` above is then the ciphertext's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sse: Option<Record>,
     #[serde(flatten)]
     headers: Headers,
 }
@@ -205,6 +216,9 @@ struct UploadMeta {
     initiated_ns: i64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     tags: Tags,
+    /// Present when the parts are encrypted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sse: Option<UploadRecord>,
     #[serde(flatten)]
     headers: Headers,
 }
@@ -243,6 +257,8 @@ pub struct ObjectSpec {
     pub headers: Headers,
     pub tags: Tags,
     pub condition: Condition,
+    /// Set when the bytes written are an encrypted object.
+    pub sse: Option<Record>,
 }
 
 #[derive(Debug, Clone)]
@@ -252,6 +268,20 @@ pub struct Object {
     pub mtime_ns: i64,
     pub etag: String,
     pub headers: Headers,
+    /// What the gateway recorded of the content's encryption.
+    pub sse: Option<Record>,
+    /// Whether the recorded metadata describes the file as it is now.
+    pub recorded: bool,
+}
+
+impl Object {
+    /// The content's length: the plaintext's for an encrypted object the gateway recorded.
+    pub fn content_len(&self) -> u64 {
+        match self.sse {
+            Some(r) if self.recorded => r.size,
+            _ => self.size,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -655,6 +685,7 @@ impl Bucket {
                     etag: EMPTY_ETAG.into(),
                     size: 0,
                     mtime_ns: a.mtime_ns,
+                    sse: None,
                     headers: spec.headers.clone(),
                 };
                 let bytes = serde_json::to_vec(&meta).map_err(|_| StoreError::Io(libc::EINVAL))?;
@@ -724,6 +755,11 @@ impl Bucket {
         Ok(())
     }
 
+    /// Overwrites the start of `w`'s file, which [`Writer`] has already written past.
+    pub(crate) fn rewrite_start(&self, w: &Writer, data: &[u8]) -> Result<(), StoreError> {
+        self.ops.write(w.ino, 0, data).map(|_| ()).map_err(io)
+    }
+
     /// Removes a temporary file that will not be committed.
     pub fn discard(&self, w: Writer) {
         let _ = self.ops.flush(w.ino);
@@ -771,8 +807,9 @@ impl Bucket {
             headers,
             tags,
             condition,
+            sse,
         } = spec;
-        self.finish(w, expected_md5, etag, headers, |parent, tmp, ino| {
+        self.finish(w, expected_md5, etag, headers, sse, |parent, tmp, ino| {
             if !tags.is_empty() {
                 self.set_meta(ino, TAGS_XATTR, &tags)?;
             }
@@ -788,6 +825,7 @@ impl Bucket {
         expected_md5: Option<[u8; 16]>,
         etag: Option<String>,
         headers: Headers,
+        sse: Option<Record>,
         publish: impl FnOnce(u64, &str, u64) -> Result<(), StoreError>,
     ) -> Result<Object, StoreError> {
         let Writer {
@@ -805,6 +843,7 @@ impl Bucket {
                 etag: etag.clone(),
                 size: a.size,
                 mtime_ns: a.mtime_ns,
+                sse,
                 headers: headers.clone(),
             };
             self.set_meta(ino, META_XATTR, &meta)?;
@@ -815,6 +854,8 @@ impl Bucket {
                 mtime_ns: a.mtime_ns,
                 etag,
                 headers,
+                sse,
+                recorded: true,
             })
         })();
         match &result {
@@ -942,11 +983,19 @@ impl Bucket {
         self.writable()?;
         let mut o = self.head(key)?;
         self.refuse_if_retained(o.ino)?;
+        // Recording a copied encrypted file as plaintext would serve its ciphertext.
+        if o.sse.is_none() && self.is_sealed(&o)? {
+            return Err(StoreError::Conflict(
+                "the file holds an encrypted object the gateway did not write; copy it to a new key"
+                    .into(),
+            ));
+        }
         let a = self.ops.getattr(o.ino).map_err(io)?;
         let meta = ObjectMeta {
             etag: o.etag.clone(),
             size: if a.kind == NodeType::Dir { 0 } else { a.size },
             mtime_ns: a.mtime_ns,
+            sse: o.sse,
             headers: headers.clone(),
         };
         self.set_meta(o.ino, META_XATTR, &meta)?;
@@ -1143,6 +1192,7 @@ impl Bucket {
         key: &str,
         headers: Headers,
         tags: Tags,
+        sse: Option<UploadRecord>,
     ) -> Result<String, StoreError> {
         self.writable()?;
         if parse_key(key)?.name.is_none() {
@@ -1160,10 +1210,16 @@ impl Bucket {
             key: key.to_string(),
             initiated_ns: a.ctime_ns,
             tags,
+            sse,
             headers,
         };
         self.set_meta(a.ino, UPLOAD_XATTR, &meta)?;
         Ok(id)
+    }
+
+    /// How the parts of upload `id` are encrypted, if they are.
+    pub fn upload_sse(&self, id: &str, key: &str) -> Result<Option<UploadRecord>, StoreError> {
+        Ok(self.upload_dir(id, key)?.1.sse)
     }
 
     /// A writer for part `number` of upload `id`.
@@ -1183,20 +1239,22 @@ impl Bucket {
         w: Writer,
         number: i32,
         expected_md5: Option<[u8; 16]>,
+        etag: Option<String>,
     ) -> Result<String, StoreError> {
         let name = format!("{number:05}");
         let o = self.finish(
             w,
             expected_md5,
-            None,
+            etag,
             Headers::default(),
+            None,
             |parent, tmp, _| self.rename_over(parent, tmp, &name),
         )?;
         Ok(o.etag)
     }
 
     pub fn list_parts(&self, id: &str, key: &str) -> Result<Vec<Part>, StoreError> {
-        let (dir, _) = self.upload_dir(id, key)?;
+        let (dir, upload) = self.upload_dir(id, key)?;
         let mut parts = Vec::new();
         for e in self.ops.readdir(dir).map_err(io)? {
             let Ok(number) = e.name.parse::<i32>() else {
@@ -1211,9 +1269,16 @@ impl Bucket {
                 Err(e) => return Err(io(e)),
             };
             let o = self.object(&a)?;
+            // Encrypted parts are listed by their content's length.
+            let size = match upload.sse {
+                Some(_) => (o.size.checked_sub(PART_PREFIX as u64))
+                    .and_then(plain_len)
+                    .ok_or_else(|| StoreError::InvalidPart("a part is not encrypted".into()))?,
+                None => o.size,
+            };
             parts.push(Part {
                 number,
-                size: o.size,
+                size,
                 mtime_ns: o.mtime_ns,
                 etag: o.etag,
             });
@@ -1242,6 +1307,7 @@ impl Bucket {
         key: &str,
         parts: &[(i32, String)],
         condition: Condition,
+        sse: &Sse,
     ) -> Result<Object, StoreError> {
         self.writable()?;
         let (dir, upload) = self.upload_dir(id, key)?;
@@ -1281,23 +1347,32 @@ impl Bucket {
                 .lookup(dir, &format!("{number:05}"))?
                 .ok_or_else(|| StoreError::InvalidPart(format!("part {number} was not uploaded")))?
                 .ino;
-            sources.push((ino, part.size));
+            // The file's length, which is more than the content's when it is encrypted.
+            let size = self.ops.getattr(ino).map_err(io)?.size;
+            sources.push((ino, size));
         }
         let etag = format!("{}-{}", hex(&Md5::checksum(&digests)), parts.len());
-        let spec = ObjectSpec {
+        let mut spec = ObjectSpec {
             headers: upload.headers,
             tags: upload.tags,
             condition,
+            sse: None,
         };
         let (parent, name) = self
             .prepare_put(key, &spec)?
             .ok_or_else(|| StoreError::InvalidKey("not an object key".into()))?;
         let mut w = self.writer(parent)?;
-        for (ino, size) in sources {
-            if let Err(e) = self.copy_from(self, ino, 0, size, &mut w) {
-                self.discard(w);
-                return Err(e);
-            }
+        let written = match &upload.sse {
+            Some(u) => self
+                .assemble_sealed(u, sse, &sources, &mut w)
+                .map(|r| spec.sse = Some(r)),
+            None => sources
+                .into_iter()
+                .try_for_each(|(ino, size)| self.copy_from(self, ino, 0, size, &mut w)),
+        };
+        if let Err(e) = written {
+            self.discard(w);
+            return Err(e);
         }
         let object = self.commit(w, &name, None, Some(etag), spec)?;
         self.remove_upload(dir, id);
@@ -1350,6 +1425,10 @@ impl Bucket {
 
 /// The object that file (or marker directory) `a` is, given its recorded metadata.
 fn object_from(a: &Attr, meta: Option<ObjectMeta>) -> Object {
+    let sse = meta.as_ref().and_then(|m| m.sse);
+    let recorded = meta
+        .as_ref()
+        .is_some_and(|m| a.kind == NodeType::Dir || (m.size == a.size && m.mtime_ns == a.mtime_ns));
     let (etag, headers) = match meta {
         Some(m) if a.kind == NodeType::Dir => (EMPTY_ETAG.to_string(), m.headers),
         Some(m) if m.size == a.size && m.mtime_ns == a.mtime_ns => (m.etag, m.headers),
@@ -1362,6 +1441,8 @@ fn object_from(a: &Attr, meta: Option<ObjectMeta>) -> Object {
         mtime_ns: a.mtime_ns,
         etag,
         headers,
+        sse,
+        recorded,
     }
 }
 

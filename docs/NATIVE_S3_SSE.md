@@ -1,0 +1,151 @@
+<!-- Copyright (c) 2026 ZyvorAI Labs Private Limited. -->
+<!-- SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0 -->
+# Server-side encryption in the S3 gateway
+
+The [S3 gateway](NATIVE_S3.md) can encrypt objects before it stores them: **SSE-S3**, under keys
+the operator configures, and **SSE-C**, under a key the client sends with each request. Both are
+off by default. Without them, objects are stored as before.
+
+> **Mounts and NFS see ciphertext.** An encrypted object is an encrypted file. FUSE, CSI and NFS
+> clients, snapshots and replicas all get the encrypted bytes; only the gateway decrypts. Do not
+> encrypt objects that something needs to read as files.
+
+## Turn it on
+
+SSE-S3 needs a key file:
+
+```sh
+printf '{"active":"k1","keys":{"k1":"%s"}}\n' "$(openssl rand -hex 32)" > sse-keys.json
+chmod 600 sse-keys.json
+atlas-native-s3 ... --sse-s3-key-file sse-keys.json
+```
+
+SSE-C needs the gateway to terminate TLS itself:
+
+```sh
+atlas-native-s3 ... --sse-c --tls-cert tls.crt --tls-key tls.key
+```
+
+A request with customer-key headers over plain HTTP is refused (`400 InvalidRequest`). Forwarding
+headers are not trusted, so TLS that ends at a proxy or ingress does not count. A client that sends
+such a request has already sent its key in the clear: treat that key as exposed.
+
+The Helm chart has no values for these flags yet.
+
+**Before turning either on, upgrade every gateway replica of the bucket.** A gateway from before
+this feature serves an encrypted object's ciphertext as its content, and completes an encrypted
+multipart upload wrongly. For the same reason, do not downgrade a gateway once a bucket holds
+encrypted objects. A gateway that has the feature but not the keys refuses them
+(`403 InvalidObjectState`).
+
+## Use it
+
+```sh
+aws s3 cp model.bin s3://team-share/model.bin --sse AES256
+aws s3 cp model.bin s3://team-share/model.bin --sse-c AES256 --sse-c-key fileb://my.key
+```
+
+| Request | With the header | Without |
+|---|---|---|
+| `PutObject`, `CreateMultipartUpload` | Encrypted | Stored in the clear: there is no bucket default |
+| `GetObject`, `HeadObject` | SSE-C: required | SSE-S3: decrypted |
+| `UploadPart`, `UploadPartCopy` | SSE-C: the upload's key, required | SSE-S3 follows the upload |
+| `CompleteMultipartUpload` | SSE-C: optional, checked if sent | |
+| `CopyObject` of an encrypted object | Stored as asked | SSE-S3 if the gateway offers it, else refused |
+
+- A request for encryption the gateway does not offer, or for SSE-KMS, is `501 NotImplemented`. It
+  is never stored in the clear instead.
+- A copy of an encrypted object is never stored in the clear. `UploadPartCopy` from an encrypted
+  object into an unencrypted upload is refused.
+- A copy of an object onto itself may change its metadata, not its encryption (`409`). An SSE-C
+  object cannot be copied onto itself at all: copy it to a new key to rotate its key.
+- A wrong SSE-C key is `403 AccessDenied`; a missing one is `400 InvalidRequest`.
+- ETags: an SSE-S3 object's is the MD5 of its content, as in AWS; an SSE-C object's is not.
+- Directory markers (`a/b/`) have no content and are refused if a write asks to encrypt one.
+- `ListObjects`, `HeadObject` and ranges are in plaintext bytes.
+
+## What it protects, and what it does not
+
+It protects object **content at rest**: someone with a disk, a snapshot, a replica, a backup or a
+mount of the filesystem, but not the key, reads nothing. It detects changed, truncated, extended or
+reassembled ciphertext, and refuses it.
+
+It does not protect:
+
+- **Names and metadata.** Keys (paths), `Content-Type`, `x-amz-meta-*`, tags, sizes, and an SSE-S3
+  object's ETag (the MD5 of its content, which lets a reader of the filesystem confirm a guess) are
+  stored in the clear.
+- **Against someone who can write the filesystem.** They can delete an object, replace it with a
+  plaintext file of their own, or exchange it for another object (a whole file is not bound to its
+  name, so renames keep working). While an SSE-C multipart upload is in progress, its directory
+  also holds the key that authenticates the finished header: with that, parts could later be
+  dropped or reordered. It does not decrypt anything.
+- **Against the gateway.** It sees plaintext and keys. So does anyone who can read its memory.
+- **In transit** to the cluster: that is the cluster's TLS.
+
+## Mounts, NFS and copies of files
+
+The files are safe to move around, and the gateway does not mistake ciphertext for content:
+
+| Done through a mount or NFS | S3 sees |
+|---|---|
+| Rename or move | The object, under the new key |
+| Copy, with or without extended attributes | The same encrypted object: each file carries its header |
+| Change, append to or truncate the file | `403 InvalidObjectState`. Delete or upload it again |
+| A copy that was cut short | `403 InvalidObjectState` |
+
+In listings, a copy made without extended attributes shows the file's size (larger than the
+content) until it is uploaded again; `GetObject` and `HeadObject` give the right one. A file the
+gateway did not write is treated as encrypted when it starts with the 16-byte marker below.
+
+## Format
+
+```
+object = header | stream ...          one stream per part, one for a single PUT
+header = "\x89ATLAS-SSE\r\n\x1a\n\x00\x01" | u32 length | u8 mode | u8 n | key id (n)
+       | u16 m | wrapped data key (m) | u32 parts | parts * (16-byte salt, u64 length)
+       | HMAC-SHA256
+stream = segments of 64 KiB of plaintext, each AES-256-GCM with a 16-byte tag
+```
+
+Integers are big-endian. The cipher, HKDF and HMAC are [`ring`](https://github.com/briansmith/ring)'s;
+there is no cryptography of Atlas's own, only this framing.
+
+- Every object, and every multipart upload, gets a random 256-bit **data key**. SSE-S3 wraps it
+  with the active key of the key provider (AES-256-GCM, random nonce, bound to the key id). SSE-C
+  wraps it with a key derived from the client's key and a random salt (HKDF-SHA256). The client's
+  key is not stored, nor any hash of it.
+- Every stream has a random salt, and its key is HKDF of the data key and salt. A part uploaded
+  again therefore never reuses a key and nonce.
+- A segment's nonce is its index and whether it is the last, so segments cannot be reordered and a
+  stream cannot be cut or continued.
+- The header's MAC key is derived from the data key. It fixes the order and lengths of the streams.
+- A part file in an upload is `"\x89ASPART\x01" | salt | segments`. Completion writes the header
+  and copies the segments without decrypting them.
+
+A file costs 16 bytes per 64 KiB, plus the header.
+
+## Keys
+
+`KeyProvider` (`crates/atlas-native-s3/src/sse/keys.rs`) wraps and unwraps data keys and nothing
+else. The one implementation reads a local file; it suits development and single-operator installs.
+There is **no KMS or Vault provider yet**. Vault Transit fits the interface (`wrap` and `unwrap` map
+to its `encrypt` and `decrypt`) but is not implemented.
+
+- To rotate, add a key to `keys`, make it `active`, and restart every replica with the same file.
+  Keep old keys: objects they wrapped cannot be read without them, and nothing re-wraps objects
+  (copying an object to a new key does).
+- **Losing the key file loses the objects.** Back it up apart from the data, not in the filesystem
+  it protects.
+- One key wraps at most about 2^32 objects safely; rotate long before that.
+
+The gateway never logs keys. With `--sse-c` it also holds `s3s`, `hyper` and `h2` logging at `warn`
+whatever `RUST_LOG` says, because their finer levels can print request headers.
+
+## Verification
+
+Unit tests (`src/sse/`) cover every segment boundary, a flipped bit at every header byte, truncation,
+extension and reordering. Integration tests (`tests/sse.rs`) run against an in-process cluster:
+ranges, multipart and copies in both modes, refusals, and files tampered with through the filesystem
+client. TLS there is simulated by marking the connection as the binary does; the flags and real TLS
+are not covered by these tests. Not tested: AWS SDKs, the Helm chart, a lab cluster, performance.

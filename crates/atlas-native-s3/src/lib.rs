@@ -8,5 +8,6 @@
 pub mod checksum;
 pub mod config;
 pub mod service;
+pub mod sse;
 pub mod store;
 pub mod tagging;

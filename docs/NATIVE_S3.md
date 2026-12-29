@@ -128,9 +128,12 @@ configured) stops the new pod at startup, and the rollout keeps the old pods ser
   are refused.
 
 Everything else (bucket creation and deletion, versioning, bucket-level object lock configuration, legal hold, lifecycle rules, bucket
-policies and ACLs, bucket tagging, conditional deletes, server-side encryption, notifications, website
-hosting) returns `NotImplemented`. Buckets are added and removed in the gateway's bucket list, not
+policies and ACLs, bucket tagging, conditional deletes, SSE-KMS and default bucket encryption,
+notifications, website hosting) returns `NotImplemented`. Buckets are added and removed in the gateway's bucket list, not
 over S3.
+
+**Server-side encryption** (SSE-S3 and SSE-C) is available and off by default. Encrypted objects
+are ciphertext to mounts and NFS. See [`NATIVE_S3_SSE.md`](NATIVE_S3_SSE.md).
 
 ## Conditional writes
 

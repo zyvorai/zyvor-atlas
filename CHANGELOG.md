@@ -9,6 +9,13 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Added (S3 gateway: server-side encryption)
+
+- SSE-S3 (`--sse-s3-key-file`) and SSE-C (`--sse-c`, over the gateway's own TLS only), both off by default:
+  [`docs/NATIVE_S3_SSE.md`](docs/NATIVE_S3_SSE.md). Encrypted objects are ciphertext to FUSE and NFS clients. Upgrade
+  every gateway replica before turning either on: an older gateway serves the ciphertext.
+- A write that asks for encryption the gateway does not offer is now refused (`501`); it was stored in the clear.
+
 ### Fixed (volume names, expand auditing, snapshot images)
 
 - Discovery no longer renames an RBD volume to its image name: the name it was created under is kept.

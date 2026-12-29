@@ -930,9 +930,11 @@ dependencies = [
  "clap",
  "futures-util",
  "http",
+ "hyper",
  "hyper-util",
  "libc",
  "reqwest 0.13.5",
+ "ring",
  "rustls",
  "s3s",
  "serde",
@@ -944,6 +946,7 @@ dependencies = [
  "tokio-rustls",
  "tracing",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
