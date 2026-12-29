@@ -72,6 +72,20 @@ node:
   storeCacheBytes: 67108864
   # glibc malloc arenas (MALLOC_ARENA_MAX); 0 leaves glibc's default (8 per core).
   mallocArenaMax: 0
+  # Offer RDMA to clients on the data port (ATLAS_NATIVE_RDMA=1), e.g. for s3.rdma. Plaintext,
+  # so refused with tls.enabled. Needs a node image built with `--features rdma` (the published
+  # one is not), the RDMA device in the pod and enough locked memory (docs/NATIVE_S3.md).
+  rdma: false
+
+# The secret behind write grants (`grant_key_file`, docs/NATIVE_FS.md, "Direct writes"), needed
+# for s3.directWrites. With a key, the data nodes refuse every write that carries no grant signed
+# with it. Enabling or changing it rolls the pods, and writes can fail until every pod has the
+# same key: do it in a maintenance window.
+grantKey:
+  enabled: false
+  # Secret with key `grant-key` (at least 16 bytes). Empty: the chart creates "<fullname>-grant"
+  # with a random key that is kept across upgrades.
+  existingSecret: ""
 
 # Move extents nobody has written or read for coldAfterSecs to object storage, freeing their
 # space on the data nodes (docs/NATIVE_NODE.md, "Tiering").
@@ -350,6 +364,23 @@ s3:
   # Secret with tls.crt and tls.key: serve HTTPS instead of HTTP.
   tls:
     existingSecret: ""
+  # Read and write object data straight from and to the data nodes instead of through the
+  # metadata leader (docs/NATIVE_S3.md, "Direct reads and writes"). Both off by default. The
+  # gateway pods need to reach the node pods on TCP 7481, and get data-node access that is not
+  # limited to the filesystems in `buckets`.
+  directReads: false
+  # Also needs grantKey.enabled or grantKey.existingSecret.
+  directWrites: false
+  # With tls.enabled: a Secret with ca.crt, tls.crt and tls.key, a client certificate signed by
+  # the cluster CA for the gateways' data-node connections. Don't reuse the nodes' own Secret.
+  dataNodeTls:
+    existingSecret: ""
+  # RDMA to the data nodes for the direct paths, falling back to TCP. Needs node.rdma, an image
+  # built with `--features rdma` (the published one is not), no tls.enabled, an RDMA device in
+  # the pod (request it in s3.resources) and locked memory (docs/NATIVE_S3.md).
+  rdma:
+    enabled: false
+    gidIndex: 1
   # Domains for virtual-hosted-style addressing (<bucket>.<domain>); path style always works.
   domains: []
   service:

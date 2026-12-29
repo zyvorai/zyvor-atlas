@@ -11,7 +11,7 @@ use atlas_native::{RdmaConfig, TlsIdentity};
 use atlas_native_fuse::{
     client::{read_identity_files, Client, ClientConfig},
     direct_write::DirectWrites,
-    ops::{DirectReads, Ops, OpsConfig},
+    ops::{rdma_config, DirectReads, Ops, OpsConfig},
 };
 use clap::Parser;
 
@@ -136,30 +136,13 @@ fn read(path: &Option<PathBuf>, what: &str) -> Result<Option<Vec<u8>>, String> {
         .transpose()
 }
 
-/// The RDMA settings for `--rdma`, or why they cannot be had. Pure apart from asking whether
-/// this build carries the verbs transport, so the refusals are tested on any OS.
-fn rdma_config(args: &Args, tls_identity: bool) -> Result<Option<RdmaConfig>, String> {
-    if !args.rdma {
-        return Ok(None);
-    }
-    if !(args.direct_reads || args.direct_writes) {
-        return Err("--rdma only applies with --direct-reads and/or --direct-writes".into());
-    }
-    if tls_identity {
-        return Err(
-            "--rdma cannot be combined with a client certificate (--ca-file and --identity-file): \
-             RDMA is plaintext, so it would silently drop the TLS to the data nodes"
-                .into(),
-        );
-    }
-    let transport = atlas_native::rdma_link::verbs_transport().ok_or(
-        "--rdma needs a build with `--features rdma` on Linux (libibverbs); this build has none",
-    )?;
-    // Memlock warnings and ENOMEM explanations reach the log once each.
-    let cfg = RdmaConfig::new(transport, args.rdma_gid_index)
-        .with_diagnostic_sink(|m| tracing::warn!(target: "atlas_native_fuse::rdma", "{m}"));
-    cfg.warn_if_memlock_low();
-    Ok(Some(cfg))
+fn rdma(args: &Args, tls_identity: bool) -> Result<Option<RdmaConfig>, String> {
+    rdma_config(
+        args.rdma,
+        args.direct_reads || args.direct_writes,
+        tls_identity,
+        args.rdma_gid_index,
+    )
 }
 
 fn ops(args: &Args) -> Result<Ops, String> {
@@ -180,7 +163,7 @@ fn ops(args: &Args) -> Result<Ops, String> {
     } else {
         None
     };
-    let rdma = rdma_config(args, identity.is_some())?;
+    let rdma = rdma(args, identity.is_some())?;
     let direct_reads = args.direct_reads.then(|| DirectReads {
         identity: identity.clone(),
         timeout: cfg.request_timeout,
@@ -312,27 +295,25 @@ mod tests {
 
     #[test]
     fn rdma_is_off_unless_asked_for() {
-        assert!(rdma_config(&args(&["--direct-reads"]), false)
-            .unwrap()
-            .is_none());
+        assert!(rdma(&args(&["--direct-reads"]), false).unwrap().is_none());
     }
 
     #[test]
     fn rdma_with_a_tls_identity_is_a_configuration_error() {
-        let e = rdma_config(&args(&["--direct-reads", "--rdma"]), true).unwrap_err();
+        let e = rdma(&args(&["--direct-reads", "--rdma"]), true).unwrap_err();
         assert!(e.contains("plaintext") && e.contains("TLS"), "{e}");
     }
 
     #[test]
     fn rdma_needs_a_direct_path() {
-        let e = rdma_config(&args(&["--rdma"]), false).unwrap_err();
+        let e = rdma(&args(&["--rdma"]), false).unwrap_err();
         assert!(e.contains("--direct-reads"), "{e}");
     }
 
     #[cfg(not(all(feature = "rdma", target_os = "linux")))]
     #[test]
     fn rdma_without_the_feature_says_so() {
-        let e = rdma_config(&args(&["--direct-writes", "--rdma"]), false).unwrap_err();
+        let e = rdma(&args(&["--direct-writes", "--rdma"]), false).unwrap_err();
         assert!(e.contains("--features rdma"), "{e}");
     }
 }

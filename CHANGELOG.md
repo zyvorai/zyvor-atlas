@@ -15,6 +15,15 @@ before `0.2.0` were not tracked here — see `git log` for that history.
   stored as an empty object or part, replacing any object at the key, unless it also carried a checksum of the
   data. It is now refused (`501`, `x-amz-rdma-reply: 501`) and nothing is stored.
 
+### Added (S3 gateway direct reads and writes)
+
+- `atlas-native-s3 --direct-reads`, `--direct-writes` and `--rdma` (a `rdma` cargo feature), off by
+  default, so object data can move between the gateway and the data nodes without passing through
+  the metadata leader. Chart: `s3.directReads`, `s3.directWrites`, `s3.rdma`, `s3.dataNodeTls`,
+  `node.rdma` and `grantKey`. See `docs/NATIVE_S3.md`.
+- Direct commits sample no entropy, so ransomware assessment sees less of what is written this way.
+- Not measured, not run on a cluster, and not tried on RDMA hardware.
+
 ### Fixed (volume names, expand auditing, snapshot images)
 
 - Discovery no longer renames an RBD volume to its image name: the name it was created under is kept.

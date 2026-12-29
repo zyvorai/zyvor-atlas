@@ -85,6 +85,12 @@ spec:
             - { name: ATLAS_NATIVE_FAILURE_RESTARTS, value: {{ .Values.node.failureRestarts | int | quote }} }
             - { name: ATLAS_NATIVE_FAILURE_WINDOW_SECS, value: {{ .Values.node.failureWindowSecs | int | quote }} }
             - { name: ATLAS_NATIVE_DEVICE_FAILURE_RESTART, value: {{ .Values.node.deviceFailureRestart | quote }} }
+            {{- if .Values.node.rdma }}
+            {{- if .Values.tls.enabled }}
+            {{- fail "node.rdma cannot be combined with tls.enabled: RDMA is plaintext" }}
+            {{- end }}
+            - { name: ATLAS_NATIVE_RDMA, value: "1" }
+            {{- end }}
             {{- with .Values.node.mallocArenaMax }}
             - { name: MALLOC_ARENA_MAX, value: {{ . | quote }} }
             {{- end }}
@@ -121,6 +127,9 @@ spec:
             - { name: state, mountPath: /var/lib/atlas-native }
             - { name: config, mountPath: /etc/atlas-native/node.json, subPath: node.json, readOnly: true }
             - { name: api-token, mountPath: /etc/atlas-native/api, readOnly: true }
+            {{- if include "atlas-native.grantKeyEnabled" . }}
+            - { name: grant-key, mountPath: /etc/atlas-native/grant, readOnly: true }
+            {{- end }}
             {{- if include "atlas-native.scopedEnabled" . }}
             - { name: api-tokens, mountPath: /etc/atlas-native/tokens, readOnly: true }
             - { name: api-token-keys, mountPath: /etc/atlas-native/token-keys, readOnly: true }
@@ -139,6 +148,12 @@ spec:
           configMap: { name: {{ $full }}-config }
         - name: api-token
           secret: { secretName: {{ include "atlas-native.tokenSecret" . }} }
+        {{- if include "atlas-native.grantKeyEnabled" . }}
+        - name: grant-key
+          secret:
+            secretName: {{ include "atlas-native.grantKeySecret" . }}
+            items: [{ key: grant-key, path: grant-key }]
+        {{- end }}
         {{- if include "atlas-native.scopedEnabled" . }}
         - name: api-tokens
           configMap: { name: {{ $full }}-api-tokens }
