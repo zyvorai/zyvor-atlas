@@ -13,7 +13,12 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 - A `PutObject` or `UploadPart` carrying `x-amz-rdma-token` (an empty body; the data was to move over RDMA) was
   stored as an empty object or part, replacing any object at the key, unless it also carried a checksum of the
-  data. It is now refused (`501`, `x-amz-rdma-reply: 501`) and nothing is stored.
+  data. It is now refused (`501`, `x-amz-rdma-reply: 501`) and nothing is stored. A `GetObject` with a token is served over HTTP and marked the same way.
+
+### Added (native S3: transport-independent half of S3 over RDMA)
+
+- Negotiation, a transfer trait, and GET, ranged GET and checksummed PUT over it. **There is no RDMA transport**, so
+  the gateway always declines; only the tests' in-memory fake moves data. See `docs/NATIVE_S3.md`.
 
 ### Added (S3 gateway direct reads and writes)
 
@@ -29,6 +34,41 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 - `scripts/s3bench.py` measures the S3 gateway's PUT and GET throughput, latency and CPU seconds per GiB on a
   throwaway local cluster, and compares gateway argument sets side by side (`docs/NATIVE_HWBENCH.md`). Its
   results from one shared host are not performance claims.
+
+### Added (atlas-native S3 event notifications)
+
+- The S3 gateway can POST signed S3-style event records to webhooks when objects are created or
+  removed through S3 (`--notifications-file`, chart `s3.notifications.existingSecret`; off by
+  default). Destinations come only from that file. Delivery is best effort: queued events are lost
+  on a crash. See `docs/NATIVE_S3.md`.
+
+### Added (S3 lifecycle rules)
+
+- The atlas-native S3 gateway takes `Put`/`Get`/`DeleteBucketLifecycle`: expiry by age or date with
+  prefix, tag and size filters, and aborting incomplete multipart uploads. Current objects only;
+  transitions are refused.
+- The pass that applies the rules is **off by default** (`--lifecycle-interval-secs`, with
+  `--lifecycle-dry-run`). It never removes retention-locked objects.
+- New metadata command `UnlinkIf` (`POST /v1/fs/{fs}/unlink-if`, capability bit 256). Upgrade every
+  metadata node before enabling the pass. As with other new commands, a metadata log that holds one
+  cannot be replayed by an older release.
+
+### Added (S3 gateway: server-side encryption)
+
+- SSE-S3 (`--sse-s3-key-file`) and SSE-C (`--sse-c`, over the gateway's own TLS only), both off by default:
+  [`docs/NATIVE_S3_SSE.md`](docs/NATIVE_S3_SSE.md). Encrypted objects are ciphertext to FUSE and NFS clients. Upgrade
+  every gateway replica before turning either on: an older gateway serves the ciphertext.
+- A write that asks for encryption the gateway does not offer is now refused (`501`); it was stored in the clear.
+
+### Added (atlas-native S3: policies, temporary credentials, audit log)
+
+- `atlas-native-s3 --iam-file` sets IAM-style policies per access key and per bucket. They only
+  narrow the existing grants; without the flag nothing changes. See `docs/NATIVE_S3_ACCESS.md`.
+- `AssumeRoleWithWebIdentity` at `POST /` exchanges an OIDC token for temporary credentials
+  (`oidc` in the IAM file, `--sts-key-file`).
+- `--audit-log` writes one JSON record per request.
+- Not in the Helm chart yet. Tested in-process only; not against a real identity provider or an AWS
+  SDK.
 
 ### Fixed (volume names, expand auditing, snapshot images)
 

@@ -26,17 +26,23 @@ use atlas_native_fuse::ops::{Errno, Ops, Renamed, HIDDEN_PREFIX};
 use s3s::crypto::{Checksum, Md5};
 use serde::{Deserialize, Serialize};
 
-use crate::tagging::{self, Tags, TAGS_XATTR};
+use crate::{
+    object_lock::{LockRequest, RETAIN_XATTR},
+    sse::{
+        format::{plain_len, PART_PREFIX},
+        Record, Sse, SseError, UploadRecord,
+    },
+    tagging::{self, Tags, TAGS_XATTR},
+    versioning::Versioning,
+};
 
 /// Names starting with this are the gateway's (and the FUSE client's) own: never valid in a key,
 /// never listed.
 pub const RESERVED_PREFIX: &str = ".atlas_";
-const TEMP_PREFIX: &str = ".atlas_s3_tmp_";
+pub(crate) const TEMP_PREFIX: &str = ".atlas_s3_tmp_";
 const UPLOADS_DIR: &str = ".atlas_s3_uploads";
-const META_XATTR: &str = "user.atlas.s3";
+pub(crate) const META_XATTR: &str = "user.atlas.s3";
 const UPLOAD_XATTR: &str = "user.atlas.s3.upload";
-/// On an object: Unix seconds until which it is retention-locked (decimal, compliance mode).
-const RETAIN_XATTR: &str = "user.atlas.s3.retain";
 /// On the root: when the gateway first served the bucket (decimal ns since the epoch).
 const CREATED_XATTR: &str = "user.atlas.s3.created";
 pub const MAX_KEY_BYTES: usize = 1024;
@@ -47,7 +53,7 @@ pub const CHUNK: usize = 4 << 20;
 /// Object attributes fetched at once for a listing page.
 const LIST_PARALLELISM: usize = 8;
 /// Times a write is judged again after its key changed between the judgement and the publish.
-const PUBLISH_ATTEMPTS: usize = 16;
+pub(crate) const PUBLISH_ATTEMPTS: usize = 16;
 
 const _: () = assert!(HIDDEN_PREFIX.len() > RESERVED_PREFIX.len());
 
@@ -57,6 +63,15 @@ pub enum StoreError {
     NoSuchKey,
     #[error("no such upload")]
     NoSuchUpload,
+    #[error("no such version")]
+    NoSuchVersion,
+    /// The version asked for is a delete marker, with this id.
+    #[error("the version is a delete marker")]
+    DeleteMarker(String),
+    #[error("{0}")]
+    BucketState(String),
+    #[error("{0}")]
+    InvalidRequest(String),
     #[error("{0}")]
     InvalidKey(String),
     #[error("{0}")]
@@ -86,11 +101,13 @@ pub enum StoreError {
     ConditionalUnsupported,
     #[error("not every metadata node is known to support conditional writes yet")]
     ConditionalUnavailable,
+    #[error(transparent)]
+    Sse(#[from] SseError),
     #[error("filesystem error (errno {0})")]
     Io(Errno),
 }
 
-fn io(e: Errno) -> StoreError {
+pub(crate) fn io(e: Errno) -> StoreError {
     match e {
         libc::EDQUOT => StoreError::Quota,
         libc::EROFS => StoreError::ReadOnly,
@@ -190,10 +207,13 @@ pub struct Headers {
 
 /// The extended attribute on an object's file.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-struct ObjectMeta {
+pub(crate) struct ObjectMeta {
     etag: String,
     size: u64,
     mtime_ns: i64,
+    /// Present when the content is encrypted; `size` above is then the ciphertext's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sse: Option<Record>,
     #[serde(flatten)]
     headers: Headers,
 }
@@ -205,6 +225,11 @@ struct UploadMeta {
     initiated_ns: i64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     tags: Tags,
+    #[serde(default, skip_serializing_if = "LockRequest::is_empty")]
+    lock: LockRequest,
+    /// Present when the parts are encrypted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sse: Option<UploadRecord>,
     #[serde(flatten)]
     headers: Headers,
 }
@@ -222,7 +247,7 @@ pub enum Condition {
 
 impl Condition {
     /// Judges the ETag of the object at the key (`None`: there is none).
-    fn judge(&self, current: Option<&str>) -> Result<(), StoreError> {
+    pub(crate) fn judge(&self, current: Option<&str>) -> Result<(), StoreError> {
         match (self, current) {
             (Condition::Always, _) | (Condition::Absent, None) => Ok(()),
             (Condition::Absent, Some(_)) => {
@@ -243,6 +268,10 @@ pub struct ObjectSpec {
     pub headers: Headers,
     pub tags: Tags,
     pub condition: Condition,
+    /// The Object Lock the request asks for.
+    pub lock: LockRequest,
+    /// Set when the bytes written are an encrypted object.
+    pub sse: Option<Record>,
 }
 
 #[derive(Debug, Clone)]
@@ -252,11 +281,29 @@ pub struct Object {
     pub mtime_ns: i64,
     pub etag: String,
     pub headers: Headers,
+    /// Set for a version asked for by id, or written to a bucket with versioning enabled.
+    pub version_id: Option<String>,
+    /// What the gateway recorded of the content's encryption.
+    pub sse: Option<Record>,
+    /// Whether the recorded metadata describes the file as it is now.
+    pub recorded: bool,
+}
+
+impl Object {
+    /// The content's length: the plaintext's for an encrypted object the gateway recorded.
+    pub fn content_len(&self) -> u64 {
+        match self.sse {
+            Some(r) if self.recorded => r.size,
+            _ => self.size,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
+// A page is mostly the large variant: boxing it would only add allocations.
+#[allow(clippy::large_enum_variant)]
 pub enum Listed {
-    Object { key: String, object: Object },
+    Object { key: String, object: Box<Object> },
     Prefix(String),
 }
 
@@ -348,7 +395,7 @@ impl Bucket {
         self.read_only || self.ops.read_only()
     }
 
-    fn writable(&self) -> Result<(), StoreError> {
+    pub(crate) fn writable(&self) -> Result<(), StoreError> {
         if self.is_read_only() {
             Err(StoreError::ReadOnly)
         } else {
@@ -392,7 +439,7 @@ impl Bucket {
         }
     }
 
-    fn lookup(&self, parent: u64, name: &str) -> Result<Option<Attr>, StoreError> {
+    pub(crate) fn lookup(&self, parent: u64, name: &str) -> Result<Option<Attr>, StoreError> {
         match self.ops.lookup(parent, name) {
             Ok(a) => Ok(Some(a)),
             Err(libc::ENOENT) => Ok(None),
@@ -401,7 +448,7 @@ impl Bucket {
     }
 
     /// The directory at `dirs`, if every segment exists and is a directory.
-    fn find_dir(&self, dirs: &[&str]) -> Result<Option<u64>, StoreError> {
+    pub(crate) fn find_dir(&self, dirs: &[&str]) -> Result<Option<u64>, StoreError> {
         let mut ino = ROOT_INO;
         for d in dirs {
             match self.lookup(ino, d)? {
@@ -413,7 +460,7 @@ impl Bucket {
     }
 
     /// The directory at `dirs`, creating missing segments.
-    fn make_dirs(&self, dirs: &[&str]) -> Result<u64, StoreError> {
+    pub(crate) fn make_dirs(&self, dirs: &[&str]) -> Result<u64, StoreError> {
         let mut ino = ROOT_INO;
         for (i, d) in dirs.iter().enumerate() {
             let a = match self.lookup(ino, d)? {
@@ -442,7 +489,7 @@ impl Bucket {
         Ok(ino)
     }
 
-    fn meta<T: serde::de::DeserializeOwned>(
+    pub(crate) fn meta<T: serde::de::DeserializeOwned>(
         &self,
         ino: u64,
         xattr: &str,
@@ -453,28 +500,6 @@ impl Bucket {
             Err(libc::ENOENT) => Err(StoreError::NoSuchKey),
             Err(e) => Err(io(e)),
         }
-    }
-
-    /// Unix seconds the object is retention-locked until (0 = not locked).
-    fn retained_until(&self, ino: u64) -> Result<u64, StoreError> {
-        match self.ops.getxattr(ino, RETAIN_XATTR) {
-            Ok(v) => Ok(std::str::from_utf8(&v)
-                .ok()
-                .and_then(|s| s.trim().parse().ok())
-                .unwrap_or(0)),
-            Err(libc::ENODATA | libc::ENOENT) => Ok(0),
-            Err(e) => Err(io(e)),
-        }
-    }
-
-    fn refuse_if_retained(&self, ino: u64) -> Result<(), StoreError> {
-        let until = self.retained_until(ino)?;
-        if until > unix_now() {
-            return Err(StoreError::Locked(format!(
-                "the object is retention-locked until {until} (unix seconds)"
-            )));
-        }
-        Ok(())
     }
 
     /// Judges `condition` against the object at `key` now. A write that fails here would fail at
@@ -507,19 +532,30 @@ impl Bucket {
         }
     }
 
-    /// The tags of the object at `key`.
-    pub fn tags(&self, key: &str) -> Result<Tags, StoreError> {
-        let o = self.head(key)?;
+    /// The tags of the object at `key`, or of its version `version_id`.
+    pub fn tags(&self, key: &str, version_id: Option<&str>) -> Result<Tags, StoreError> {
+        let o = match version_id {
+            Some(v) => self.version(key, v)?,
+            None => self.head(key)?,
+        };
         self.tags_of(o.ino)
     }
 
     /// Replaces the tags of the object at `key` (none removes them). Tags are not part of the
     /// object's data, so a retention lock does not cover them.
-    pub fn set_tags(&self, key: &str, tags: &Tags) -> Result<(), StoreError> {
+    pub fn set_tags(
+        &self,
+        key: &str,
+        version_id: Option<&str>,
+        tags: &Tags,
+    ) -> Result<(), StoreError> {
         self.writable()?;
         tagging::validate(tags)?;
         for _ in 0..PUBLISH_ATTEMPTS {
-            let o = self.head(key)?;
+            let o = match version_id {
+                Some(v) => self.version(key, v)?,
+                None => self.head(key)?,
+            };
             match self.store_tags(o.ino, tags) {
                 // Replaced since it was looked up: tag what is there now.
                 Err(StoreError::NoSuchKey) => self.forget(key),
@@ -532,7 +568,7 @@ impl Bucket {
     }
 
     /// Drops the cached name of the object at `key`.
-    fn forget(&self, key: &str) {
+    pub(crate) fn forget(&self, key: &str) {
         if let Ok(KeyPath {
             dirs,
             name: Some(name),
@@ -544,45 +580,32 @@ impl Bucket {
         }
     }
 
-    /// The object's retention-lock expiry (0 = none).
-    pub fn retention(&self, key: &str) -> Result<u64, StoreError> {
-        let o = self.head(key)?;
-        self.retained_until(o.ino)
-    }
-
-    /// Locks the object against delete and overwrite until `until`. Only ever extended.
-    pub fn set_retention(&self, key: &str, until: u64) -> Result<(), StoreError> {
-        self.writable()?;
-        for _ in 0..PUBLISH_ATTEMPTS {
-            let o = self.head(key)?;
-            let cur = self.retained_until(o.ino)?;
-            if until < cur {
-                return Err(StoreError::Locked(format!(
-                    "the object is locked until {cur}; retention cannot be shortened"
-                )));
-            }
-            match self.ops.setxattr(
-                o.ino,
-                RETAIN_XATTR,
-                until.to_string().as_bytes(),
-                false,
-                false,
-            ) {
-                // Replaced since it was looked up: lock what is there now.
-                Err(libc::ENOENT) => self.forget(key),
-                r => return r.map_err(io),
-            }
-        }
-        Err(StoreError::ConditionalConflict(
-            "the object kept changing while it was locked".into(),
-        ))
-    }
-
-    fn is_marker(&self, dir: u64) -> Result<bool, StoreError> {
+    pub(crate) fn is_marker(&self, dir: u64) -> Result<bool, StoreError> {
         Ok(self.meta::<ObjectMeta>(dir, META_XATTR)?.is_some())
     }
 
-    fn object(&self, a: &Attr) -> Result<Object, StoreError> {
+    /// Whether the gateway's own record of `a` still describes it: it was written (or last had
+    /// its headers set) through the gateway, and its size and modification time are unchanged.
+    pub(crate) fn recorded(&self, a: &Attr) -> Result<bool, StoreError> {
+        Ok(self
+            .meta::<ObjectMeta>(a.ino, META_XATTR)?
+            .is_some_and(|m| m.size == a.size && m.mtime_ns == a.mtime_ns))
+    }
+
+    /// Removes the directories of `dirs` left empty (`chain[i]` holds `dirs[i]`), up to the
+    /// first that is a marker or still holds something.
+    pub(crate) fn prune(&self, chain: &[u64], dirs: &[&str]) {
+        for i in (0..dirs.len()).rev() {
+            if self.is_marker(chain[i + 1]).unwrap_or(true) {
+                break;
+            }
+            if self.ops.rmdir(chain[i], dirs[i]).is_err() {
+                break;
+            }
+        }
+    }
+
+    pub(crate) fn object(&self, a: &Attr) -> Result<Object, StoreError> {
         Ok(object_from(a, self.meta(a.ino, META_XATTR)?))
     }
 
@@ -657,6 +680,7 @@ impl Bucket {
                     etag: EMPTY_ETAG.into(),
                     size: 0,
                     mtime_ns: a.mtime_ns,
+                    sse: None,
                     headers: spec.headers.clone(),
                 };
                 let bytes = serde_json::to_vec(&meta).map_err(|_| StoreError::Io(libc::EINVAL))?;
@@ -756,6 +780,18 @@ impl Bucket {
         Ok(())
     }
 
+    /// Overwrites the start of `w`'s file, which [`Writer`] has already written past.
+    pub(crate) fn rewrite_start(&self, w: &mut Writer, data: &[u8]) -> Result<(), StoreError> {
+        // With direct writes the last bytes are still buffered, and would overwrite these later.
+        let written = usize::try_from(w.offset - w.pending.len() as u64).unwrap_or(usize::MAX);
+        let (file, buffered) = data.split_at(written.min(data.len()));
+        w.pending[..buffered.len()].copy_from_slice(buffered);
+        if file.is_empty() {
+            return Ok(());
+        }
+        self.ops.write(w.ino, 0, file).map(|_| ()).map_err(io)
+    }
+
     /// Removes a temporary file that will not be committed.
     pub fn discard(&self, w: Writer) {
         let _ = self.ops.flush(w.ino);
@@ -794,6 +830,7 @@ impl Bucket {
     pub fn commit(
         &self,
         w: Writer,
+        key: &str,
         name: &str,
         expected_md5: Option<[u8; 16]>,
         etag: Option<String>,
@@ -803,13 +840,25 @@ impl Bucket {
             headers,
             tags,
             condition,
+            lock,
+            sse,
         } = spec;
-        self.finish(w, expected_md5, etag, headers, |parent, tmp, ino| {
+        let state = self.versioning()?;
+        let mut version_id = None;
+        let mut object = self.finish(w, expected_md5, etag, headers, sse, |parent, tmp, ino| {
             if !tags.is_empty() {
                 self.set_meta(ino, TAGS_XATTR, &tags)?;
             }
-            self.publish(parent, tmp, ino, name, &condition)
-        })
+            self.lock_new(state, ino, &lock)?;
+            if state == Versioning::Never {
+                return self.publish(parent, tmp, ino, name, &condition);
+            }
+            let id = self.publish_versioned(state, key, parent, tmp, ino, name, &condition)?;
+            version_id = (state == Versioning::Enabled).then_some(id);
+            Ok(())
+        })?;
+        object.version_id = version_id;
+        Ok(object)
     }
 
     /// Completes the temporary file and hands it to `publish` (directory, temporary name,
@@ -820,6 +869,7 @@ impl Bucket {
         expected_md5: Option<[u8; 16]>,
         etag: Option<String>,
         headers: Headers,
+        sse: Option<Record>,
         publish: impl FnOnce(u64, &str, u64) -> Result<(), StoreError>,
     ) -> Result<Object, StoreError> {
         let Writer {
@@ -842,6 +892,7 @@ impl Bucket {
                 etag: etag.clone(),
                 size: a.size,
                 mtime_ns: a.mtime_ns,
+                sse,
                 headers: headers.clone(),
             };
             self.set_meta(ino, META_XATTR, &meta)?;
@@ -852,6 +903,9 @@ impl Bucket {
                 mtime_ns: a.mtime_ns,
                 etag,
                 headers,
+                version_id: None,
+                sse,
+                recorded: true,
             })
         })();
         match &result {
@@ -979,11 +1033,19 @@ impl Bucket {
         self.writable()?;
         let mut o = self.head(key)?;
         self.refuse_if_retained(o.ino)?;
+        // Recording a copied encrypted file as plaintext would serve its ciphertext.
+        if o.sse.is_none() && self.is_sealed(&o)? {
+            return Err(StoreError::Conflict(
+                "the file holds an encrypted object the gateway did not write; copy it to a new key"
+                    .into(),
+            ));
+        }
         let a = self.ops.getattr(o.ino).map_err(io)?;
         let meta = ObjectMeta {
             etag: o.etag.clone(),
             size: if a.kind == NodeType::Dir { 0 } else { a.size },
             mtime_ns: a.mtime_ns,
+            sse: o.sse,
             headers: headers.clone(),
         };
         self.set_meta(o.ino, META_XATTR, &meta)?;
@@ -1018,10 +1080,14 @@ impl Bucket {
         Ok(())
     }
 
-    /// Deletes the object at `key` (nothing if there is none) and the directories it leaves
-    /// empty, up to the first one that is a marker or still holds something.
+    /// Deletes the current object at `key`, as `DeleteObject` without a version id does.
     pub fn delete(&self, key: &str) -> Result<(), StoreError> {
-        self.writable()?;
+        self.delete_object(key, None).map(drop)
+    }
+
+    /// Removes the file or marker at `key` (nothing if there is none) and the directories it
+    /// leaves empty, up to the first one that is a marker or still holds something.
+    pub(crate) fn remove_object(&self, key: &str) -> Result<(), StoreError> {
         let p = match parse_key(key) {
             Ok(p) => p,
             Err(StoreError::InvalidKey(_)) => return Ok(()),
@@ -1051,14 +1117,7 @@ impl Bucket {
                 Err(e) => return Err(e),
             },
         }
-        for i in (0..p.dirs.len()).rev() {
-            if self.is_marker(chain[i + 1]).unwrap_or(true) {
-                break;
-            }
-            if self.ops.rmdir(chain[i], p.dirs[i]).is_err() {
-                break;
-            }
-        }
+        self.prune(&chain, &p.dirs);
         Ok(())
     }
 
@@ -1139,7 +1198,7 @@ impl Bucket {
                                 Ok(a) => match self.object(&a) {
                                     Ok(object) => Ok(Some(Listed::Object {
                                         key: key.clone(),
-                                        object,
+                                        object: Box::new(object),
                                     })),
                                     Err(StoreError::NoSuchKey) => Ok(None),
                                     Err(e) => Err(e),
@@ -1180,8 +1239,11 @@ impl Bucket {
         key: &str,
         headers: Headers,
         tags: Tags,
+        lock: LockRequest,
+        sse: Option<UploadRecord>,
     ) -> Result<String, StoreError> {
         self.writable()?;
+        self.check_lock_request(&lock)?;
         if parse_key(key)?.name.is_none() {
             return Err(StoreError::InvalidKey(
                 "a directory marker cannot be uploaded in parts".into(),
@@ -1197,10 +1259,17 @@ impl Bucket {
             key: key.to_string(),
             initiated_ns: a.ctime_ns,
             tags,
+            lock,
+            sse,
             headers,
         };
         self.set_meta(a.ino, UPLOAD_XATTR, &meta)?;
         Ok(id)
+    }
+
+    /// How the parts of upload `id` are encrypted, if they are.
+    pub fn upload_sse(&self, id: &str, key: &str) -> Result<Option<UploadRecord>, StoreError> {
+        Ok(self.upload_dir(id, key)?.1.sse)
     }
 
     /// A writer for part `number` of upload `id`.
@@ -1220,20 +1289,22 @@ impl Bucket {
         w: Writer,
         number: i32,
         expected_md5: Option<[u8; 16]>,
+        etag: Option<String>,
     ) -> Result<String, StoreError> {
         let name = format!("{number:05}");
         let o = self.finish(
             w,
             expected_md5,
-            None,
+            etag,
             Headers::default(),
+            None,
             |parent, tmp, _| self.rename_over(parent, tmp, &name),
         )?;
         Ok(o.etag)
     }
 
     pub fn list_parts(&self, id: &str, key: &str) -> Result<Vec<Part>, StoreError> {
-        let (dir, _) = self.upload_dir(id, key)?;
+        let (dir, upload) = self.upload_dir(id, key)?;
         let mut parts = Vec::new();
         for e in self.ops.readdir(dir).map_err(io)? {
             let Ok(number) = e.name.parse::<i32>() else {
@@ -1248,9 +1319,16 @@ impl Bucket {
                 Err(e) => return Err(io(e)),
             };
             let o = self.object(&a)?;
+            // Encrypted parts are listed by their content's length.
+            let size = match upload.sse {
+                Some(_) => (o.size.checked_sub(PART_PREFIX as u64))
+                    .and_then(plain_len)
+                    .ok_or_else(|| StoreError::InvalidPart("a part is not encrypted".into()))?,
+                None => o.size,
+            };
             parts.push(Part {
                 number,
-                size: o.size,
+                size,
                 mtime_ns: o.mtime_ns,
                 etag: o.etag,
             });
@@ -1279,6 +1357,7 @@ impl Bucket {
         key: &str,
         parts: &[(i32, String)],
         condition: Condition,
+        sse: &Sse,
     ) -> Result<Object, StoreError> {
         self.writable()?;
         let (dir, upload) = self.upload_dir(id, key)?;
@@ -1318,25 +1397,35 @@ impl Bucket {
                 .lookup(dir, &format!("{number:05}"))?
                 .ok_or_else(|| StoreError::InvalidPart(format!("part {number} was not uploaded")))?
                 .ino;
-            sources.push((ino, part.size));
+            // The file's length, which is more than the content's when it is encrypted.
+            let size = self.ops.getattr(ino).map_err(io)?.size;
+            sources.push((ino, size));
         }
         let etag = format!("{}-{}", hex(&Md5::checksum(&digests)), parts.len());
-        let spec = ObjectSpec {
+        let mut spec = ObjectSpec {
             headers: upload.headers,
             tags: upload.tags,
             condition,
+            lock: upload.lock,
+            sse: None,
         };
         let (parent, name) = self
             .prepare_put(key, &spec)?
             .ok_or_else(|| StoreError::InvalidKey("not an object key".into()))?;
         let mut w = self.writer(parent)?;
-        for (ino, size) in sources {
-            if let Err(e) = self.copy_from(self, ino, 0, size, &mut w) {
-                self.discard(w);
-                return Err(e);
-            }
+        let written = match &upload.sse {
+            Some(u) => self
+                .assemble_sealed(u, sse, &sources, &mut w)
+                .map(|r| spec.sse = Some(r)),
+            None => sources
+                .into_iter()
+                .try_for_each(|(ino, size)| self.copy_from(self, ino, 0, size, &mut w)),
+        };
+        if let Err(e) = written {
+            self.discard(w);
+            return Err(e);
         }
-        let object = self.commit(w, &name, None, Some(etag), spec)?;
+        let object = self.commit(w, key, &name, None, Some(etag), spec)?;
         self.remove_upload(dir, id);
         Ok(object)
     }
@@ -1386,7 +1475,11 @@ impl Bucket {
 }
 
 /// The object that file (or marker directory) `a` is, given its recorded metadata.
-fn object_from(a: &Attr, meta: Option<ObjectMeta>) -> Object {
+pub(crate) fn object_from(a: &Attr, meta: Option<ObjectMeta>) -> Object {
+    let sse = meta.as_ref().and_then(|m| m.sse);
+    let recorded = meta
+        .as_ref()
+        .is_some_and(|m| a.kind == NodeType::Dir || (m.size == a.size && m.mtime_ns == a.mtime_ns));
     let (etag, headers) = match meta {
         Some(m) if a.kind == NodeType::Dir => (EMPTY_ETAG.to_string(), m.headers),
         Some(m) if m.size == a.size && m.mtime_ns == a.mtime_ns => (m.etag, m.headers),
@@ -1399,11 +1492,14 @@ fn object_from(a: &Attr, meta: Option<ObjectMeta>) -> Object {
         mtime_ns: a.mtime_ns,
         etag,
         headers,
+        version_id: None,
+        sse,
+        recorded,
     }
 }
 
 /// The refusal of an object whose name a directory holds.
-fn directory(name: &str) -> StoreError {
+pub(crate) fn directory(name: &str) -> StoreError {
     StoreError::Conflict(format!(
         "`{name}` is a directory (a prefix of other keys), so it cannot be an object"
     ))
@@ -1499,12 +1595,6 @@ impl Walk<'_> {
         }
         Ok(!self.full())
     }
-}
-
-fn unix_now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
 }
 
 #[cfg(test)]

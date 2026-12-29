@@ -35,6 +35,12 @@ use reqwest::Method;
 use s3s::{auth::SimpleAuth, service::S3ServiceBuilder};
 use serde_json::json;
 
+#[path = "s3_access/mod.rs"]
+mod access;
+mod rdma;
+#[path = "s3/versioning.rs"]
+mod versioning;
+
 const TOKEN: &str = "s3-test-token";
 const ADMIN: (&str, &str) = ("admin", "admin-secret-0123456789");
 const READER: (&str, &str) = ("reader", "reader-secret-0123456789");
@@ -1182,7 +1188,7 @@ fn objects_carry_tags_within_aws_limits() {
         assert_eq!(status(r).await, 404);
         assert_eq!(status(put_tags("none", xml(&[]))).await, 404);
         let r = http.get(format!("{}?tagging&versionId=abc", url("a")));
-        assert_eq!(status(r).await, 501);
+        assert_eq!(status(r).await, 404);
         // A read-only bucket serves tags but doesn't change them.
         let frozen = format!("http://{addr}/frozen/a?tagging");
         assert_eq!(status(http.get(&frozen)).await, 200);
@@ -1359,7 +1365,8 @@ fn refusing_proxy(upstream: SocketAddr, refuse: u16) -> String {
         }
         let mut body = vec![0; len];
         reader.read_exact(&mut body)?;
-        if head.lines().next().unwrap_or("").contains("/rename-if") {
+        let request = head.lines().next().unwrap_or("");
+        if request.contains("/rename-if") || request.contains("/unlink-if") {
             let (reason, text) = match refuse {
                 404 => ("Not Found", "no such route"),
                 _ => ("Conflict", r#"{"code":"unsupported","error":"not yet"}"#),
@@ -1673,7 +1680,7 @@ fn temporary_files_that_were_not_removed_are_removed_later() {
     bucket.discard(w);
     let w = bucket.writer(ROOT_INO).unwrap();
     bucket
-        .commit(w, "kept", None, None, Default::default())
+        .commit(w, "kept", "kept", None, None, Default::default())
         .unwrap();
     assert_eq!(bucket.remove_leftovers(), 0);
     assert_eq!(bucket.head("kept").unwrap().size, 0);
@@ -1697,10 +1704,8 @@ fn uploads_asking_for_rdma_are_refused_and_store_nothing() {
         let r = http.put(url("kept.bin")).body(data.clone()).send().await;
         assert_eq!(r.unwrap().status(), 200);
 
-        let refused = |r: reqwest::Response| {
-            assert_eq!(r.status(), 501);
-            assert_eq!(r.headers()["x-amz-rdma-reply"], "501");
-        };
+        // This gateway has no keys, so the token cannot be signed, which is refused outright.
+        let refused = |r: reqwest::Response| assert_eq!(r.status(), 403);
         for key in ["kept.bin", "new.bin", "dir/new.bin", "marker/"] {
             let r = http.put(url(key)).header("x-amz-rdma-token", "client");
             refused(r.send().await.unwrap());
@@ -2188,3 +2193,8 @@ fn unreachable_data_nodes_fall_back_to_the_leader() {
     assert!(write_fallbacks > 0 && read_fallbacks > 0);
     no_temporary_files(&c.ops("cut"));
 }
+
+#[path = "s3_notify/mod.rs"]
+mod s3_notify;
+
+mod lifecycle;

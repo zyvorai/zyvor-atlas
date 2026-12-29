@@ -12,10 +12,10 @@ use super::{delta::is_rejected, now_ns, Meta, NativeEngine, NativeError, Scope, 
 use crate::{
     metadata::{Catalog, MetaCommand, MetaError, SnapshotId},
     namespace::{
-        ConditionalRename, FsId, FsMeta, FsOp, FsQuota, Inode, InodeKind, NodeType, ReplicaState,
-        SetAttr, TruncateExtent, XattrMode,
+        ConditionalRename, ConditionalUnlink, FsId, FsMeta, FsOp, FsQuota, Inode, InodeKind,
+        NodeType, ReplicaState, SetAttr, TruncateExtent, XattrMode,
     },
-    raft::{CAP_ATOMIC_TRUNCATE, CAP_RENAME_IF},
+    raft::{CAP_ATOMIC_TRUNCATE, CAP_RENAME_IF, CAP_UNLINK_IF},
 };
 
 /// File extent grid for new filesystems: a 4 KiB write rewrites at most this much.
@@ -607,6 +607,39 @@ impl NativeEngine {
         // As in `fs_rename`: publishing a temp file is not renaming data.
         if !is_internal_name(&name) {
             self.fs_activity.record_rename(&fs);
+        }
+        Ok(())
+    }
+
+    /// [`Self::fs_unlink`], applied only if the file is unchanged and unlocked at its place in
+    /// the log. Refused as unsupported until every metadata replica is known to decode it.
+    pub fn fs_unlink_if(&self, mut r: ConditionalUnlink) -> Result<(), NativeError> {
+        writable(&r.fs)?;
+        r.now_ns = now_ns();
+        let fence = match &self.meta {
+            Meta::Local { .. } => None,
+            Meta::Raft { server, .. } => {
+                let term = self.term_fence()?;
+                if !self.with_catalog(|c| c.features & CAP_UNLINK_IF != 0)?
+                    && !server.peers_support(CAP_UNLINK_IF)?
+                {
+                    return Err(MetaError::Unsupported(
+                        "conditional unlink: not every metadata node is known to support it".into(),
+                    )
+                    .into());
+                }
+                Some(term)
+            }
+        };
+        let (fs, name) = (r.fs.clone(), r.name.clone());
+        self.commit(
+            MetaCommand::Fs {
+                op: FsOp::UnlinkIf(r),
+            },
+            fence,
+        )?;
+        if !is_internal_name(&name) {
+            self.fs_activity.record_delete(&fs);
         }
         Ok(())
     }

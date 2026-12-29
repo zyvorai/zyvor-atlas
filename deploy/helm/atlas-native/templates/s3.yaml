@@ -153,6 +153,9 @@ spec:
             # The data nodes don't use TLS, whatever the HTTP API does.
             - --data-plaintext
             {{- end }}
+            {{- if .Values.s3.notifications.existingSecret }}
+            - --notifications-file=/etc/atlas-native-s3/notifications/notifications.json
+            {{- end }}
             {{- range .Values.s3.domains }}
             - --domain={{ . }}
             {{- end }}
@@ -169,6 +172,9 @@ spec:
             - { name: api-token, mountPath: /etc/atlas-native-s3/api, readOnly: true }
             - { name: buckets, mountPath: /etc/atlas-native-s3/buckets, readOnly: true }
             - { name: credentials, mountPath: /etc/atlas-native-s3/credentials, readOnly: true }
+            {{- if .Values.s3.notifications.existingSecret }}
+            - { name: notifications, mountPath: /etc/atlas-native-s3/notifications, readOnly: true }
+            {{- end }}
             {{- if .Values.httpTls.enabled }}
             - { name: http-ca, mountPath: /etc/atlas-native-s3/http-tls, readOnly: true }
             {{- end }}
@@ -191,6 +197,12 @@ spec:
           secret:
             secretName: {{ $credSecret }}
             items: [{ key: credentials.json, path: credentials.json }]
+        {{- with .Values.s3.notifications.existingSecret }}
+        - name: notifications
+          secret:
+            secretName: {{ . }}
+            items: [{ key: notifications.json, path: notifications.json }]
+        {{- end }}
         {{- if .Values.httpTls.enabled }}
         - name: http-ca
           secret:

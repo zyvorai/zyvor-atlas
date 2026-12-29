@@ -169,6 +169,7 @@ not S3 over RDMA.
 | Key ending in `/` (`a/b/`) | Directory marker: the directory `a/b`, listed as an empty object |
 | ETag, `Content-Type`, `Cache-Control`, `Content-Encoding`, `Content-Disposition`, `Content-Language`, `x-amz-meta-*` | Extended attribute `user.atlas.s3` on the file |
 | Object tags | Extended attribute `user.atlas.s3.tags` on the file |
+| Noncurrent version, delete marker | A file in `.atlas_s3_versions/<SHA-256 of the key>/` (mode 0700) |
 | In-progress multipart upload | Directory `.atlas_s3_uploads/<id>` (mode 0700), one file per part |
 | Bucket creation date | Stamped on the root (`user.atlas.s3.created`) the first time a gateway serves it writable |
 
@@ -211,6 +212,12 @@ not S3 over RDMA.
   numbered 1–10000; every part but the last must be at least 5 MiB.
 - **Buckets:** `ListBuckets` (only the buckets the key may use), `HeadBucket`,
   `GetBucketLocation`, `ListObjects` and `ListObjectsV2`.
+- **Versioning:** `PutBucketVersioning`, `GetBucketVersioning`, `ListObjectVersions`, and
+  `versionId` on `GetObject`, `HeadObject`, `DeleteObject`, `DeleteObjects`, the tagging,
+  retention and legal-hold operations, and `x-amz-copy-source` ([below](#versioning)).
+- **Object Lock:** `PutObjectLockConfiguration`, `GetObjectLockConfiguration`,
+  `PutObjectLegalHold`, `GetObjectLegalHold`, and the `x-amz-object-lock-*` headers on
+  `PutObject`, `CopyObject` and `CreateMultipartUpload` ([below](#object-lock)).
 - **Object retention:** `PutObjectRetention` / `GetObjectRetention`, `Mode=COMPLIANCE` only.
   While the retention date is in the future the object cannot be deleted (`DeleteObject`,
   `DeleteObjects`) or overwritten (`PutObject`, `CopyObject`, multipart completion): `403
@@ -224,10 +231,17 @@ not S3 over RDMA.
   against the configured keys; s3s also accepts Signature V2 (untested here). Unsigned requests
   are refused.
 
+Everything else (bucket creation and deletion, MFA delete, bucket
+policies and ACLs, bucket tagging, conditional deletes, server-side encryption, the bucket notification
+API, website hosting) returns `NotImplemented`. Buckets are added and removed in the gateway's bucket list, not
+
 Everything else (bucket creation and deletion, versioning, bucket-level object lock configuration, legal hold, lifecycle rules, bucket
-policies and ACLs, bucket tagging, conditional deletes, server-side encryption, notifications, website
-hosting) returns `NotImplemented`. Buckets are added and removed in the gateway's bucket list, not
+policies and ACLs, bucket tagging, conditional deletes, SSE-KMS and default bucket encryption,
+notifications, website hosting) returns `NotImplemented`. Buckets are added and removed in the gateway's bucket list, not
 over S3.
+
+**Server-side encryption** (SSE-S3 and SSE-C) is available and off by default. Encrypted objects
+are ciphertext to mounts and NFS. See [`NATIVE_S3_SSE.md`](NATIVE_S3_SSE.md).
 
 ## Conditional writes
 
@@ -278,6 +292,68 @@ not enforce this and it has not been tested.) Upgrade **every gateway replica** 
 relying on conditions: an older gateway checks `If-None-Match: *` before the write only, and ignores
 conditions on copies, multipart completions and deletes.
 
+## Versioning
+
+A bucket is unversioned until `PutBucketVersioning` enables it; after that it is `Enabled` or
+`Suspended`, never unversioned again. The state is the xattr `user.atlas.s3.versioning` on the
+filesystem's root, so every replica follows it. It needs no configuration in the gateway, and any
+access key that may write the bucket may change it. An unversioned bucket behaves as before.
+
+**What a mount or NFS client sees.** The current version is the file at its key, as before. A
+deleted object is gone from the directory tree. Noncurrent versions and delete markers are files
+in the hidden directory `.atlas_s3_versions` at the root (owned by `s3.uid`, mode 0700). Leave it
+alone: the gateway trusts its contents.
+
+| | Enabled | Suspended |
+|---|---|---|
+| Write | New version id; the replaced version is kept | Version `null`, replacing any `null` version; other versions are kept |
+| Delete without `versionId` | A delete marker; the object is kept | A `null` delete marker replaces any `null` version |
+| Delete with `versionId` | That version or marker is removed for good | The same |
+
+- Objects from before versioning, and files created through a mount, are version `null`.
+- A version id is 32 hex characters; versions of a key list newest first.
+- Removing the latest version or delete marker makes the newest remaining version current again.
+- A write keeps the version it replaces by hard-linking its file, without copying data, and
+  publishes with the same compare-and-swap as [conditional writes](#conditional-writes). So every
+  write to a versioned bucket needs a cluster that supports it: an older leader answers
+  `501 NotImplemented`, and a partly upgraded cluster `503`.
+- Every version's bytes count against the filesystem's quota until the version is removed. There
+  are no lifecycle rules here to expire them.
+- Copying an object onto itself creates a new version.
+- Directory markers (`a/b/`) are not versioned: they are always version `null`.
+
+**Writes through mounts and NFS are not versioned.** Overwriting a file in place changes the
+current version itself (it keeps its id). Replacing a file by rename, or removing it, loses the
+current content: no version and no delete marker is recorded. Versions already noncurrent are
+unaffected.
+
+**Upgrading.** A gateway from before versioning ignores the bucket's state: it overwrites and
+deletes without keeping anything, and ignores legal holds. Upgrade every gateway replica before
+enabling versioning, and do not roll back afterwards.
+
+## Object Lock
+
+Only `COMPLIANCE` mode exists. `GOVERNANCE` is refused.
+
+- `PutObjectLockConfiguration` needs versioning enabled. It cannot be turned off again, and
+  versioning can then no longer be suspended. A rule sets a default retention of 1–36500 days or
+  1–100 years (of 365 days); sending no rule clears the default.
+- New versions get the default retention, or the one in their `x-amz-object-lock-*` headers, before
+  they become visible. A multipart upload is locked from when it completes. Lock headers on a
+  bucket without Object Lock are `400 InvalidRequest`.
+- A retained or held **version** cannot be removed (`403 AccessDenied`). Writing the key again or
+  deleting it without a `versionId` still succeeds, as in AWS, and leaves the locked version in
+  place behind the new version or delete marker.
+- A version is removed by renaming an empty tombstone over it, which the metadata cluster refuses
+  in the same replicated step if the file is retained or its legal hold changed. A retention or
+  hold confirmed before that step holds.
+- Legal hold (`ON`/`OFF`, no expiry) needs Object Lock. Retention set with `PutObjectRetention`
+  still works without it, as before.
+- Directory markers get no default retention and take no lock headers or legal hold.
+
+Locks are enforced by the S3 gateway. A mount or NFS client with access to the filesystem can
+change or remove locked files, the version store included (see [`WORM.md`](WORM.md)).
+
 ## Object tagging
 
 Up to 10 tags per object; keys of 1–128 characters, unique and case sensitive; values of up to 256
@@ -291,8 +367,80 @@ A violation is `400 InvalidTag` and changes nothing.
 - Changing tags changes neither the ETag nor the modification time, and never fails an `If-Match`.
 - Tags live in the xattr `user.atlas.s3.tags`: they follow the file through renames, snapshots and
   replication, and a mount can read or change them (a value that isn't a tag list reads as no tags).
-- Not provided: the `x-amz-tagging-count` header, `versionId` (refused unless `null`), bucket
-  tagging, and anything that acts on tags (lifecycle rules, policies).
+- Each version has its own tags.
+- Not provided: the `x-amz-tagging-count` header, bucket
+  tagging, and anything that acts on tags (policies; [Lifecycle rules](#lifecycle) can filter on tags).
+
+## Lifecycle
+
+`PutBucketLifecycleConfiguration`, `GetBucketLifecycleConfiguration` and `DeleteBucketLifecycle`
+store rules; a separate pass applies them. **The pass is off by default**: without it rules are
+stored and returned, and nothing is deleted.
+
+```sh
+atlas-native-s3 ... --lifecycle-interval-secs 3600 --lifecycle-dry-run   # log, delete nothing
+atlas-native-s3 ... --lifecycle-interval-secs 3600                       # delete
+```
+
+The `atlas-native` chart has no value for these flags yet.
+
+**Expiry deletes permanently.** It covers **current objects only**: there is no handling of object
+versions, noncurrent versions or delete markers.
+
+```sh
+aws --endpoint-url http://<service>:9000 s3api put-bucket-lifecycle-configuration \
+  --bucket team-share --lifecycle-configuration '{"Rules":[
+    {"ID":"scratch","Status":"Enabled","Filter":{"Prefix":"tmp/"},"Expiration":{"Days":7}},
+    {"ID":"uploads","Status":"Enabled","Filter":{},
+     "AbortIncompleteMultipartUpload":{"DaysAfterInitiation":2}}]}'
+```
+
+- **Actions:** `Expiration` with `Days` or `Date` (a midnight UTC), and
+  `AbortIncompleteMultipartUpload`. As in S3, an age in days is added to the object's time and
+  rounded up to the next midnight UTC. A `Date` in the past covers every matching object, including
+  ones written afterwards.
+- **Filters:** `Prefix`, `Tag`, `ObjectSizeGreaterThan`, `ObjectSizeLessThan`, or `And` of them; the
+  rule-level `Prefix` form is accepted. Upload aborts take a prefix only. A rule needs a `Filter` or
+  a `Prefix`; `<Filter/>` means the whole bucket.
+- **Refused, never ignored:** `Transition` and `NoncurrentVersion*` (`501`),
+  `ExpiredObjectDeleteMarker` (`501`), and unknown elements (`400`). A refused document changes
+  nothing. At most 1000 rules and 64 KiB as stored.
+- **No transitions.** atlas-native can move cold extents to object storage
+  ([`NATIVE_NODE.md`](NATIVE_NODE.md), "Tiering"), but by one cluster-wide age and size policy, with
+  reads staying transparent. There is no per-object trigger or storage class for a rule to drive.
+- **Who:** reading the rules needs read access to the bucket; changing them needs write access.
+  They are the xattr `user.atlas.s3.lifecycle` on the filesystem's root, so they belong to the
+  filesystem, not to the bucket's name. Read-only and snapshot buckets take no changes and get no
+  passes.
+
+What the pass will not delete:
+
+- **Retention-locked objects.** Each removal is one replicated step in the metadata cluster
+  (`POST /v1/fs/{fs}/unlink-if`), which removes the file only if it is the one that was judged,
+  unchanged in size and in modification and change times, and not locked at that point by the
+  metadata leader's clock. An overwrite, retag or lock that lands first wins.
+- **Anything, on a cluster that predates that step.** Until every metadata node is upgraded the
+  pass fails and logs it; it never falls back to a plain delete.
+- **Anything, if the stored rules can't be read** (damaged, or written by a newer release).
+- **Directory markers** (keys ending in `/`).
+- **Objects under legal hold** (xattr `user.atlas.s3.hold` other than `OFF`).
+- **Objects of a bucket with versioning configured** (xattr `user.atlas.s3.versioning` on the
+  root): expiration is skipped there with a warning, since removing the current file would destroy
+  what versioning is meant to keep. Upload aborts still apply.
+
+**Age** is the object's `Last-Modified` when the gateway wrote it. For a file written or changed
+through NFS or a mount it is the later of the modification and change times, so that `cp -p`,
+`rsync -a` or an unpacked archive do not bring in files that are already "old"; changing such a
+file's tags or permissions restarts its age. A tool that copies the gateway's own xattr along with
+the old modification time (`rsync -aX` from another gateway-written file) defeats this. Copying an
+object onto itself does **not** restart its age here, unlike S3.
+
+Any number of replicas may run the pass: each object is removed once, and replicas start at random
+points within the interval. They do duplicate the walk, so enabling it on one replica is enough.
+Every pass lists the whole bucket. A running pass stops at its next object once the rules change or
+are deleted, or the gateway shuts down; a removal already sent is not undone. Ages are judged by
+the gateway's clock, so keep it synchronised. The pass logs each object it removes (with the rule)
+and a summary; there are no metrics, and no `x-amz-expiration` response header.
 
 ## Access control
 
@@ -304,6 +452,134 @@ A violation is `400 InvalidTag` and changes nothing.
   Grant a key a filesystem only if its holder may read and change everything in it.
 - Secret keys never appear in logs, errors or API responses; a malformed key file is reported by
   line number only.
+- Optional per-key and per-bucket policies, temporary credentials from an OIDC token and a request
+  audit log: [`NATIVE_S3_ACCESS.md`](NATIVE_S3_ACCESS.md). With a policy, bucket policies are
+  supported in part and are set in the gateway's file, not over S3.
+
+## S3 over RDMA (protocol only, no transport)
+
+**The gateway cannot move data over RDMA.** It has no transport (no cuObject, NIXL or verbs code),
+and no flag, setting or build feature that adds one. What exists is the transport-independent half:
+the negotiation, a trait a transport implements (`atlas_native_s3::rdma::ObjectTransfer`), and the
+GET and PUT paths over it, tested with an in-memory fake that is part of the tests only.
+
+What a gateway does today with `x-amz-rdma-token`, so that a client with RDMA enabled stays safe:
+
+| Request | Answer |
+|---|---|
+| `PutObject`, `UploadPart` | `501 NotImplemented` with `x-amz-rdma-reply: 501`; nothing is stored. Send the data in the body, without the token. |
+| `GetObject` | The object over HTTP as usual (200 or 206), with `x-amz-rdma-reply: 501`. |
+
+Before this, the token was ignored, so an empty-body RDMA PUT stored an empty object over the key,
+unless it carried a checksum of the data (which then failed with `BadDigest`).
+
+The header names are those of NVIDIA's
+[cuObject documentation](https://docs.nvidia.com/gpudirect-storage/cuobject/technical-specifications-and-protocols.html).
+The reply values and fallback rules follow a draft "S3 RDMA Protocol Specification", not a
+published AWS standard; vendors differ (some answer a declined GET with an error instead).
+`x-amz-rdma-bytes-transferred` is a vendor convention. No client has been run against this.
+
+With a transport (only possible by writing code that calls `Gateway::with_object_transfer`):
+
+- The token must be among the request's signed headers (`403` otherwise). It is never logged or
+  echoed.
+- Signature, the key's grant, read-only buckets, write conditions and retention are checked before
+  the client's memory is touched. Conditions and retention are judged again at publish, and the
+  object still appears by rename.
+- `PutObject` needs an `x-amz-checksum-*` header, verified over the received bytes before publish
+  (`Content-MD5` too, if sent). The body must be empty, the size is that of the client's memory
+  (1 byte to 5 GiB), and keys ending in `/` are refused.
+- A GET, ranged or not, is written from the start of the client's memory, which must hold it. It
+  answers with an empty body, `x-amz-rdma-reply` `200` or `206`. If the transfer fails, the answer
+  is an error and the memory may hold part of the object.
+- Data moves in 4 MiB chunks. An abandoned request stops after the chunk in progress; an upload
+  publishes nothing and its temporary file is removed.
+- Not implemented: multipart parts over RDMA.
+
+## Event notifications
+
+The gateway can POST a record to a webhook when an S3 request creates or removes an object. It is
+off unless `--notifications-file` (chart: `s3.notifications.existingSecret`) is set.
+
+```json
+{
+  "destinations": [
+    {
+      "id": "ingest",
+      "url": "https://hooks.example.com/s3",
+      "bucket": "team-share",
+      "events": ["s3:ObjectCreated:*"],
+      "prefix": "incoming/",
+      "suffix": ".parquet",
+      "secret": "<16-256 bytes>"
+    }
+  ],
+  "queue_capacity": 1000,
+  "max_attempts": 8,
+  "timeout_secs": 10
+}
+```
+
+```sh
+kubectl -n atlas-native create secret generic atlas-s3-notifications --from-file=notifications.json
+```
+
+**Destinations come only from this file.** `PutBucketNotificationConfiguration` is not
+implemented, so no S3 request can add or change a URL. Redirects are not followed, proxy
+environment variables are ignored, the URL may not carry a user or password, and `http://` needs
+`"allow_http": true` on that destination. The gateway does not restrict which addresses a listed
+name resolves to: list only hosts you trust. Webhook certificates are checked against the system
+trust store. The file is read at startup; restart the gateway to apply a change.
+
+Events: `s3:ObjectCreated:Put`, `:Copy`, `:CompleteMultipartUpload`, `s3:ObjectRemoved:Delete`, and
+the `*` of either family. Tagging and retention changes send nothing.
+
+**The request** is one record in the layout AWS documents for S3 event notifications (version 2.1),
+with these differences: `eventSource` is `atlas:s3`, `awsRegion` is empty, there is no
+`requestParameters` or `ownerIdentity`, and `x-amz-request-id` is the delivery id, not the S3
+request's. The object key is form encoded (a space is `+`).
+
+| Header | Value |
+|---|---|
+| `x-atlas-delivery` | The same on every attempt at one event: use it to discard duplicates |
+| `x-atlas-timestamp` | Unix seconds of this attempt |
+| `x-atlas-signature` | `sha256=` and the hex HMAC-SHA256, keyed with `secret`, of `<timestamp>.<delivery>.<raw body>` |
+
+A receiver should compute the signature over the raw bytes, compare it in constant time and refuse
+timestamps far from its own clock.
+
+**Delivery is best effort. Do not use it where a missed event matters** without also reconciling
+against a listing.
+
+- An S3 request never waits for a webhook. Each destination has a queue of `queue_capacity` events
+  in memory; when it is full, new events are dropped.
+- A `2xx` answer is success. A timeout, connection error, `408`, `425`, `429` or `5xx` is retried
+  after 1, 2, 4, ... seconds (at most 60) until `max_attempts`, then dropped. Other answers,
+  redirects included, drop the event at once. With the defaults an outage of about two minutes is
+  ridden out for the oldest event.
+- Queues are not persisted. A crash loses them; a clean shutdown gives them 10 s.
+- A webhook can receive an event twice (its answer was lost, say).
+- Each gateway replica sends one event at a time to a destination, in the order it queued them, so
+  a slow webhook delays everything behind it. There is no order across replicas; the `sequencer`
+  is the replica's wall clock and only roughly orders events for a key.
+- Only changes made through S3 are reported. Writes and deletes through FUSE, NFS, SMB or
+  replication are not.
+- Deleting a key that does not exist sends nothing. The gateway looks before it deletes, so
+  requests racing on one key can produce a missing or extra `ObjectRemoved` event.
+- Drops are logged with the destination id (queue overflow: the first, then every hundredth).
+  There is no metric yet.
+
+## Replication
+
+For a second copy on another atlas-native cluster use
+[asynchronous replication](NATIVE_REPLICATION.md). It replicates the filesystem behind a bucket,
+objects, metadata and tags included, from snapshots, whichever protocol wrote them.
+
+Replication to another S3 endpoint is **not provided**. Driving it from the event queue above would
+silently lose objects on a crash or a long outage and would miss everything written through mounts
+or NFS. Doing it reliably needs a job that works from snapshot differences and records its
+progress, which does not exist yet. Meanwhile a scheduled `aws s3 sync` or `rclone sync` from the
+gateway (a snapshot bucket gives a consistent source) covers periodic copies.
 
 ## Errors that come from being a filesystem
 
@@ -324,8 +600,16 @@ with 501 and `x-amz-rdma-reply: 501`, and nothing is stored.
   connection alive with whitespace until it's done (the response is a 200 whose body reports
   success or the error, as S3 does). A completion keeps running if the client disconnects.
   Parts count against the filesystem's quota until the upload completes or is aborted.
-- **Abandoned multipart uploads stay** until aborted; there are no lifecycle rules to expire them.
-  `ListMultipartUploads` finds them.
+- `ListObjectVersions` reads the list of every key that has history for each page, so it slows
+  as that number grows.
+- A removal of the latest version that races a new delete marker for the same key can leave the
+  object visible above the marker. A removal that stops half way (gateway killed) can leave a
+  version listed; remove it again. If restoring a version is impossible because a file now holds
+  one of its key's directories, it stays noncurrent.
+- A write that reads the bucket's versioning state just before it is first enabled can still
+  replace an object without keeping it.
+- **Abandoned multipart uploads stay** until aborted, by a client or by a [lifecycle rule](#lifecycle)
+  with the lifecycle pass switched on. `ListMultipartUploads` finds them.
 - Retention is enforced atomically only against writes that publish by rename (`PutObject`, a copy
   to another key, multipart completion), and only once every metadata node is upgraded. Otherwise:
   - A `DeleteObject` (or `DeleteObjects` entry) racing the `PutObjectRetention` that locks its
@@ -356,6 +640,10 @@ with 501 and `x-amz-rdma-reply: 501`, and nothing is stored.
 `scripts/s3bench.py` benchmarks PUT and GET and compares gateway configurations on a local cluster
 ([NATIVE_HWBENCH](NATIVE_HWBENCH.md#s3-gateway-scriptss3benchpy)); it makes no performance claim.
 
+Notifications are tested by the unit tests in `src/notify.rs` and by `tests/notify.rs`, which runs
+the gateway against an in-process cluster and a local plain-HTTP receiver. They have not been run
+against a real webhook over HTTPS or deployed with the chart.
+
 Integration tests (`crates/atlas-native-s3/tests/s3.rs`) run the gateway against an in-process
 3-metadata, 3-data-node cluster: signed and unsigned access, per-key grants, a 12 MiB multipart
 upload, listing order and paging across delimiters and prefixes, headers, ranges, copies,
@@ -373,6 +661,13 @@ retention, a wrong `Content-MD5`, a quota and a disconnected upload; and fallbac
 key and with the data nodes unreachable. These tests use plaintext data nodes; direct I/O over
 mTLS is covered by the client's tests, not through the gateway, and RDMA not through the gateway at
 all. The chart values are render-tested only (`scripts/helm-native-s3-direct-check.sh`).
+
+Lifecycle (`tests/lifecycle/mod.rs`, run as part of `s3.rs`): the configuration calls and refusals,
+passes judged at chosen times (boundaries are unit tests in `src/lifecycle.rs`), dry runs,
+retention locks, foreign files with old modification times, stale or locked removals, two gateways
+passing at once, upload aborts, and a proxy standing in for a cluster without the conditional
+unlink. Not tested: the `atlas-native-s3` binary's timer and flags, a rolling upgrade with real older
+binaries, or a large bucket.
 
 On 2026-11-28 `deploy/native/s3-conditional-check.sh` passed 43 of 43 checks with aws-cli 2.42.5 on the
 lab host: conditional puts and multipart completion, three rounds of 8 concurrent creates through two

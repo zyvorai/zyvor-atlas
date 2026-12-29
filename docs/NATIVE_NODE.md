@@ -590,7 +590,7 @@ and file, never a value.
 | Role | May call |
 | --- | --- |
 | `read-only` | `GET`s: status, members, listings, volume, snapshot and file data, filesystem metadata (content tags included), diffs, exports and transfers. Includes the changes list, `GET /v1/fs/{fs}/changes`. |
-| `data` | The data path of mounts, S3, NFS, SMB and `ublk`: everything under a filesystem's inodes (content tags included), rename and conditional rename (`rename-if`), sessions, locks, `statfs`, the changes list (`GET /v1/fs/{fs}/changes`), volume data (read and write), status and the volume and filesystem listings. |
+| `data` | The data path of mounts, S3, NFS, SMB and `ublk`: everything under a filesystem's inodes (content tags included), rename, conditional rename (`rename-if`) and conditional unlink (`unlink-if`), sessions, locks, `statfs`, the changes list (`GET /v1/fs/{fs}/changes`), volume data (read and write), status and the volume and filesystem listings. |
 | `lifecycle` | Create, resize, delete, snapshot, clone and **lock** volumes, filesystems and snapshots; quotas; activity; reduction; listings. No file or volume data. The CSI controller's role. |
 | `replication` | What `atlas-native-replicate` calls on either side: filesystem listings, create filesystem, create and delete filesystem snapshots, diffs, file data reads, and `replica/apply`, `replica/inodes/*/data` and `replica/commit`. |
 | `admin` | Every route the node knows **except unlock**, including membership changes, repair, GC, tiering, export and import, locality pins, replica promote and demote. |

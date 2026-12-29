@@ -6,7 +6,16 @@
 //! virtual-hosted style for `--domain`). Runs until SIGTERM or SIGINT, then finishes in-flight
 //! requests and closes its cluster sessions.
 
-use std::{net::SocketAddr, path::PathBuf, process::ExitCode, sync::Arc, time::Duration};
+use std::{
+    net::SocketAddr,
+    path::PathBuf,
+    process::ExitCode,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
 
 use atlas_native::TlsIdentity;
 use atlas_native_fuse::{
@@ -15,8 +24,12 @@ use atlas_native_fuse::{
     ops::{rdma_config, DirectReads, Ops, OpsConfig},
 };
 use atlas_native_s3::{
+    audit::{AuditLog, ConnInfo, Front},
     config::{self, BucketSpec, CredentialSpec},
+    iam::{self, Iam},
+    notify::{NotificationsSpec, Notifier},
     service::Gateway,
+    sse::{KeyProvider, LocalKeys, Sse},
     store::Bucket,
 };
 use clap::Parser;
@@ -24,12 +37,15 @@ use hyper_util::{
     rt::{TokioExecutor, TokioIo},
     server::conn::auto::Builder as ConnBuilder,
 };
-use s3s::{auth::SimpleAuth, host::MultiDomain, service::S3ServiceBuilder};
+use s3s::{auth::SimpleAuth, host::MultiDomain};
 use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
 
 /// How often temporary files that could not be removed are tried again.
 const LEFTOVER_RETRY: Duration = Duration::from_secs(30);
+
+/// How long queued event notifications get at shutdown.
+const NOTIFY_GRACE: Duration = Duration::from_secs(10);
 
 #[derive(Parser)]
 #[command(version, about = "Serve atlas-native filesystems over the S3 API")]
@@ -58,6 +74,20 @@ struct Args {
     /// JSON list of access keys: `[{"access_key": "...", "secret_key": "..."}]`.
     #[arg(long)]
     credentials_file: PathBuf,
+    /// JSON file of webhook destinations for bucket event notifications (off without it). It
+    /// holds signing secrets.
+    #[arg(long, env = "ATLAS_NATIVE_S3_NOTIFICATIONS_FILE")]
+    notifications_file: Option<PathBuf>,
+    /// JSON access policies for keys and buckets, and OIDC roles (`docs/NATIVE_S3_ACCESS.md`).
+    #[arg(long)]
+    iam_file: Option<PathBuf>,
+    /// File of at least 32 random bytes that signs temporary credentials; the same on every
+    /// replica. Needed when the IAM file has `oidc`.
+    #[arg(long, requires = "iam_file")]
+    sts_key_file: Option<PathBuf>,
+    /// Append one JSON record per request to this file (`-`: standard output).
+    #[arg(long)]
+    audit_log: Option<PathBuf>,
     #[arg(long, default_value = "0.0.0.0:9000")]
     listen: SocketAddr,
     /// Serve HTTPS with this PEM certificate chain (and `--tls-key`).
@@ -65,6 +95,13 @@ struct Args {
     tls_cert: Option<PathBuf>,
     #[arg(long, requires = "tls_cert")]
     tls_key: Option<PathBuf>,
+    /// Offer SSE-S3, with the keys in this file:
+    /// `{"active": "k1", "keys": {"k1": "<64 hex characters>"}}`. Off without it.
+    #[arg(long)]
+    sse_s3_key_file: Option<PathBuf>,
+    /// Offer SSE-C. Needs `--tls-cert`: customer keys are accepted over HTTPS only.
+    #[arg(long, requires = "tls_cert")]
+    sse_c: bool,
     /// Domain for virtual-hosted-style requests (`<bucket>.<domain>`); repeatable.
     #[arg(long)]
     domain: Vec<String>,
@@ -115,6 +152,12 @@ struct Args {
     /// Give up on a data-node connect or request after this long and use the leader instead.
     #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u64).range(1..))]
     data_timeout_secs: u64,
+    /// Apply bucket lifecycle rules this often (they delete objects). 0 = never.
+    #[arg(long, default_value_t = 0)]
+    lifecycle_interval_secs: u64,
+    /// With `--lifecycle-interval-secs`: log what the rules would delete, and delete nothing.
+    #[arg(long, requires = "lifecycle_interval_secs")]
+    lifecycle_dry_run: bool,
 }
 
 fn read(path: &PathBuf, what: &str) -> Result<Vec<u8>, String> {
@@ -220,6 +263,32 @@ fn bucket(args: &Args, ops_cfg: &OpsConfig, spec: &BucketSpec) -> Result<Bucket,
     Ok(b)
 }
 
+fn sse(args: &Args) -> Result<Sse, String> {
+    let provider = args
+        .sse_s3_key_file
+        .as_ref()
+        .map(|p| {
+            LocalKeys::load(p)
+                .map(|k| Arc::new(k) as Arc<dyn KeyProvider>)
+                .map_err(|e| format!("SSE-S3 key file {}: {e}", p.display()))
+        })
+        .transpose()?;
+    Ok(Sse::new(provider, args.sse_c))
+}
+
+/// The log filter with SSE-C on: the HTTP libraries print request headers, the customer key
+/// among them, below `warn`, so whatever `RUST_LOG` asks of them is replaced.
+fn without_header_logs(filter: &str) -> String {
+    let quiet = ["s3s", "hyper", "h2"];
+    filter
+        .split(',')
+        .filter(|d| !quiet.iter().any(|q| d.trim().starts_with(q)))
+        .map(str::to_string)
+        .chain(quiet.iter().map(|q| format!("{q}=warn")))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 fn tls(args: &Args) -> Result<Option<TlsAcceptor>, String> {
     use rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
     let (Some(cert), Some(key)) = (&args.tls_cert, &args.tls_key) else {
@@ -261,6 +330,53 @@ fn report_fallbacks(b: &Bucket, seen: &mut (u64, u64)) {
     }
 }
 
+/// Lifecycle passes over every writable bucket until `stop`. The first one starts after a random
+/// part of the interval, so that replicas started together do not all walk at once.
+async fn run_lifecycle(
+    buckets: Vec<Arc<Bucket>>,
+    interval: Duration,
+    dry_run: bool,
+    stop: Arc<AtomicBool>,
+) {
+    let mut wait = interval.mul_f64(f64::from(uuid::Uuid::new_v4().as_bytes()[0]) / 256.0);
+    loop {
+        let until = tokio::time::Instant::now() + wait;
+        while tokio::time::Instant::now() < until {
+            if stop.load(Ordering::Relaxed) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(500).min(interval)).await;
+        }
+        wait = interval;
+        for b in &buckets {
+            if stop.load(Ordering::Relaxed) {
+                return;
+            }
+            let (bucket, stop) = (b.clone(), stop.clone());
+            match tokio::task::spawn_blocking(move || bucket.apply_lifecycle(None, dry_run, &stop))
+                .await
+            {
+                Ok(Ok(r)) if r != Default::default() => tracing::info!(
+                    bucket = %b.name,
+                    dry_run,
+                    expired = r.expired,
+                    expired_bytes = r.expired_bytes,
+                    aborted_uploads = r.aborted_uploads,
+                    locked = r.locked,
+                    changed = r.changed,
+                    failed = r.failed,
+                    "lifecycle pass"
+                ),
+                Ok(Ok(_)) => {}
+                Ok(Err(e)) => {
+                    tracing::warn!(bucket = %b.name, error = %e, "lifecycle pass failed");
+                }
+                Err(_) => tracing::warn!(bucket = %b.name, "lifecycle pass panicked"),
+            }
+        }
+    }
+}
+
 async fn run(args: Args) -> Result<(), String> {
     let specs: Vec<BucketSpec> = serde_json::from_slice(&read(&args.buckets_file, "buckets file")?)
         .map_err(|e| format!("buckets file: {e}"))?;
@@ -277,6 +393,31 @@ async fn run(args: Args) -> Result<(), String> {
         )?;
     let grants = config::grants(&creds, &specs)?;
     let mut auth = SimpleAuth::new();
+    // Read before anything is served: a policy that cannot be applied stops the start.
+    let iam = args
+        .iam_file
+        .as_ref()
+        .map(|path| {
+            let sts_key = args
+                .sts_key_file
+                .as_ref()
+                .map(|p| read(p, "STS key file"))
+                .transpose()?;
+            Iam::parse(
+                &read(path, "IAM file")?,
+                path.parent().unwrap_or(std::path::Path::new(".")),
+                &creds.iter().map(|c| c.access_key.as_str()).collect(),
+                &specs.iter().map(|s| s.bucket.as_str()).collect(),
+                sts_key.as_deref(),
+            )
+            .map_err(|e| format!("IAM file: {e}"))
+        })
+        .transpose()?;
+    let audit = args
+        .audit_log
+        .as_ref()
+        .map(|p| AuditLog::open(p).map_err(|e| format!("audit log {}: {e}", p.display())))
+        .transpose()?;
     for c in creds {
         auth.register(c.access_key, c.secret_key.into());
     }
@@ -291,10 +432,25 @@ async fn run(args: Args) -> Result<(), String> {
                 .collect::<Result<Vec<_>, _>>()
         })?
     };
-    let gateway = Gateway::new(buckets, Some(grants));
+    let mut gateway = Gateway::new(buckets, Some(grants)).with_sse(sse(&args)?);
+    if let Some(iam) = iam {
+        gateway = gateway.with_iam(iam);
+    }
+    let notifier = match &args.notifications_file {
+        Some(path) => {
+            // The parse error never quotes the file: it holds secrets.
+            let spec: NotificationsSpec =
+                serde_json::from_slice(&read(path, "notifications file")?)
+                    .map_err(|e| format!("notifications file is not valid (line {})", e.line()))?;
+            let names = specs.iter().map(|s| s.bucket.as_str()).collect();
+            let notifier = Notifier::start(spec, &names)?;
+            gateway = gateway.with_notifications(notifier.clone());
+            Some(notifier)
+        }
+        None => None,
+    };
     let service = {
-        let mut b = S3ServiceBuilder::new(gateway.clone());
-        b.set_auth(auth);
+        let mut b = iam::service_builder(gateway.clone(), auth);
         if !args.domain.is_empty() {
             b.set_host(MultiDomain::new(&args.domain).map_err(|e| format!("--domain: {e}"))?);
         }
@@ -307,6 +463,8 @@ async fn run(args: Args) -> Result<(), String> {
     tracing::info!(
         listen = %args.listen,
         tls = acceptor.is_some(),
+        sse_s3 = args.sse_s3_key_file.is_some(),
+        sse_c = args.sse_c,
         buckets = specs.len(),
         direct_reads = args.direct_reads,
         direct_writes = args.direct_writes,
@@ -327,6 +485,16 @@ async fn run(args: Args) -> Result<(), String> {
             }
         })
     };
+    let stop = Arc::new(AtomicBool::new(false));
+    let lifecycle = (args.lifecycle_interval_secs > 0).then(|| {
+        let buckets: Vec<_> = gateway.buckets().cloned().collect();
+        tokio::spawn(run_lifecycle(
+            buckets,
+            Duration::from_secs(args.lifecycle_interval_secs),
+            args.lifecycle_dry_run,
+            stop.clone(),
+        ))
+    });
     let http = ConnBuilder::new(TokioExecutor::new());
     let graceful = hyper_util::server::graceful::GracefulShutdown::new();
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
@@ -344,9 +512,14 @@ async fn run(args: Args) -> Result<(), String> {
             _ = term.recv() => break,
         };
         let _ = socket.set_nodelay(true);
+        let conn_info = ConnInfo {
+            peer: Some(peer.ip()),
+            tls: acceptor.is_some(),
+        };
+        let service = Front::new(service.clone(), conn_info, audit.clone());
         match &acceptor {
             Some(acceptor) => {
-                let (acceptor, http, service) = (acceptor.clone(), http.clone(), service.clone());
+                let (acceptor, http) = (acceptor.clone(), http.clone());
                 let watcher = graceful.watcher();
                 tokio::spawn(async move {
                     match acceptor.accept(socket).await {
@@ -362,7 +535,7 @@ async fn run(args: Args) -> Result<(), String> {
             }
             None => {
                 let conn = graceful.watch(
-                    http.serve_connection(TokioIo::new(socket), service.clone())
+                    http.serve_connection(TokioIo::new(socket), service)
                         .into_owned(),
                 );
                 tokio::spawn(async move {
@@ -377,6 +550,14 @@ async fn run(args: Args) -> Result<(), String> {
         () = tokio::time::sleep(Duration::from_secs(30)) => tracing::warn!("requests still running after 30 s"),
     }
     sweeper.abort();
+    // A pass under way ends at its next object, before the sessions close.
+    stop.store(true, Ordering::Relaxed);
+    if let Some(task) = lifecycle {
+        let _ = task.await;
+    }
+    if let Some(n) = notifier {
+        n.shutdown(NOTIFY_GRACE).await;
+    }
     tokio::task::block_in_place(|| {
         for b in gateway.buckets() {
             let left = b.remove_leftovers();
@@ -393,14 +574,17 @@ async fn run(args: Args) -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
-    atlas_native_fuse::logging::init(
-        "atlas_native_s3=info,atlas_native_fuse=info,s3s=warn",
-        std::io::stderr,
-    );
+    const LOG: &str = "atlas_native_s3=info,atlas_native_fuse=info,s3s=warn";
+    let args = Args::parse();
+    if args.sse_c {
+        let filter = std::env::var("RUST_LOG").unwrap_or_else(|_| LOG.into());
+        // No other thread runs yet.
+        std::env::set_var("RUST_LOG", without_header_logs(&filter));
+    }
+    atlas_native_fuse::logging::init(LOG, std::io::stderr);
     // reqwest's rustls backend can't pick between ring and aws-lc-rs when both are compiled in.
     #[allow(deprecated)] // rustls 0.23.48: ring provider has no post-quantum kx
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let args = Args::parse();
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -499,5 +683,13 @@ mod tests {
         assert!(data_identity(&args(&api_only)).unwrap().is_none());
         let half = ["--direct-reads", "--data-ca-file", &ca];
         assert!(data_identity(&args(&half)).unwrap_err().contains("both"));
+    }
+
+    #[test]
+    fn sse_c_silences_the_libraries_that_log_headers() {
+        assert_eq!(
+            without_header_logs("debug,s3s::ops=trace,hyper_util=debug,atlas_native_s3=debug"),
+            "debug,atlas_native_s3=debug,s3s=warn,hyper=warn,h2=warn"
+        );
     }
 }
