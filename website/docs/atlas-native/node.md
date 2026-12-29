@@ -88,7 +88,7 @@ data-node addresses are `host:port` and resolved on every connect, so DNS names 
 | `metadata.erasure_min_bytes` | 64 KiB | Smaller extents (file tails, small files) are still replicated. |
 | `metadata.concurrent_commits` | off | Writes of new or completely replaced extents commit concurrently ([Concurrent commits](./metadata.md#concurrent-commits-opt-in)). Acts on a group's leader; set it on every metadata node. Not measured. |
 | `metadata.atomic_truncate` | off | A truncate into an extent is one metadata command once every metadata node decodes it ([Atomic truncate](./filesystem.md#atomic-truncate-opt-in)). Acts on a group's leader; set it on every metadata node, after reading the [upgrade and downgrade rules](./filesystem.md#upgrading-and-downgrading): **older builds cannot replay a log that holds the command**. Not measured. |
-| `metadata.spread_placement` | off | Spread new data over all data nodes in proportion to `free_bytes` ([Spread placement](./metadata.md#spread-placement-opt-in)). Acts on a group's leader; set it on every metadata node. Not measured. |
+| `metadata.spread_placement` | on | Spread new data over all data nodes in proportion to the room they report ([Spread placement](./metadata.md#spread-placement)). Acts on a group's leader; set it on every metadata node. Not measured. |
 | `metadata.min_replicas` | unset | Commit writes with at least this many of `replicas` copies and add the rest later, so writes carry on with data nodes down ([Degraded writes](./metadata.md#degraded-writes-opt-in)). At least 2. Set it on every metadata node, after reading the upgrade rules: **older builds cannot replay a log that holds its commands**. Not measured. |
 | `metadata.drain_nodes` | `[]` | Ids of `data_nodes` to empty: their parts move to other nodes and new data goes elsewhere when it can ([Drain and rebalance](./metadata.md#drain-and-rebalance-opt-in), which says when a node is safe to remove). Set it on every metadata node. Not measured. |
 | `metadata.rebalance_threshold_percent` | unset | Move data from fuller data nodes to emptier ones while a node's stored bytes differ from its share (by `free_bytes`) by more than this percentage, 1 to 100 ([Drain and rebalance](./metadata.md#drain-and-rebalance-opt-in)). Set it on every metadata node. Not measured. |
@@ -109,10 +109,14 @@ data-node addresses are `host:port` and resolved on every connect, so DNS names 
 | `metadata.tiering` | unset | Move cold extents to object storage; see [Tiering](#tiering). |
 | `metadata.groups` | 1 | Raft groups the namespace is sharded across (1–64), all on `metadata.listen`; see [Metadata groups](#metadata-groups). Every metadata node must use the same value. It can be raised later but never lowered. |
 | `data_nodes[].host` / `rack` / `zone` | `id` / `id` / empty | Failure domains for placement; replicas always land on distinct hosts. |
-| `data_nodes[].free_bytes` | 1 TiB | Placement capacity hint. |
+| `data_nodes[].free_bytes` | 1 TiB | Placement capacity hint: the order without spread placement, the weight with it when a node cannot report its room or rebalancing is on. |
 | `data_nodes[].devices` | 1 | How many devices that data node serves; new replicas are striped across them round-robin. |
 | `data_node.devices` | `[]` | `[{"path", "backend"?}]`, served in index order. Empty: one `file` device at `data_dir/data/nvme0.data`. |
 | `data_node.preallocate` | off | `{"enabled", "ahead_bytes"?, "step_bytes"?}`: zero `file` devices ahead of their appends (see "Preallocation" below). |
+
+The near-full and full limits of data nodes are not config keys but the environment variables
+`ATLAS_NATIVE_NEARFULL_PERCENT` and `ATLAS_NATIVE_FULL_PERCENT`
+([Near-full and full limits](./metadata.md#near-full-and-full-limits-opt-in)).
 
 ### Devices
 
@@ -595,7 +599,7 @@ and file, never a value.
 | Role | May call |
 | --- | --- |
 | `read-only` | `GET`s: status, members, listings, volume, snapshot and file data, filesystem metadata (content tags included), diffs, exports and transfers. Includes the changes list, `GET /v1/fs/{fs}/changes`. |
-| `data` | The data path of mounts, S3, NFS, SMB and `ublk`: everything under a filesystem's inodes (content tags included), rename and conditional rename (`rename-if`), sessions, locks, `statfs`, the changes list (`GET /v1/fs/{fs}/changes`), volume data (read and write), status and the volume and filesystem listings. |
+| `data` | The data path of mounts, S3, NFS, SMB and `ublk`: everything under a filesystem's inodes (content tags included), rename, conditional rename (`rename-if`) and conditional unlink (`unlink-if`), sessions, locks, `statfs`, the changes list (`GET /v1/fs/{fs}/changes`), volume data (read and write), status and the volume and filesystem listings. |
 | `lifecycle` | Create, resize, delete, snapshot, clone and **lock** volumes, filesystems and snapshots; quotas; activity; reduction; listings. No file or volume data. The CSI controller's role. |
 | `replication` | What `atlas-native-replicate` calls on either side: filesystem listings, create filesystem, create and delete filesystem snapshots, diffs, file data reads, and `replica/apply`, `replica/inodes/*/data` and `replica/commit`. |
 | `admin` | Every route the node knows **except unlock**, including membership changes, repair, GC, tiering, export and import, locality pins, replica promote and demote. |

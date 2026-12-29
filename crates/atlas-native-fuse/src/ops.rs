@@ -21,8 +21,8 @@ use std::{
 use atlas_native::{
     checksum,
     engine::{Appended, Attr, DirEntry, FileLayout, FsStat, LayoutExtent, NewNode},
-    BlockStore, ConditionalRename, NodeType, RdmaConfig, RdmaSnapshot, RemoteDevice, SetAttr,
-    TlsIdentity,
+    BlockStore, ConditionalRename, ConditionalUnlink, NodeType, RdmaConfig, RdmaSnapshot,
+    RemoteDevice, SetAttr, TlsIdentity,
 };
 use reqwest::Method;
 use serde_json::json;
@@ -1210,6 +1210,34 @@ impl Ops {
                 status: 404, code, ..
             }) if code.is_empty() => Err(libc::ENOSYS),
             Err(e) if ambiguous && e.is_not_found() => Ok(Renamed::SourceGone),
+            Err(e) => Err(errno(e)),
+        }
+    }
+
+    /// [`Self::unlink`] applied only if the file is unchanged and unlocked when it takes effect
+    /// (`r.fs` and `r.now_ns` are the server's to set). `ECANCELED`: it changed; `EAGAIN`: it
+    /// is retention-locked; `ENOENT`: it is gone; `EOPNOTSUPP` or `ENOSYS`: the cluster can't
+    /// do this yet. In every error case nothing changed.
+    pub fn unlink_if(&self, r: &ConditionalUnlink) -> Result<(), Errno> {
+        self.forget_entry(r.parent, &r.name);
+        if let Ok(mut c) = self.attrs.lock() {
+            c.clear();
+        }
+        let body = serde_json::to_value(r).map_err(|_| libc::EINVAL)?;
+        let mut ambiguous = false;
+        match self.client.request_noting(
+            Method::POST,
+            &self.path("/unlink-if"),
+            Body::Json(body),
+            Retry::Idempotent,
+            &mut ambiguous,
+        ) {
+            Ok(_) => Ok(()),
+            Err(Error::Api {
+                status: 404, code, ..
+            }) if code.is_empty() => Err(libc::ENOSYS),
+            // An earlier attempt whose answer was lost removed it.
+            Err(e) if ambiguous && e.is_not_found() => Ok(()),
             Err(e) => Err(errno(e)),
         }
     }

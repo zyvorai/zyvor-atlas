@@ -21,6 +21,7 @@ mod rdma;
 
 use crate::{
     checksum,
+    lifecycle::Lifecycle,
     notify::{Event, Notice, Notifier},
     rdma::{declined_upload, token as rdma_token, ObjectTransfer},
     store::{
@@ -599,6 +600,48 @@ impl S3 for Gateway {
             NotImplemented,
             "buckets are atlas-native filesystems; remove one from the gateway's bucket list"
         ))
+    }
+
+    async fn put_bucket_lifecycle_configuration(
+        &self,
+        req: S3Request<PutBucketLifecycleConfigurationInput>,
+    ) -> S3Result<S3Response<PutBucketLifecycleConfigurationOutput>> {
+        let b = self.bucket(req.credentials.as_ref(), &req.input.bucket, true)?;
+        let rules = Lifecycle::from_s3(
+            req.input
+                .lifecycle_configuration
+                .ok_or_else(|| s3_error!(MalformedXML, "a configuration is required"))?,
+        )?;
+        blocking(move || b.set_lifecycle(&rules)).await?;
+        Ok(S3Response::new(
+            PutBucketLifecycleConfigurationOutput::default(),
+        ))
+    }
+
+    async fn get_bucket_lifecycle_configuration(
+        &self,
+        req: S3Request<GetBucketLifecycleConfigurationInput>,
+    ) -> S3Result<S3Response<GetBucketLifecycleConfigurationOutput>> {
+        let b = self.bucket(req.credentials.as_ref(), &req.input.bucket, false)?;
+        let rules = blocking(move || b.lifecycle()).await?.ok_or_else(|| {
+            s3_error!(
+                NoSuchLifecycleConfiguration,
+                "the bucket has no lifecycle rules"
+            )
+        })?;
+        Ok(S3Response::new(GetBucketLifecycleConfigurationOutput {
+            rules: Some(rules.to_s3()?),
+            ..Default::default()
+        }))
+    }
+
+    async fn delete_bucket_lifecycle(
+        &self,
+        req: S3Request<DeleteBucketLifecycleInput>,
+    ) -> S3Result<S3Response<DeleteBucketLifecycleOutput>> {
+        let b = self.bucket(req.credentials.as_ref(), &req.input.bucket, true)?;
+        blocking(move || b.delete_lifecycle()).await?;
+        Ok(S3Response::new(DeleteBucketLifecycleOutput::default()))
     }
 
     async fn head_object(

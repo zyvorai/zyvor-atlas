@@ -6,7 +6,16 @@
 //! virtual-hosted style for `--domain`). Runs until SIGTERM or SIGINT, then finishes in-flight
 //! requests and closes its cluster sessions.
 
-use std::{net::SocketAddr, path::PathBuf, process::ExitCode, sync::Arc, time::Duration};
+use std::{
+    net::SocketAddr,
+    path::PathBuf,
+    process::ExitCode,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
 
 use atlas_native::TlsIdentity;
 use atlas_native_fuse::{
@@ -123,6 +132,12 @@ struct Args {
     /// Give up on a data-node connect or request after this long and use the leader instead.
     #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u64).range(1..))]
     data_timeout_secs: u64,
+    /// Apply bucket lifecycle rules this often (they delete objects). 0 = never.
+    #[arg(long, default_value_t = 0)]
+    lifecycle_interval_secs: u64,
+    /// With `--lifecycle-interval-secs`: log what the rules would delete, and delete nothing.
+    #[arg(long, requires = "lifecycle_interval_secs")]
+    lifecycle_dry_run: bool,
 }
 
 fn read(path: &PathBuf, what: &str) -> Result<Vec<u8>, String> {
@@ -269,6 +284,53 @@ fn report_fallbacks(b: &Bucket, seen: &mut (u64, u64)) {
     }
 }
 
+/// Lifecycle passes over every writable bucket until `stop`. The first one starts after a random
+/// part of the interval, so that replicas started together do not all walk at once.
+async fn run_lifecycle(
+    buckets: Vec<Arc<Bucket>>,
+    interval: Duration,
+    dry_run: bool,
+    stop: Arc<AtomicBool>,
+) {
+    let mut wait = interval.mul_f64(f64::from(uuid::Uuid::new_v4().as_bytes()[0]) / 256.0);
+    loop {
+        let until = tokio::time::Instant::now() + wait;
+        while tokio::time::Instant::now() < until {
+            if stop.load(Ordering::Relaxed) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(500).min(interval)).await;
+        }
+        wait = interval;
+        for b in &buckets {
+            if stop.load(Ordering::Relaxed) {
+                return;
+            }
+            let (bucket, stop) = (b.clone(), stop.clone());
+            match tokio::task::spawn_blocking(move || bucket.apply_lifecycle(None, dry_run, &stop))
+                .await
+            {
+                Ok(Ok(r)) if r != Default::default() => tracing::info!(
+                    bucket = %b.name,
+                    dry_run,
+                    expired = r.expired,
+                    expired_bytes = r.expired_bytes,
+                    aborted_uploads = r.aborted_uploads,
+                    locked = r.locked,
+                    changed = r.changed,
+                    failed = r.failed,
+                    "lifecycle pass"
+                ),
+                Ok(Ok(_)) => {}
+                Ok(Err(e)) => {
+                    tracing::warn!(bucket = %b.name, error = %e, "lifecycle pass failed");
+                }
+                Err(_) => tracing::warn!(bucket = %b.name, "lifecycle pass panicked"),
+            }
+        }
+    }
+}
+
 async fn run(args: Args) -> Result<(), String> {
     let specs: Vec<BucketSpec> = serde_json::from_slice(&read(&args.buckets_file, "buckets file")?)
         .map_err(|e| format!("buckets file: {e}"))?;
@@ -348,6 +410,16 @@ async fn run(args: Args) -> Result<(), String> {
             }
         })
     };
+    let stop = Arc::new(AtomicBool::new(false));
+    let lifecycle = (args.lifecycle_interval_secs > 0).then(|| {
+        let buckets: Vec<_> = gateway.buckets().cloned().collect();
+        tokio::spawn(run_lifecycle(
+            buckets,
+            Duration::from_secs(args.lifecycle_interval_secs),
+            args.lifecycle_dry_run,
+            stop.clone(),
+        ))
+    });
     let http = ConnBuilder::new(TokioExecutor::new());
     let graceful = hyper_util::server::graceful::GracefulShutdown::new();
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
@@ -398,6 +470,11 @@ async fn run(args: Args) -> Result<(), String> {
         () = tokio::time::sleep(Duration::from_secs(30)) => tracing::warn!("requests still running after 30 s"),
     }
     sweeper.abort();
+    // A pass under way ends at its next object, before the sessions close.
+    stop.store(true, Ordering::Relaxed);
+    if let Some(task) = lifecycle {
+        let _ = task.await;
+    }
     if let Some(n) = notifier {
         n.shutdown(NOTIFY_GRACE).await;
     }

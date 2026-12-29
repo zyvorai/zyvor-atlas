@@ -1361,7 +1361,8 @@ fn refusing_proxy(upstream: SocketAddr, refuse: u16) -> String {
         }
         let mut body = vec![0; len];
         reader.read_exact(&mut body)?;
-        if head.lines().next().unwrap_or("").contains("/rename-if") {
+        let request = head.lines().next().unwrap_or("");
+        if request.contains("/rename-if") || request.contains("/unlink-if") {
             let (reason, text) = match refuse {
                 404 => ("Not Found", "no such route"),
                 _ => ("Conflict", r#"{"code":"unsupported","error":"not yet"}"#),
@@ -2191,3 +2192,5 @@ fn unreachable_data_nodes_fall_back_to_the_leader() {
 
 #[path = "s3_notify/mod.rs"]
 mod s3_notify;
+
+mod lifecycle;

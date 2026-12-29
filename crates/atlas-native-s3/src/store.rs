@@ -36,7 +36,7 @@ const UPLOADS_DIR: &str = ".atlas_s3_uploads";
 const META_XATTR: &str = "user.atlas.s3";
 const UPLOAD_XATTR: &str = "user.atlas.s3.upload";
 /// On an object: Unix seconds until which it is retention-locked (decimal, compliance mode).
-const RETAIN_XATTR: &str = "user.atlas.s3.retain";
+pub(crate) const RETAIN_XATTR: &str = "user.atlas.s3.retain";
 /// On the root: when the gateway first served the bucket (decimal ns since the epoch).
 const CREATED_XATTR: &str = "user.atlas.s3.created";
 pub const MAX_KEY_BYTES: usize = 1024;
@@ -456,7 +456,7 @@ impl Bucket {
     }
 
     /// Unix seconds the object is retention-locked until (0 = not locked).
-    fn retained_until(&self, ino: u64) -> Result<u64, StoreError> {
+    pub(crate) fn retained_until(&self, ino: u64) -> Result<u64, StoreError> {
         match self.ops.getxattr(ino, RETAIN_XATTR) {
             Ok(v) => Ok(std::str::from_utf8(&v)
                 .ok()
@@ -580,6 +580,27 @@ impl Bucket {
 
     fn is_marker(&self, dir: u64) -> Result<bool, StoreError> {
         Ok(self.meta::<ObjectMeta>(dir, META_XATTR)?.is_some())
+    }
+
+    /// Whether the gateway's own record of `a` still describes it: it was written (or last had
+    /// its headers set) through the gateway, and its size and modification time are unchanged.
+    pub(crate) fn recorded(&self, a: &Attr) -> Result<bool, StoreError> {
+        Ok(self
+            .meta::<ObjectMeta>(a.ino, META_XATTR)?
+            .is_some_and(|m| m.size == a.size && m.mtime_ns == a.mtime_ns))
+    }
+
+    /// Removes the directories of `dirs` left empty (`chain[i]` holds `dirs[i]`), up to the
+    /// first that is a marker or still holds something.
+    pub(crate) fn prune(&self, chain: &[u64], dirs: &[&str]) {
+        for i in (0..dirs.len()).rev() {
+            if self.is_marker(chain[i + 1]).unwrap_or(true) {
+                break;
+            }
+            if self.ops.rmdir(chain[i], dirs[i]).is_err() {
+                break;
+            }
+        }
     }
 
     fn object(&self, a: &Attr) -> Result<Object, StoreError> {
@@ -1051,14 +1072,7 @@ impl Bucket {
                 Err(e) => return Err(e),
             },
         }
-        for i in (0..p.dirs.len()).rev() {
-            if self.is_marker(chain[i + 1]).unwrap_or(true) {
-                break;
-            }
-            if self.ops.rmdir(chain[i], p.dirs[i]).is_err() {
-                break;
-            }
-        }
+        self.prune(&chain, &p.dirs);
         Ok(())
     }
 

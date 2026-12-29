@@ -143,6 +143,7 @@ missing from it.
 |---|---|---|
 | `GET v1/fs/{fs}/changes` | `read-only`, `data` (limited tokens: their filesystems only) | Decided by the user on 2026-11-28; this branch had first left it admin only. |
 | `POST v1/fs/{fs}/rename-if` | `data`, as `rename` | Same effect as `rename` under extra conditions. Closed, every S3 PUT with a scoped `data` token would fail. |
+| `POST v1/fs/{fs}/unlink-if` | `data`, as `unlink` | Same effect as `unlink` under extra conditions. The S3 gateway's lifecycle pass needs it. |
 | `GET v1/fs/{fs}/inodes/{ino}/content-tag` | `read-only`, `data`, as `layout` | A digest of what `layout` and the attributes show; `--keep-cache` mounts use `data` tokens. |
 
 The chart's scoped `gateway` token holds `lifecycle` and `data`, so the gateway can list changes

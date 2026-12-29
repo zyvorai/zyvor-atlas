@@ -80,13 +80,16 @@ pub const CAP_DEGRADED_WRITES: u64 = 1 << 6;
 /// Capability bit: this build decodes the append ([`crate::FsOp::AppendExtents`]). A leader
 /// proposes it only once every replica it feeds has advertised it.
 pub const CAP_APPEND: u64 = 1 << 7;
+/// Capability bit: this build decodes the conditional unlink ([`crate::FsOp::UnlinkIf`]).
+pub const CAP_UNLINK_IF: u64 = 1 << 8;
 /// Every capability of this build.
 pub const CAPABILITIES: u64 = CAP_DELTA
     | CAP_FOLD_BATCH
     | CAP_RENAME_IF
     | CAP_ATOMIC_TRUNCATE
     | CAP_DEGRADED_WRITES
-    | CAP_APPEND;
+    | CAP_APPEND
+    | CAP_UNLINK_IF;
 
 #[derive(Debug, thiserror::Error)]
 pub enum RaftError {
