@@ -305,6 +305,46 @@ A violation is `400 InvalidTag` and changes nothing.
 - Secret keys never appear in logs, errors or API responses; a malformed key file is reported by
   line number only.
 
+## S3 over RDMA (protocol only, no transport)
+
+**The gateway cannot move data over RDMA.** It has no transport (no cuObject, NIXL or verbs code),
+and no flag, setting or build feature that adds one. What exists is the transport-independent half:
+the negotiation, a trait a transport implements (`atlas_native_s3::rdma::ObjectTransfer`), and the
+GET and PUT paths over it, tested with an in-memory fake that is part of the tests only.
+
+What a gateway does today with `x-amz-rdma-token`, so that a client with RDMA enabled stays safe:
+
+| Request | Answer |
+|---|---|
+| `PutObject`, `UploadPart` | `501 NotImplemented` with `x-amz-rdma-reply: 501`; nothing is stored. Send the data in the body, without the token. |
+| `GetObject` | The object over HTTP as usual (200 or 206), with `x-amz-rdma-reply: 501`. |
+
+Before this, the token was ignored, so an empty-body RDMA PUT stored an empty object over the key,
+unless it carried a checksum of the data (which then failed with `BadDigest`).
+
+The header names are those of NVIDIA's
+[cuObject documentation](https://docs.nvidia.com/gpudirect-storage/cuobject/technical-specifications-and-protocols.html).
+The reply values and fallback rules follow a draft "S3 RDMA Protocol Specification", not a
+published AWS standard; vendors differ (some answer a declined GET with an error instead).
+`x-amz-rdma-bytes-transferred` is a vendor convention. No client has been run against this.
+
+With a transport (only possible by writing code that calls `Gateway::with_object_transfer`):
+
+- The token must be among the request's signed headers (`403` otherwise). It is never logged or
+  echoed.
+- Signature, the key's grant, read-only buckets, write conditions and retention are checked before
+  the client's memory is touched. Conditions and retention are judged again at publish, and the
+  object still appears by rename.
+- `PutObject` needs an `x-amz-checksum-*` header, verified over the received bytes before publish
+  (`Content-MD5` too, if sent). The body must be empty, the size is that of the client's memory
+  (1 byte to 5 GiB), and keys ending in `/` are refused.
+- A GET, ranged or not, is written from the start of the client's memory, which must hold it. It
+  answers with an empty body, `x-amz-rdma-reply` `200` or `206`. If the transfer fails, the answer
+  is an error and the memory may hold part of the object.
+- Data moves in 4 MiB chunks. An abandoned request stops after the chunk in progress; an upload
+  publishes nothing and its temporary file is removed.
+- Not implemented: multipart parts over RDMA.
+
 ## Errors that come from being a filesystem
 
 | Situation | Response |

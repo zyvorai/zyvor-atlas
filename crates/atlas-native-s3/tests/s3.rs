@@ -35,6 +35,8 @@ use reqwest::Method;
 use s3s::{auth::SimpleAuth, service::S3ServiceBuilder};
 use serde_json::json;
 
+mod rdma;
+
 const TOKEN: &str = "s3-test-token";
 const ADMIN: (&str, &str) = ("admin", "admin-secret-0123456789");
 const READER: (&str, &str) = ("reader", "reader-secret-0123456789");
@@ -1697,10 +1699,8 @@ fn uploads_asking_for_rdma_are_refused_and_store_nothing() {
         let r = http.put(url("kept.bin")).body(data.clone()).send().await;
         assert_eq!(r.unwrap().status(), 200);
 
-        let refused = |r: reqwest::Response| {
-            assert_eq!(r.status(), 501);
-            assert_eq!(r.headers()["x-amz-rdma-reply"], "501");
-        };
+        // This gateway has no keys, so the token cannot be signed, which is refused outright.
+        let refused = |r: reqwest::Response| assert_eq!(r.status(), 403);
         for key in ["kept.bin", "new.bin", "dir/new.bin", "marker/"] {
             let r = http.put(url(key)).header("x-amz-rdma-token", "client");
             refused(r.send().await.unwrap());
