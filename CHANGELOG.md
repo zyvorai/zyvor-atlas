@@ -9,6 +9,12 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Added (S3 gateway benchmark)
+
+- `scripts/s3bench.py` measures the S3 gateway's PUT and GET throughput, latency and CPU seconds per GiB on a
+  throwaway local cluster, and compares gateway argument sets side by side (`docs/NATIVE_HWBENCH.md`). Its
+  results from one shared host are not performance claims.
+
 ### Fixed (volume names, expand auditing, snapshot images)
 
 - Discovery no longer renames an RBD volume to its image name: the name it was created under is kept.
