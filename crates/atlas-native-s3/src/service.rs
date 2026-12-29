@@ -465,6 +465,28 @@ async fn require_empty(body: Option<StreamingBlob>) -> S3Result<()> {
     Ok(())
 }
 
+/// Refuses an upload that asks for S3 over RDMA, which this gateway does not do. Such a request
+/// has an empty body (the data was to be moved over RDMA), so storing it would put an empty
+/// object or part in place of the data.
+fn decline_rdma_upload(request: &http::HeaderMap) -> S3Result<()> {
+    if !request.contains_key("x-amz-rdma-token") {
+        return Ok(());
+    }
+    let mut err = s3_error!(
+        NotImplemented,
+        "RDMA is not supported; send the data in the request body, without x-amz-rdma-token"
+    );
+    // These replace the response's headers, so the body's type is repeated.
+    let mut headers = http::HeaderMap::new();
+    headers.insert(
+        http::header::CONTENT_TYPE,
+        http::HeaderValue::from_static("application/xml"),
+    );
+    headers.insert("x-amz-rdma-reply", http::HeaderValue::from_static("501"));
+    err.set_headers(headers);
+    Err(err)
+}
+
 #[async_trait::async_trait]
 impl S3 for Gateway {
     async fn list_buckets(
@@ -629,6 +651,7 @@ impl S3 for Gateway {
         req: S3Request<PutObjectInput>,
     ) -> S3Result<S3Response<PutObjectOutput>> {
         let b = self.bucket(req.credentials.as_ref(), &req.input.bucket, true)?;
+        decline_rdma_upload(&req.headers)?;
         let trailers = req.trailing_headers;
         let input = req.input;
         let condition = write_condition(input.if_match.as_ref(), input.if_none_match.as_ref())?;
@@ -1103,6 +1126,7 @@ impl S3 for Gateway {
         req: S3Request<UploadPartInput>,
     ) -> S3Result<S3Response<UploadPartOutput>> {
         let b = self.bucket(req.credentials.as_ref(), &req.input.bucket, true)?;
+        decline_rdma_upload(&req.headers)?;
         let trailers = req.trailing_headers;
         let input = req.input;
         let mut expected = Checksum {

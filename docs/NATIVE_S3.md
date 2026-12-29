@@ -217,6 +217,9 @@ A violation is `400 InvalidTag` and changes nothing.
 | Filesystem quota exhausted | 507 `QuotaExceeded` (the partial object is removed) |
 | Body sent with a key ending in `/` | 400 `InvalidArgument` |
 
+S3 over RDMA is not supported. `PutObject` and `UploadPart` with `x-amz-rdma-token` are refused
+with 501 and `x-amz-rdma-reply: 501`, and nothing is stored.
+
 ## Limits
 
 - **Completing a multipart upload copies the parts** into the final object, so every byte is
