@@ -6,6 +6,7 @@
 //! in `s3.rs`.
 
 use std::{
+    collections::BTreeMap,
     net::{SocketAddr, TcpListener},
     path::Path,
     sync::Arc,
