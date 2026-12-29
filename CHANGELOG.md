@@ -9,6 +9,17 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Added (S3 lifecycle rules)
+
+- The atlas-native S3 gateway takes `Put`/`Get`/`DeleteBucketLifecycle`: expiry by age or date with
+  prefix, tag and size filters, and aborting incomplete multipart uploads. Current objects only;
+  transitions are refused.
+- The pass that applies the rules is **off by default** (`--lifecycle-interval-secs`, with
+  `--lifecycle-dry-run`). It never removes retention-locked objects.
+- New metadata command `UnlinkIf` (`POST /v1/fs/{fs}/unlink-if`, capability bit 256). Upgrade every
+  metadata node before enabling the pass. As with other new commands, a metadata log that holds one
+  cannot be replayed by an older release.
+
 ### Fixed (volume names, expand auditing, snapshot images)
 
 - Discovery no longer renames an RBD volume to its image name: the name it was created under is kept.

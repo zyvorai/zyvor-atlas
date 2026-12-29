@@ -104,6 +104,7 @@ All routes need the API token (and client certificate where configured), like th
 | `POST /v1/fs/{fs}/locality/pin` | `{"hosts": [...], "path"?, "after"?, "max_extents"?, "max_inodes"?}` → `{examined, local, moved, bytes_moved, tiered, erasure_coded, deferred, next, truncated}`. Leader only. |
 | `POST /v1/fs/{fs}/rename` | `{parent, name, new_parent, new_name}` → 204. |
 | `POST /v1/fs/{fs}/rename-if` | A compare-and-swap rename: `{parent, name, ino, new_parent, new_name, expect?, retain_xattr?}` → 204. `name` must still name `ino`. `expect`: `{"kind":"absent"}`, or `{"kind":"unchanged", ino, size, mtime_ns, xattr, value}` for the destination as it was read (`value`: the bytes of extended attribute `xattr`, `null` if unset); 412 `precondition` otherwise. `retain_xattr` names an attribute holding Unix seconds until which the destination can't be replaced (409 `locked`). A repeat that finds `ino` already at the destination succeeds. 409 `unsupported` until every metadata node can decode it; see [NATIVE_S3](./s3.md#conditional-writes). |
+| `POST /v1/fs/{fs}/unlink-if` | A compare-and-delete: `{parent, name, ino, size, mtime_ns, ctime_ns, retain_xattr?}` → 204. Removes `name` only if it still names file `ino` with that size and those times (412 `precondition` otherwise) and `retain_xattr` holds no later Unix time in seconds (409 `locked`). 409 `unsupported` until every metadata node can decode it; see [NATIVE_S3](./s3.md#lifecycle). |
 | `POST /v1/fs/{fs}/snapshots` | `{"name", "id"?}` → 201 `{"id"}`. |
 | `GET /v1/fs-snapshots` | `{"snapshots": [{id, fs_id, name, created_ns, inodes}]}`. |
 | `DELETE /v1/fs-snapshots/{id}` | 204. |
@@ -310,7 +311,9 @@ or erasure-coded shard it needs: the free space of their devices' filesystems, p
 the device files that deletes have freed. It is up to 5 seconds old, shared by all filesystems of
 the cluster, and does not count on compression or deduplication. It is absent, and `df` shows a
 large headroom instead, if a data node that takes writes cannot tell: an older build, or a device
-other than the `file` backend. Data nodes sharing one filesystem each count its free space.
+other than the `file` backend. Data nodes sharing one filesystem each count its free space. With a
+full limit set ([Near-full and full limits](./metadata.md#near-full-and-full-limits-opt-in)),
+what it keeps back is not counted.
 
 A write that fails because data nodes have no room is retried like one that finds too few nodes,
 since space may be freed meanwhile, but only for a short grace (`--full-grace-secs`, 3 by default)
@@ -684,7 +687,9 @@ block source), `state`, `used_bytes`, `over_cap` and `remaining_secs`.
   `workspace.discard`, `workspace.expire`).
 
 The same operations are MCP tools for agents (`list_workspaces`, `get_workspace`, and the guarded
-two-phase `create_workspace`, `reset_workspace`, `discard_workspace`); see [MCP.md](../control-plane/mcp.md). The only
+two-phase `create_workspace`, `submit_workspace`, `reset_workspace`, `discard_workspace`); see [MCP.md](../control-plane/mcp.md). A filesystem
+workspace can also be submitted, approved by someone else and published as a new filesystem; while it is under review it is not reset
+and its review deadline replaces its TTL ([API.md](../api-reference/index.md#agent-workspace-review-and-publish)). The only
 `atlasctl` command for workspaces is `workspace-changes` (below).
 
 Tested over the fixture driver through the gateway (`crates/atlas-gateway/tests/workspaces.rs`,

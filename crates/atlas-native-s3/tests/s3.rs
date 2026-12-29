@@ -1344,7 +1344,8 @@ fn refusing_proxy(upstream: SocketAddr, refuse: u16) -> String {
         }
         let mut body = vec![0; len];
         reader.read_exact(&mut body)?;
-        if head.lines().next().unwrap_or("").contains("/rename-if") {
+        let request = head.lines().next().unwrap_or("");
+        if request.contains("/rename-if") || request.contains("/unlink-if") {
             let (reason, text) = match refuse {
                 404 => ("Not Found", "no such route"),
                 _ => ("Conflict", r#"{"code":"unsupported","error":"not yet"}"#),
@@ -1664,3 +1665,5 @@ fn temporary_files_that_were_not_removed_are_removed_later() {
     assert_eq!(bucket.head("kept").unwrap().size, 0);
     assert_eq!(temporaries(), 0);
 }
+
+mod lifecycle;

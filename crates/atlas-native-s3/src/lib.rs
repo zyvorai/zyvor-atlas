@@ -7,6 +7,7 @@
 
 pub mod checksum;
 pub mod config;
+pub mod lifecycle;
 pub mod service;
 pub mod store;
 pub mod tagging;

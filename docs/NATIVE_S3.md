@@ -127,7 +127,7 @@ configured) stops the new pod at startup, and the rollout keeps the old pods ser
   against the configured keys; s3s also accepts Signature V2 (untested here). Unsigned requests
   are refused.
 
-Everything else (bucket creation and deletion, versioning, bucket-level object lock configuration, legal hold, lifecycle rules, bucket
+Everything else (bucket creation and deletion, versioning, bucket-level object lock configuration, legal hold, bucket
 policies and ACLs, bucket tagging, conditional deletes, server-side encryption, notifications, website
 hosting) returns `NotImplemented`. Buckets are added and removed in the gateway's bucket list, not
 over S3.
@@ -195,7 +195,78 @@ A violation is `400 InvalidTag` and changes nothing.
 - Tags live in the xattr `user.atlas.s3.tags`: they follow the file through renames, snapshots and
   replication, and a mount can read or change them (a value that isn't a tag list reads as no tags).
 - Not provided: the `x-amz-tagging-count` header, `versionId` (refused unless `null`), bucket
-  tagging, and anything that acts on tags (lifecycle rules, policies).
+  tagging, and bucket policies. [Lifecycle rules](#lifecycle) can filter on tags.
+
+## Lifecycle
+
+`PutBucketLifecycleConfiguration`, `GetBucketLifecycleConfiguration` and `DeleteBucketLifecycle`
+store rules; a separate pass applies them. **The pass is off by default**: without it rules are
+stored and returned, and nothing is deleted.
+
+```sh
+atlas-native-s3 ... --lifecycle-interval-secs 3600 --lifecycle-dry-run   # log, delete nothing
+atlas-native-s3 ... --lifecycle-interval-secs 3600                       # delete
+```
+
+The `atlas-native` chart has no value for these flags yet.
+
+**Expiry deletes permanently.** It covers **current objects only**: there is no handling of object
+versions, noncurrent versions or delete markers.
+
+```sh
+aws --endpoint-url http://<service>:9000 s3api put-bucket-lifecycle-configuration \
+  --bucket team-share --lifecycle-configuration '{"Rules":[
+    {"ID":"scratch","Status":"Enabled","Filter":{"Prefix":"tmp/"},"Expiration":{"Days":7}},
+    {"ID":"uploads","Status":"Enabled","Filter":{},
+     "AbortIncompleteMultipartUpload":{"DaysAfterInitiation":2}}]}'
+```
+
+- **Actions:** `Expiration` with `Days` or `Date` (a midnight UTC), and
+  `AbortIncompleteMultipartUpload`. As in S3, an age in days is added to the object's time and
+  rounded up to the next midnight UTC. A `Date` in the past covers every matching object, including
+  ones written afterwards.
+- **Filters:** `Prefix`, `Tag`, `ObjectSizeGreaterThan`, `ObjectSizeLessThan`, or `And` of them; the
+  rule-level `Prefix` form is accepted. Upload aborts take a prefix only. A rule needs a `Filter` or
+  a `Prefix`; `<Filter/>` means the whole bucket.
+- **Refused, never ignored:** `Transition` and `NoncurrentVersion*` (`501`),
+  `ExpiredObjectDeleteMarker` (`501`), and unknown elements (`400`). A refused document changes
+  nothing. At most 1000 rules and 64 KiB as stored.
+- **No transitions.** atlas-native can move cold extents to object storage
+  ([`NATIVE_NODE.md`](NATIVE_NODE.md), "Tiering"), but by one cluster-wide age and size policy, with
+  reads staying transparent. There is no per-object trigger or storage class for a rule to drive.
+- **Who:** reading the rules needs read access to the bucket; changing them needs write access.
+  They are the xattr `user.atlas.s3.lifecycle` on the filesystem's root, so they belong to the
+  filesystem, not to the bucket's name. Read-only and snapshot buckets take no changes and get no
+  passes.
+
+What the pass will not delete:
+
+- **Retention-locked objects.** Each removal is one replicated step in the metadata cluster
+  (`POST /v1/fs/{fs}/unlink-if`), which removes the file only if it is the one that was judged,
+  unchanged in size and in modification and change times, and not locked at that point by the
+  metadata leader's clock. An overwrite, retag or lock that lands first wins.
+- **Anything, on a cluster that predates that step.** Until every metadata node is upgraded the
+  pass fails and logs it; it never falls back to a plain delete.
+- **Anything, if the stored rules can't be read** (damaged, or written by a newer release).
+- **Directory markers** (keys ending in `/`).
+- **Objects under legal hold** (xattr `user.atlas.s3.hold` other than `OFF`).
+- **Objects of a bucket with versioning configured** (xattr `user.atlas.s3.versioning` on the
+  root): expiration is skipped there with a warning, since removing the current file would destroy
+  what versioning is meant to keep. Upload aborts still apply.
+
+**Age** is the object's `Last-Modified` when the gateway wrote it. For a file written or changed
+through NFS or a mount it is the later of the modification and change times, so that `cp -p`,
+`rsync -a` or an unpacked archive do not bring in files that are already "old"; changing such a
+file's tags or permissions restarts its age. A tool that copies the gateway's own xattr along with
+the old modification time (`rsync -aX` from another gateway-written file) defeats this. Copying an
+object onto itself does **not** restart its age here, unlike S3.
+
+Any number of replicas may run the pass: each object is removed once, and replicas start at random
+points within the interval. They do duplicate the walk, so enabling it on one replica is enough.
+Every pass lists the whole bucket. A running pass stops at its next object once the rules change or
+are deleted, or the gateway shuts down; a removal already sent is not undone. Ages are judged by
+the gateway's clock, so keep it synchronised. The pass logs each object it removes (with the rule)
+and a summary; there are no metrics, and no `x-amz-expiration` response header.
 
 ## Access control
 
@@ -224,8 +295,8 @@ A violation is `400 InvalidTag` and changes nothing.
   connection alive with whitespace until it's done (the response is a 200 whose body reports
   success or the error, as S3 does). A completion keeps running if the client disconnects.
   Parts count against the filesystem's quota until the upload completes or is aborted.
-- **Abandoned multipart uploads stay** until aborted; there are no lifecycle rules to expire them.
-  `ListMultipartUploads` finds them.
+- **Abandoned multipart uploads stay** until aborted, by a client or by a [lifecycle rule](#lifecycle)
+  with the lifecycle pass switched on. `ListMultipartUploads` finds them.
 - Retention is enforced atomically only against writes that publish by rename (`PutObject`, a copy
   to another key, multipart completion), and only once every metadata node is upgraded. Otherwise:
   - A `DeleteObject` (or `DeleteObjects` entry) racing the `PutObjectRetention` that locks its
@@ -262,6 +333,13 @@ lost increment and racing multipart completions; retention locks against concurr
 behaviour against a cluster that refuses the compare-and-swap (through a proxy standing in for an
 older node, not an older binary); and tagging with its limits. The metadata capability gate and the
 retry of an applied rename are tested in `crates/atlas-native/tests/conditional_rename.rs`.
+
+Lifecycle (`tests/lifecycle/mod.rs`, run as part of `s3.rs`): the configuration calls and refusals,
+passes judged at chosen times (boundaries are unit tests in `src/lifecycle.rs`), dry runs,
+retention locks, foreign files with old modification times, stale or locked removals, two gateways
+passing at once, upload aborts, and a proxy standing in for a cluster without the conditional
+unlink. Not tested: the `atlas-native-s3` binary's timer and flags, a rolling upgrade with real older
+binaries, or a large bucket.
 
 On 2026-11-28 `deploy/native/s3-conditional-check.sh` passed 43 of 43 checks with aws-cli 2.42.5 on the
 lab host: conditional puts and multipart completion, three rounds of 8 concurrent creates through two

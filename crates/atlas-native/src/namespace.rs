@@ -24,7 +24,7 @@ mod replica;
 mod truncate;
 
 pub use append::{AppendExtents, AppendMark, APPEND_MARKS};
-pub use conditional::{ConditionalRename, RenameExpect};
+pub use conditional::{ConditionalRename, ConditionalUnlink, RenameExpect};
 pub use truncate::TruncateExtent;
 
 pub type FsId = String;
@@ -310,6 +310,9 @@ pub enum FsOp {
     /// [`FsOp::Rename`] applied only if its conditions hold. Proposed only once every replica
     /// decodes it ([`crate::raft::CAP_RENAME_IF`]).
     RenameIf(ConditionalRename),
+    /// [`FsOp::Unlink`] applied only if the file is unchanged and not retention-locked. Proposed
+    /// only once every replica decodes it ([`crate::raft::CAP_UNLINK_IF`]).
+    UnlinkIf(ConditionalUnlink),
     SetAttr {
         fs: FsId,
         ino: u64,
@@ -479,6 +482,7 @@ impl FsOp {
             FsOp::TruncateExtent(t) => vec![&t.fs],
             FsOp::AppendExtents(a) => vec![&a.fs],
             FsOp::RenameIf(r) => vec![&r.fs],
+            FsOp::UnlinkIf(r) => vec![&r.fs],
             FsOp::AppendDeltas { items } => items
                 .iter()
                 .filter_map(|i| match &i.target {
@@ -1131,6 +1135,7 @@ impl Catalog {
                 }
             }
             FsOp::RenameIf(r) => self.rename_if(r, gc)?,
+            FsOp::UnlinkIf(r) => self.unlink_if(r, gc)?,
             FsOp::SetAttr {
                 fs,
                 ino,

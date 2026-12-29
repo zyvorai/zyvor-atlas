@@ -22,7 +22,7 @@ use crate::{
     http::{Request, Response},
     leases::{LockKind, Session},
     metadata::MetaError,
-    namespace::{ConditionalRename, FsQuota, ReplicaInode, SetAttr, XattrMode},
+    namespace::{ConditionalRename, ConditionalUnlink, FsQuota, ReplicaInode, SetAttr, XattrMode},
     raft::Role,
 };
 
@@ -353,6 +353,16 @@ fn fs_route(
             inos.extend(child(e, fs, r.new_parent, &r.new_name));
             let _change = change(g, req, fs, &inos)?;
             e.fs_rename_if(r)?;
+            Ok(Response::text(204, ""))
+        }
+        ("POST", ["v1", "fs", fs, "unlink-if"]) => {
+            let mut r: ConditionalUnlink = serde_json::from_slice(&req.body)
+                .map_err(|err| NativeError::Invalid(format!("invalid unlink: {err}")))?;
+            r.fs = (*fs).to_string();
+            let mut inos = vec![r.parent];
+            inos.extend(child(e, fs, r.parent, &r.name));
+            let _change = change(g, req, fs, &inos)?;
+            e.fs_unlink_if(r)?;
             Ok(Response::text(204, ""))
         }
         ("POST", ["v1", "fs", fs, "snapshots"]) => {

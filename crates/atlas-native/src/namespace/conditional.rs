@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use super::{check_name, FsId, FsOp, Inode};
 use crate::{
     metadata::{Catalog, ExtentId, MetaError},
-    raft::CAP_RENAME_IF,
+    raft::{CAP_RENAME_IF, CAP_UNLINK_IF},
 };
 
 /// What [`ConditionalRename`] must find at its destination when it applies.
@@ -51,6 +51,30 @@ pub struct ConditionalRename {
     #[serde(default)]
     pub retain_xattr: Option<String>,
     /// The proposer's clock, so every replica judges retention at the same instant.
+    #[serde(default)]
+    pub now_ns: i64,
+}
+
+/// Removes `name` from `parent`, if it still names file `ino` with the size and times it was read
+/// with (the change time moves with every change to its attributes) and is not retention-locked.
+/// The S3 gateway's lifecycle expiry: the check and the removal are one step, so no overwrite,
+/// retag or retention lock can slip between them.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ConditionalUnlink {
+    /// Set by the server from the request's path.
+    #[serde(default)]
+    pub fs: FsId,
+    pub parent: u64,
+    pub name: String,
+    pub ino: u64,
+    pub size: u64,
+    pub mtime_ns: i64,
+    pub ctime_ns: i64,
+    /// Refuse (`Locked`) if this extended attribute holds a decimal Unix time (seconds) later
+    /// than `now_ns`.
+    #[serde(default)]
+    pub retain_xattr: Option<String>,
+    /// Set by the server: its clock, so every replica judges retention at the same instant.
     #[serde(default)]
     pub now_ns: i64,
 }
@@ -129,6 +153,51 @@ impl Catalog {
         // The log now holds a command only builds with this capability decode, so a later
         // leader may propose another without first hearing every replica advertise it.
         self.features |= CAP_RENAME_IF;
+        Ok(())
+    }
+}
+
+impl Catalog {
+    pub(super) fn unlink_if(
+        &mut self,
+        r: &ConditionalUnlink,
+        gc: &mut Vec<ExtentId>,
+    ) -> Result<(), MetaError> {
+        let f = self.filesystem(&r.fs)?;
+        if f.entry(r.parent, &r.name)? != Some(r.ino) {
+            return Err(MetaError::NotFound(format!(
+                "inode {} as {:?} in directory {}",
+                r.ino, r.name, r.parent
+            )));
+        }
+        let i = f.inode(r.ino)?;
+        if let Some(xattr) = &r.retain_xattr {
+            let until = retained_until(&i, xattr);
+            if i64::try_from(until).unwrap_or(i64::MAX) > r.now_ns / 1_000_000_000 {
+                return Err(MetaError::Locked(format!(
+                    "{:?} in directory {} is retention-locked until {until}",
+                    r.name, r.parent
+                )));
+            }
+        }
+        if i.is_dir() || i.size() != r.size || i.mtime_ns != r.mtime_ns || i.ctime_ns != r.ctime_ns
+        {
+            return Err(MetaError::Precondition(format!(
+                "{:?} in directory {} is not as expected",
+                r.name, r.parent
+            )));
+        }
+        self.apply_fs(
+            &FsOp::Unlink {
+                fs: r.fs.clone(),
+                parent: r.parent,
+                name: r.name.clone(),
+                now_ns: r.now_ns,
+            },
+            gc,
+        )?;
+        // As for `rename_if`: the log holds a command only builds with this capability decode.
+        self.features |= CAP_UNLINK_IF;
         Ok(())
     }
 }
@@ -371,5 +440,62 @@ mod tests {
         assert_eq!(serde_json::from_str::<FsOp>(&text).unwrap(), op);
         t.c.fs_mut("f").unwrap().replica = Some(ReplicaState::default());
         assert!(matches!(t.run(op), Err(MetaError::ReadOnly(_))));
+    }
+
+    #[test]
+    fn unlinks_only_an_unchanged_unlocked_file() {
+        let mut t = T::new();
+        let a = t.file("a");
+        t.set(a, META, "v1");
+        let read = |t: &T, now_ns: i64| {
+            let f = t.c.filesystem("f").unwrap();
+            let i = f.inode(a).unwrap();
+            ConditionalUnlink {
+                fs: "f".into(),
+                parent: ROOT_INO,
+                name: "a".into(),
+                ino: a,
+                size: i.size(),
+                mtime_ns: i.mtime_ns,
+                ctime_ns: i.ctime_ns,
+                retain_xattr: Some(RETAIN.into()),
+                now_ns,
+            }
+        };
+        // Changed since it was read: size, either time.
+        for edit in 0..3 {
+            let mut op = read(&t, 10 * SEC);
+            match edit {
+                0 => op.size += 1,
+                1 => op.mtime_ns += 1,
+                _ => op.ctime_ns += 1,
+            }
+            assert!(matches!(
+                t.run(FsOp::UnlinkIf(op)),
+                Err(MetaError::Precondition(_))
+            ));
+        }
+        // Locked until second 20: refused through 19.99, even with a matching read.
+        t.set(a, RETAIN, "20");
+        for now in [10 * SEC, 20 * SEC - 1] {
+            let op = read(&t, now);
+            assert!(matches!(
+                t.run(FsOp::UnlinkIf(op)),
+                Err(MetaError::Locked(_))
+            ));
+        }
+        assert_eq!(t.entry("a"), Some(a));
+        let op = read(&t, 20 * SEC);
+        t.ok(FsOp::UnlinkIf(op.clone()));
+        assert_eq!(t.entry("a"), None);
+        assert_ne!(t.c.features & CAP_UNLINK_IF, 0);
+        // A repeat, and a new file of the same name, are left alone.
+        assert!(matches!(
+            t.run(FsOp::UnlinkIf(op.clone())),
+            Err(MetaError::NotFound(_))
+        ));
+        let b = t.file("a");
+        assert!(t.run(FsOp::UnlinkIf(op)).is_err());
+        assert_eq!(t.entry("a"), Some(b));
     }
 }
