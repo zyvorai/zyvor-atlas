@@ -1887,6 +1887,48 @@ fn direct_paths_store_and_serve_the_same_objects() {
     panic!("every run fell back and saw an election");
 }
 
+/// An unsigned `PUT` of a bucket URL's object, held with only part of its body sent, so that
+/// something can happen after the gateway has accepted it and begun writing.
+struct HeldPut {
+    socket: std::net::TcpStream,
+    rest: Vec<u8>,
+}
+
+impl HeldPut {
+    /// Sends the headers and the first 5 MiB of `body`, and waits until the gateway has
+    /// written some of it to the data nodes.
+    fn start(gateway: &Gateway, url: &str, header: &str, mut body: Vec<u8>) -> Self {
+        use std::io::Write;
+        let (addr, path) = url.trim_start_matches("http://").split_once('/').unwrap();
+        let before = direct_counts(gateway).0;
+        let mut socket = std::net::TcpStream::connect(addr).unwrap();
+        write!(
+            socket,
+            "PUT /{path} HTTP/1.1\r\nHost: {addr}\r\n{header}\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        )
+        .unwrap();
+        let rest = body.split_off(5 << 20);
+        socket.write_all(&body).unwrap();
+        for _ in 0..600 {
+            if direct_counts(gateway).0 > before {
+                return Self { socket, rest };
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("nothing was written directly");
+    }
+
+    /// Sends the rest of the body and returns the status.
+    fn finish(mut self) -> u16 {
+        use std::io::{BufRead, BufReader, Write};
+        self.socket.write_all(&self.rest).unwrap();
+        let mut line = String::new();
+        BufReader::new(self.socket).read_line(&mut line).unwrap();
+        line.split_whitespace().nth(1).unwrap().parse().unwrap()
+    }
+}
+
 /// Conditions, retention, digests and quotas are decided as before: they act on the temporary
 /// file and the rename, whichever way the bytes reached the file.
 #[test]
@@ -1895,76 +1937,81 @@ fn direct_writes_keep_conditions_retention_digests_and_quotas() {
     c.create_fs("rules");
     let rt = runtime();
     let (url, gateway) = direct_gateway(&rt, c.client(), "rules");
-    let (other, _other) = direct_gateway(&rt, c.client(), "rules");
+    let (other, second) = direct_gateway(&rt, c.client(), "rules");
     let http = reqwest::Client::new();
     rt.block_on(conditions_available(&http, &url));
+    let object = |key: &str| rt.block_on(get(&http, &format!("{url}/{key}"), None));
 
-    rt.block_on(async {
-        // Of two concurrent creates through two gateways, exactly one wins, whole.
-        let bodies = [pattern(5 << 20, 1), pattern(5 << 20, 2)];
-        let put = |gw: &str, body: &[u8]| {
-            let req = http.put(format!("{gw}/once")).header("if-none-match", "*");
-            status(req.body(body.to_vec()))
-        };
-        let (a, b) = tokio::join!(put(&url, &bodies[0]), put(&other, &bodies[1]));
-        assert!((a, b) == (200, 412) || (a, b) == (412, 200), "{a} {b}");
-        let (_, etag, stored) = get(&http, &format!("{url}/once"), None).await;
-        assert!(stored == bodies[usize::from(a != 200)]);
+    // Two creates through two gateways, both under way before either finishes: one wins.
+    let bodies = [pattern(9 << 20, 1), pattern(9 << 20, 2)];
+    let create = "If-None-Match: *";
+    let first = HeldPut::start(&gateway, &format!("{url}/once"), create, bodies[0].clone());
+    let late = HeldPut::start(&second, &format!("{other}/once"), create, bodies[1].clone());
+    assert_eq!(first.finish(), 200);
+    assert_eq!(late.finish(), 412);
+    let (_, etag, stored) = object("once");
+    assert!(stored == bodies[0]);
 
-        // If-Match: a wrong ETag changes nothing, the right one replaces.
-        let next = pattern(5 << 20, 7);
-        let replace = |tag: &str| {
-            let req = http.put(format!("{url}/once")).header("if-match", tag);
-            status(req.body(next.clone()))
-        };
-        assert_eq!(replace("\"00000000000000000000000000000000\"").await, 412);
-        assert!(get(&http, &format!("{url}/once"), None).await.2 == stored);
-        assert_eq!(replace(&etag).await, 200);
-        assert!(get(&http, &format!("{url}/once"), None).await.2 == next);
+    // An If-Match overtaken by another write while its body was arriving changes nothing.
+    let matching = format!("If-Match: {etag}");
+    let held = HeldPut::start(
+        &gateway,
+        &format!("{url}/once"),
+        &matching,
+        pattern(9 << 20, 3),
+    );
+    let next = pattern(5 << 20, 7);
+    let replace = http.put(format!("{url}/once")).body(next.clone());
+    assert_eq!(rt.block_on(status(replace)), 200);
+    assert_eq!(held.finish(), 412);
+    assert!(object("once").2 == next);
 
-        // A locked object is not replaced, by a PUT or by a multipart upload.
-        let lock = http
-            .put(format!("{url}/once?retention"))
-            .body(locked_for_an_hour());
-        assert_eq!(status(lock).await, 200);
-        let over = http.put(format!("{url}/once")).body(pattern(5 << 20, 8));
-        assert_eq!(status(over).await, 403);
-        let part = [pattern(5 << 20, 9)];
-        let done = multipart(&http, &format!("{url}/once"), &part).await;
-        assert!(!completed(&done), "{done:?}");
-        assert!(get(&http, &format!("{url}/once"), None).await.2 == next);
+    // A lock taken while a body is arriving holds against it, and against a multipart upload.
+    let held = HeldPut::start(
+        &gateway,
+        &format!("{url}/once"),
+        "Content-Type: a/b",
+        pattern(9 << 20, 8),
+    );
+    let lock = http
+        .put(format!("{url}/once?retention"))
+        .body(locked_for_an_hour());
+    assert_eq!(rt.block_on(status(lock)), 200);
+    assert_eq!(held.finish(), 403);
+    let part = [pattern(5 << 20, 9)];
+    let done = rt.block_on(multipart(&http, &format!("{url}/once"), &part));
+    assert!(!completed(&done), "{done:?}");
+    assert!(object("once").2 == next);
 
-        // A body that does not match its Content-MD5 is not published.
-        let bad = http
-            .put(format!("{url}/digest"))
-            .header("content-md5", "AAAAAAAAAAAAAAAAAAAAAA==")
-            .body(pattern(5 << 20, 10));
-        assert_eq!(status(bad).await, 400);
-        assert_eq!(status(http.head(format!("{url}/digest"))).await, 404);
-    });
+    // A body that does not match its Content-MD5 is not published.
+    let bad = http
+        .put(format!("{url}/digest"))
+        .header("content-md5", "AAAAAAAAAAAAAAAAAAAAAA==")
+        .body(pattern(5 << 20, 10));
+    assert_eq!(rt.block_on(status(bad)), 400);
+    assert_eq!(object("digest").0, 404);
     assert!(
         direct_counts(&gateway).0 > 0,
         "nothing was written directly"
     );
 
-    // A quota is refused at the direct commit, and again by the leader it falls back to.
+    // A quota is refused at the direct commit, and again by the leader it falls back to. The
+    // body is short enough that the gateway has all of it before it learns of either.
     c.client()
         .json(
             Method::PUT,
             "/v1/fs/rules/quota",
-            Body::Json(json!({ "max_bytes": 16 << 20 })),
+            Body::Json(json!({ "max_bytes": 1 << 20 })),
             Retry::Idempotent,
         )
         .unwrap();
-    rt.block_on(async {
-        let big = http
-            .put(format!("{url}/too-big"))
-            .body(pattern(20 << 20, 11));
-        let (s, _, text) = send(big).await;
-        assert_eq!(s, 507, "{text}");
-        assert!(text.contains("<Code>QuotaExceeded</Code>"), "{text}");
-        assert_eq!(status(http.head(format!("{url}/too-big"))).await, 404);
-    });
+    let big = http
+        .put(format!("{url}/too-big"))
+        .body(pattern(5 << 20, 11));
+    let (s, _, text) = rt.block_on(send(big));
+    assert_eq!(s, 507, "{text}");
+    assert!(text.contains("<Code>QuotaExceeded</Code>"), "{text}");
+    assert_eq!(object("too-big").0, 404);
     no_temporary_files(&c.ops("rules"));
 }
 
