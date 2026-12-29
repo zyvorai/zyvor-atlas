@@ -932,6 +932,7 @@ dependencies = [
  "http",
  "hyper-util",
  "libc",
+ "rcgen",
  "reqwest 0.13.5",
  "rustls",
  "s3s",
