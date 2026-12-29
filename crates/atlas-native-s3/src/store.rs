@@ -286,7 +286,7 @@ impl Object {
 
 #[derive(Debug, Clone)]
 pub enum Listed {
-    Object { key: String, object: Object },
+    Object { key: String, object: Box<Object> },
     Prefix(String),
 }
 
@@ -1151,7 +1151,7 @@ impl Bucket {
                                 Ok(a) => match self.object(&a) {
                                     Ok(object) => Ok(Some(Listed::Object {
                                         key: key.clone(),
-                                        object,
+                                        object: Box::new(object),
                                     })),
                                     Err(StoreError::NoSuchKey) => Ok(None),
                                     Err(e) => Err(e),
