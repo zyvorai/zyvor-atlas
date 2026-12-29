@@ -27,6 +27,7 @@ use atlas_native_s3::{
     audit::{AuditLog, ConnInfo, Front},
     config::{self, BucketSpec, CredentialSpec},
     iam::{self, Iam},
+    metrics::{self, Metrics, Pass},
     notify::{NotificationsSpec, Notifier},
     service::Gateway,
     sse::{KeyProvider, LocalKeys, Sse, VaultArgs},
@@ -90,6 +91,10 @@ struct Args {
     audit_log: Option<PathBuf>,
     #[arg(long, default_value = "0.0.0.0:9000")]
     listen: SocketAddr,
+    /// Serve Prometheus metrics at `/metrics` on this address, a listener of its own: plain
+    /// HTTP without authentication. Off without it.
+    #[arg(long, env = "ATLAS_NATIVE_S3_METRICS_LISTEN")]
+    metrics_listen: Option<SocketAddr>,
     /// Serve HTTPS with this PEM certificate chain (and `--tls-key`).
     #[arg(long, requires = "tls_key")]
     tls_cert: Option<PathBuf>,
@@ -360,6 +365,7 @@ async fn run_lifecycle(
     interval: Duration,
     dry_run: bool,
     stop: Arc<AtomicBool>,
+    metrics: Option<Arc<Metrics>>,
 ) {
     let mut wait = interval.mul_f64(f64::from(uuid::Uuid::new_v4().as_bytes()[0]) / 256.0);
     loop {
@@ -376,9 +382,18 @@ async fn run_lifecycle(
                 return;
             }
             let (bucket, stop) = (b.clone(), stop.clone());
-            match tokio::task::spawn_blocking(move || bucket.apply_lifecycle(None, dry_run, &stop))
-                .await
-            {
+            let result =
+                tokio::task::spawn_blocking(move || bucket.apply_lifecycle(None, dry_run, &stop))
+                    .await;
+            if let Some(m) = &metrics {
+                let pass = match &result {
+                    Ok(Ok(r)) => Pass::Done(*r),
+                    Ok(Err(_)) => Pass::Failed,
+                    Err(_) => Pass::Panicked,
+                };
+                m.lifecycle_pass(&b.name, pass);
+            }
+            match result {
                 Ok(Ok(r)) if r != Default::default() => tracing::info!(
                     bucket = %b.name,
                     dry_run,
@@ -487,7 +502,32 @@ async fn run(args: Args) -> Result<(), String> {
     let listener = TcpListener::bind(args.listen)
         .await
         .map_err(|e| format!("listen {}: {e}", args.listen))?;
+    // Bound before anything is served: an address that cannot be had stops the start.
+    let metrics_listener = match args.metrics_listen {
+        Some(at) => Some(
+            TcpListener::bind(at)
+                .await
+                .map_err(|e| format!("metrics listen {at}: {e}"))?,
+        ),
+        None => None,
+    };
+    let metrics = metrics_listener.as_ref().map(|_| Arc::<Metrics>::default());
+    if let (Some(m), true) = (&metrics, args.lifecycle_interval_secs > 0) {
+        m.lifecycle_enabled(
+            gateway.buckets().map(|b| b.name.as_str()),
+            args.lifecycle_dry_run,
+        );
+    }
+    let exporter = metrics_listener
+        .zip(metrics.clone())
+        .map(|(listener, metrics)| {
+            let (gateway, notifier, audit) = (gateway.clone(), notifier.clone(), audit.clone());
+            let page =
+                move || metrics.render(gateway.buckets(), notifier.as_deref(), audit.as_ref());
+            tokio::spawn(metrics::serve(listener, Arc::new(page)))
+        });
     tracing::info!(
+        metrics_listen = args.metrics_listen.map(tracing::field::display),
         listen = %args.listen,
         tls = acceptor.is_some(),
         sse_s3 = args.sse_s3_key_file.is_some() || args.vault.sse_s3_vault_address.is_some(),
@@ -520,6 +560,7 @@ async fn run(args: Args) -> Result<(), String> {
             Duration::from_secs(args.lifecycle_interval_secs),
             args.lifecycle_dry_run,
             stop.clone(),
+            metrics.clone(),
         ))
     });
     let http = ConnBuilder::new(TokioExecutor::new());
@@ -543,7 +584,8 @@ async fn run(args: Args) -> Result<(), String> {
             peer: Some(peer.ip()),
             tls: acceptor.is_some(),
         };
-        let service = Front::new(service.clone(), conn_info, audit.clone());
+        let service =
+            Front::new(service.clone(), conn_info, audit.clone()).with_metrics(metrics.clone());
         match &acceptor {
             Some(acceptor) => {
                 let (acceptor, http) = (acceptor.clone(), http.clone());
@@ -577,6 +619,9 @@ async fn run(args: Args) -> Result<(), String> {
         () = tokio::time::sleep(Duration::from_secs(30)) => tracing::warn!("requests still running after 30 s"),
     }
     sweeper.abort();
+    if let Some(task) = exporter {
+        task.abort();
+    }
     // A pass under way ends at its next object, before the sessions close.
     stop.store(true, Ordering::Relaxed);
     if let Some(task) = lifecycle {

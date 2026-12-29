@@ -16,6 +16,21 @@ before `0.2.0` were not tracked here — see `git log` for that history.
   used (`503`). Objects written under a local key file cannot be read through Vault, or the reverse.
   Tested against a fake Vault only. See `docs/NATIVE_S3_SSE.md`.
 
+### Added (native S3: Prometheus metrics)
+
+- `atlas-native-s3 --metrics-listen <address>` (chart: `s3.metrics.enabled`) serves `/metrics` on its own
+  listener: requests, latency, body bytes, direct-I/O fallbacks, lifecycle passes, event notifications and lost
+  audit records. Off by default; plain HTTP without authentication. See `docs/NATIVE_S3.md`.
+
+### Added (native S3: conditional deletes and bucket tagging)
+
+- `If-Match` on `DeleteObject` and `ETag` in `DeleteObjects` entries (`501` before), atomic against
+  concurrent writers through the cluster's compare-and-delete. With a `versionId`, or on a directory
+  marker, they stay `501`. Comparing an ETag under a policy also needs `s3:GetObject`.
+- `PutBucketTagging`, `GetBucketTagging` and `DeleteBucketTagging` (up to 50 tags), with the new policy
+  actions `s3:GetBucketTagging` and `s3:PutBucketTagging` (set and remove). **Check existing policies:**
+  `s3:*`, `s3:Get*` and `s3:Put*` patterns now match them.
+
 ### Fixed (native S3: versions in the audit log and on multipart completions)
 
 - Audit records now name the version: `version_id`, `delete_marker` and `copy_source_version_id`

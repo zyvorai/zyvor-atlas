@@ -15,7 +15,7 @@ use s3s::{dto::*, s3_error, S3Error, S3ErrorCode, S3Response, S3Result};
 use crate::{
     object_lock::{unix_now, LockConfig, LockRequest, Period},
     service::{blocking, etag, s3_err, timestamp, url_encode},
-    store::{Bucket, Condition, Headers, ObjectSpec, StoreError},
+    store::{Bucket, Condition, DeleteCondition, Headers, ObjectSpec, StoreError},
     tagging::Tags,
     versioning::{ListedVersion, Versioning},
 };
@@ -257,7 +257,20 @@ pub(crate) async fn delete_many(
     let results = blocking(move || {
         Ok(objects
             .into_iter()
-            .map(|(o, note)| (delete(&b, &o.key, o.version_id.as_deref(), note), o))
+            .map(|(o, note)| {
+                // In the request body `*` arrives as an ETag of that value.
+                let condition = match &o.e_tag {
+                    None => Ok(None),
+                    Some(ETag::Strong(t)) if t == "*" => Ok(Some(DeleteCondition::Exists)),
+                    Some(ETag::Strong(t)) => Ok(Some(DeleteCondition::Match(t.clone()))),
+                    Some(ETag::Weak(_)) => Err(StoreError::PreconditionFailed(
+                        "a weak ETag never matches".into(),
+                    )),
+                };
+                let r = condition
+                    .and_then(|c| delete(&b, &o.key, o.version_id.as_deref(), c.as_ref(), note));
+                (r, o)
+            })
             .collect::<Vec<_>>())
     })
     .await?;

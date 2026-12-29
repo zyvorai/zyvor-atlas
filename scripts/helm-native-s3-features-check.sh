@@ -2,7 +2,7 @@
 # Copyright (c) 2026 ZyvorAI Labs Private Limited.
 # SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 # Renders deploy/helm/atlas-native with the S3 gateway's server-side encryption, lifecycle pass,
-# access policies and audit log: off by default, the flags and Secret mounts when on, and the
+# access policies, audit log and metrics: off by default, the flags and Secret mounts when on, and the
 # refused combinations. Needs only `helm`; nothing is installed.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -25,16 +25,17 @@ refused() { # <text the error must name> <helm args...>
   grep -qF -- "$want" <<<"$err" || fail "refusal of $* does not name $want: $err"
 }
 
-FLAGS=(--sse- --lifecycle- --iam-file --sts-key-file --audit-log)
+FLAGS=(--sse- --lifecycle- --iam-file --sts-key-file --audit-log --metrics-listen)
 MOUNTS=('name: sse-keys' 'name: iam' 'name: sts-key')
 VAULT_MOUNTS=('name: vault-token' 'name: vault-ca')
 
 render
 for s in "${FLAGS[@]}" "${MOUNTS[@]}" "${VAULT_MOUNTS[@]}"; do lacks "$s"; done
+lacks 's3-metrics'
 default=$out
 # Values absent altogether, as after `helm upgrade --reuse-values`, mean off.
 render --set s3.sse=null --set s3.lifecycle=null --set s3.iam=null --set s3.sts=null \
-  --set s3.auditLog=null
+  --set s3.auditLog=null --set s3.metrics=null
 [[ $out == "$default" ]] || fail "the render changes when the values are absent"
 
 render --set s3.sse.s3.existingSecret=my-sse
@@ -94,10 +95,20 @@ has 'secretName: my-sts'
 render --set s3.auditLog.enabled=true
 has '- --audit-log=-'
 
+render --set s3.metrics.enabled=true
+has '- --metrics-listen=0.0.0.0:9100'
+has '{ name: metrics, containerPort: 9100, protocol: TCP }'
+has 'name: rel-atlas-native-s3-metrics'
+lacks 'kind: ServiceMonitor'
+
+render --set s3.metrics.enabled=true --set s3.metrics.port=9191 --set serviceMonitor.enabled=true
+has '- --metrics-listen=0.0.0.0:9191'
+has '- port: metrics'
+
 render --set s3.tls.existingSecret=my-tls --set s3.sse.customerKeys=true \
   --set s3.sse.s3.existingSecret=my-sse --set s3.lifecycle.intervalSecs=60 \
   --set s3.lifecycle.dryRun=true --set s3.iam.existingSecret=my-iam \
-  --set s3.sts.existingSecret=my-sts --set s3.auditLog.enabled=true
+  --set s3.sts.existingSecret=my-sts --set s3.auditLog.enabled=true --set s3.metrics.enabled=true
 for s in "${FLAGS[@]}" "${MOUNTS[@]}"; do has "$s"; done
 
 refused s3.tls.existingSecret --set s3.sse.customerKeys=true
@@ -111,4 +122,5 @@ for bad in -1 1.5 '"1h"'; do
   refused s3.lifecycle.intervalSecs --set-json "s3.lifecycle.intervalSecs=$bad"
 done
 refused s3.iam.existingSecret --set s3.sts.existingSecret=my-sts
-echo "ok: S3 gateway encryption, lifecycle, policies and audit log render as documented"
+refused s3.metrics.port --set s3.metrics.enabled=true --set s3.metrics.port=9000
+echo "ok: S3 gateway encryption, lifecycle, policies, audit log and metrics render as documented"

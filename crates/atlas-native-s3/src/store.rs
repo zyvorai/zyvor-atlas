@@ -99,6 +99,9 @@ pub enum StoreError {
     ConditionalConflict(String),
     #[error("{0}")]
     InvalidTag(String),
+    /// A request that cannot be carried out as asked, so nothing is done.
+    #[error("{0}")]
+    Unsupported(&'static str),
     #[error("the metadata cluster predates conditional writes")]
     ConditionalUnsupported,
     #[error("not every metadata node is known to support conditional writes yet")]
@@ -260,6 +263,26 @@ impl Condition {
             (Condition::Match(_), Some(_)) => Err(StoreError::PreconditionFailed(
                 "the object's ETag does not match".into(),
             )),
+        }
+    }
+}
+
+/// `If-Match` on a delete, judged again in the step that removes the object.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeleteCondition {
+    /// `*`: any object.
+    Exists,
+    /// An object with this ETag.
+    Match(String),
+}
+
+impl DeleteCondition {
+    pub(crate) fn judge(&self, etag: &str) -> Result<(), StoreError> {
+        match self {
+            DeleteCondition::Match(want) if want != etag => Err(StoreError::PreconditionFailed(
+                "the object's ETag does not match".into(),
+            )),
+            _ => Ok(()),
         }
     }
 }

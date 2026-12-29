@@ -260,6 +260,9 @@ fn needs(operation: &str, versioned: bool) -> Needs {
         "GetBucketLifecycleConfiguration" => p::GET_LIFECYCLE,
         // As in AWS, removing the rules is the same permission as setting them.
         "PutBucketLifecycleConfiguration" | "DeleteBucketLifecycle" => p::PUT_LIFECYCLE,
+        "GetBucketTagging" => p::GET_BUCKET_TAGGING,
+        // As in AWS, removing the tags is the same permission as setting them.
+        "PutBucketTagging" | "DeleteBucketTagging" => p::PUT_BUCKET_TAGGING,
         "GetBucketEncryption" => p::GET_ENCRYPTION,
         // Removing the default is what weakens protection: no less a permission than setting it.
         "PutBucketEncryption" | "DeleteBucketEncryption" => p::PUT_ENCRYPTION,
@@ -313,6 +316,10 @@ impl S3Access for Access {
                     .map(|(_, v)| v.into_owned())
             });
         let tagged = cx.headers().contains_key("x-amz-tagging");
+        let compares = cx
+            .headers()
+            .get("if-match")
+            .is_some_and(|v| v.as_bytes() != b"*");
         let locks = cx.headers().contains_key("x-amz-object-lock-mode")
             || cx
                 .headers()
@@ -360,6 +367,10 @@ impl S3Access for Access {
                     operation.as_str(),
                     "PutObject" | "CopyObject" | "CreateMultipartUpload"
                 );
+                // Comparing an ETag tells something about the content: it takes reading too.
+                if operation == "DeleteObject" && compares {
+                    permit(Some(policy::GET_OBJECT))?;
+                }
                 if tagged && writes_tags {
                     permit(Some(policy::PUT_TAGGING))?;
                 }
