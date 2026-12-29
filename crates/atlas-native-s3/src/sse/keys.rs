@@ -187,7 +187,7 @@ impl LocalKeys {
     }
 }
 
-fn wrap_aad(key_id: &str) -> Vec<u8> {
+pub(super) fn wrap_aad(key_id: &str) -> Vec<u8> {
     [b"atlas-sse-s3 v1\0", key_id.as_bytes()].concat()
 }
 

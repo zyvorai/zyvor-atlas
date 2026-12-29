@@ -398,6 +398,20 @@ s3:
     # Losing it loses the objects; keep old keys when rotating.
     s3:
       existingSecret: ""
+      # Or wrap data keys with HashiCorp Vault Transit instead (not both). Objects written under
+      # the key file cannot be read through Vault, or the other way round.
+      vault:
+        # https://vault.example:8200 (plain HTTP is accepted to a loopback address only).
+        address: ""
+        # An AEAD Transit key, such as aes256-gcm96. The token needs `update` on its encrypt and
+        # decrypt paths.
+        key: ""
+        # Where Transit is mounted ("": transit).
+        mount: ""
+        # A Secret with the Vault token as `token`. Renew it in place: no restart is needed.
+        tokenExistingSecret: ""
+        # A Secret with `ca.crt`, when Vault's certificate is not from a public CA.
+        caExistingSecret: ""
     # SSE-C: clients send their own key with each request. Needs tls.existingSecret above.
     customerKeys: false
   # Applying bucket lifecycle rules (docs/NATIVE_S3.md, "Lifecycle"). It deletes objects

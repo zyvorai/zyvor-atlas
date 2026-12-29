@@ -36,6 +36,15 @@
 {{- end }}
 {{- $sse := .Values.s3.sse | default dict }}
 {{- $sseKeySecret := ($sse.s3 | default dict).existingSecret }}
+{{- $vault := ($sse.s3 | default dict).vault | default dict }}
+{{- if or $vault.address $vault.key $vault.mount $vault.tokenExistingSecret $vault.caExistingSecret }}
+{{- if not (and $vault.address $vault.key $vault.tokenExistingSecret) }}
+{{- fail "s3.sse.s3.vault needs address, key and tokenExistingSecret together" }}
+{{- end }}
+{{- if $sseKeySecret }}
+{{- fail "s3.sse.s3.existingSecret and s3.sse.s3.vault are two sources of SSE-S3 keys: set one" }}
+{{- end }}
+{{- end }}
 {{- if and $sse.customerKeys (not .Values.s3.tls.existingSecret) }}
 {{- fail "s3.sse.customerKeys needs s3.tls.existingSecret: customer keys are accepted only over the gateway's own TLS" }}
 {{- end }}
@@ -187,6 +196,17 @@ spec:
             {{- if $sseKeySecret }}
             - --sse-s3-key-file=/etc/atlas-native-s3/sse/sse-keys.json
             {{- end }}
+            {{- if $vault.address }}
+            - {{ printf "--sse-s3-vault-address=%s" $vault.address | quote }}
+            - {{ printf "--sse-s3-vault-key=%s" $vault.key | quote }}
+            - --sse-s3-vault-token-file=/etc/atlas-native-s3/vault-token/token
+            {{- if $vault.caExistingSecret }}
+            - --sse-s3-vault-ca-file=/etc/atlas-native-s3/vault-ca/ca.crt
+            {{- end }}
+            {{- with $vault.mount }}
+            - {{ printf "--sse-s3-vault-mount=%s" . | quote }}
+            {{- end }}
+            {{- end }}
             {{- if $sse.customerKeys }}
             - --sse-c
             {{- end }}
@@ -236,6 +256,13 @@ spec:
             {{- end }}
             {{- if $sseKeySecret }}
             - { name: sse-keys, mountPath: /etc/atlas-native-s3/sse, readOnly: true }
+            {{- end }}
+            {{- if $vault.address }}
+            # No subPath: a renewed token in the Secret reaches the running pod.
+            - { name: vault-token, mountPath: /etc/atlas-native-s3/vault-token, readOnly: true }
+            {{- if $vault.caExistingSecret }}
+            - { name: vault-ca, mountPath: /etc/atlas-native-s3/vault-ca, readOnly: true }
+            {{- end }}
             {{- end }}
             {{- if $iamSecret }}
             - { name: iam, mountPath: /etc/atlas-native-s3/iam, readOnly: true }
@@ -288,6 +315,18 @@ spec:
           secret:
             secretName: {{ $sseKeySecret }}
             items: [{ key: sse-keys.json, path: sse-keys.json }]
+        {{- end }}
+        {{- if $vault.address }}
+        - name: vault-token
+          secret:
+            secretName: {{ $vault.tokenExistingSecret }}
+            items: [{ key: token, path: token }]
+        {{- with $vault.caExistingSecret }}
+        - name: vault-ca
+          secret:
+            secretName: {{ . }}
+            items: [{ key: ca.crt, path: ca.crt }]
+        {{- end }}
         {{- end }}
         {{- if $iamSecret }}
         # Every key of the Secret: iam.json may name jwks_file and ca_file next to itself.

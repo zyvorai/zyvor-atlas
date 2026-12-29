@@ -9,6 +9,13 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Added (native S3: SSE-S3 keys in HashiCorp Vault Transit)
+
+- `--sse-s3-vault-address`, `-key`, `-token-file`, `-ca-file` and `-mount` (chart: `s3.sse.s3.vault`), off by default,
+  instead of `--sse-s3-key-file`. HTTPS only (plain HTTP to loopback), and writes are refused while Vault cannot be
+  used (`503`). Objects written under a local key file cannot be read through Vault, or the reverse.
+  Tested against a fake Vault only. See `docs/NATIVE_S3_SSE.md`.
+
 ### Fixed (native S3: versions in the audit log and on multipart completions)
 
 - Audit records now name the version: `version_id`, `delete_marker` and `copy_source_version_id`
