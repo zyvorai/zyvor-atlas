@@ -23,6 +23,8 @@ use crate::{
         hex, Bucket, Condition, Headers, Listed, ObjectSpec, StoreError, Writer, CHUNK, EMPTY_ETAG,
     },
     tagging::{self, Tags},
+    versioning::Versioning,
+    versioning_api::{self as versions, lock_request},
 };
 
 /// What one access key may do.
@@ -71,7 +73,7 @@ impl Gateway {
     }
 
     /// The bucket, if the caller may read it (or, with `write`, change it).
-    fn bucket(
+    pub(crate) fn bucket(
         &self,
         creds: Option<&Credentials>,
         name: &str,
@@ -93,7 +95,7 @@ impl Gateway {
     }
 }
 
-fn s3_err(e: StoreError) -> S3Error {
+pub(crate) fn s3_err(e: StoreError) -> S3Error {
     let custom = |code: &'static str, status: u16, msg: String| {
         let mut err = S3Error::with_message(S3ErrorCode::Custom(code.into()), msg);
         if let Ok(s) = http::StatusCode::from_u16(status) {
@@ -104,6 +106,10 @@ fn s3_err(e: StoreError) -> S3Error {
     match e {
         StoreError::NoSuchKey => s3_error!(NoSuchKey),
         StoreError::NoSuchUpload => s3_error!(NoSuchUpload),
+        StoreError::NoSuchVersion => custom("NoSuchVersion", 404, e.to_string()),
+        StoreError::DeleteMarker(id) => versions::marker_error(S3ErrorCode::MethodNotAllowed, &id),
+        StoreError::BucketState(m) => custom("InvalidBucketState", 409, m),
+        StoreError::InvalidRequest(m) => S3Error::with_message(S3ErrorCode::InvalidRequest, m),
         StoreError::InvalidKey(m) | StoreError::Invalid(m) => {
             S3Error::with_message(S3ErrorCode::InvalidArgument, m)
         }
@@ -133,7 +139,7 @@ fn s3_err(e: StoreError) -> S3Error {
     }
 }
 
-async fn blocking<T, F>(f: F) -> S3Result<T>
+pub(crate) async fn blocking<T, F>(f: F) -> S3Result<T>
 where
     T: Send + 'static,
     F: FnOnce() -> Result<T, StoreError> + Send + 'static,
@@ -144,11 +150,11 @@ where
         .map_err(s3_err)
 }
 
-fn timestamp(ns: i64) -> Timestamp {
+pub(crate) fn timestamp(ns: i64) -> Timestamp {
     Timestamp::from(UNIX_EPOCH + Duration::from_nanos(ns.max(0) as u64))
 }
 
-fn etag(v: String) -> ETag {
+pub(crate) fn etag(v: String) -> ETag {
     ETag::Strong(v)
 }
 
@@ -214,7 +220,7 @@ fn base64_decode(s: &str) -> Option<Vec<u8>> {
 }
 
 /// Percent-encodes a key for `encoding-type=url` listings (`/` and unreserved bytes pass).
-fn url_encode(s: &str) -> String {
+pub(crate) fn url_encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
         if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) {
@@ -397,18 +403,11 @@ fn tag_header(header: Option<&str>) -> S3Result<Tags> {
     })
 }
 
-/// Tags work on the current object only: there are no versions.
-fn unversioned(version: Option<&str>) -> S3Result<()> {
-    match version {
-        None | Some("null") => Ok(()),
-        Some(_) => Err(s3_error!(NotImplemented, "versioning is not supported")),
-    }
-}
-
 /// `x-amz-copy-source-if-*`: every failed condition is 412 for a copy.
 async fn copy_preconditions(
     src: &Arc<Bucket>,
     key: &str,
+    version_id: Option<&str>,
     if_match: Option<ETagCondition>,
     if_none_match: Option<ETagCondition>,
     if_modified_since: Option<Timestamp>,
@@ -422,7 +421,8 @@ async fn copy_preconditions(
         return Ok(());
     }
     let (b, k) = (src.clone(), key.to_string());
-    let o = blocking(move || b.head(&k)).await?;
+    let v = version_id.map(str::to_string);
+    let o = blocking(move || versions::object(&b, &k, v.as_deref())).await?;
     preconditions(
         &o.etag,
         o.mtime_ns,
@@ -440,9 +440,17 @@ async fn copy_preconditions(
     })
 }
 
-fn source(cs: &CopySource) -> S3Result<(String, String)> {
+fn source(cs: &CopySource) -> S3Result<(String, String, Option<String>)> {
     match cs {
-        CopySource::Bucket { bucket, key, .. } => Ok((bucket.to_string(), key.to_string())),
+        CopySource::Bucket {
+            bucket,
+            key,
+            version_id,
+        } => Ok((
+            bucket.to_string(),
+            key.to_string(),
+            version_id.as_deref().map(str::to_string),
+        )),
         _ => Err(s3_error!(
             NotImplemented,
             "only bucket copy sources are supported"
@@ -553,8 +561,7 @@ impl S3 for Gateway {
     ) -> S3Result<S3Response<HeadObjectOutput>> {
         let b = self.bucket(req.credentials.as_ref(), &req.input.bucket, false)?;
         let input = req.input;
-        let key = input.key;
-        let o = blocking(move || b.head(&key)).await?;
+        let (o, x) = versions::read(&b, input.key, input.version_id).await?;
         preconditions(
             &o.etag,
             o.mtime_ns,
@@ -564,6 +571,10 @@ impl S3 for Gateway {
             input.if_unmodified_since.as_ref(),
         )?;
         Ok(S3Response::new(HeadObjectOutput {
+            version_id: x.version_id,
+            object_lock_mode: x.mode,
+            object_lock_retain_until_date: x.until,
+            object_lock_legal_hold_status: x.hold,
             content_length: Some(o.size as i64),
             e_tag: Some(etag(o.etag.clone())),
             last_modified: Some(timestamp(o.mtime_ns)),
@@ -583,11 +594,7 @@ impl S3 for Gateway {
     ) -> S3Result<S3Response<GetObjectOutput>> {
         let b = self.bucket(req.credentials.as_ref(), &req.input.bucket, false)?;
         let input = req.input;
-        let key = input.key.clone();
-        let o = {
-            let b = b.clone();
-            blocking(move || b.head(&key)).await?
-        };
+        let (o, x) = versions::read(&b, input.key.clone(), input.version_id.clone()).await?;
         preconditions(
             &o.etag,
             o.mtime_ns,
@@ -612,6 +619,10 @@ impl S3 for Gateway {
             body: Some(read_stream(b, o.ino, start, len)),
             content_length: Some(len as i64),
             content_range,
+            version_id: x.version_id,
+            object_lock_mode: x.mode,
+            object_lock_retain_until_date: x.until,
+            object_lock_legal_hold_status: x.hold,
             e_tag: Some(etag(o.etag.clone())),
             last_modified: Some(timestamp(o.mtime_ns)),
             metadata: metadata(&o.headers),
@@ -633,6 +644,11 @@ impl S3 for Gateway {
         let input = req.input;
         let condition = write_condition(input.if_match.as_ref(), input.if_none_match.as_ref())?;
         let tags = tag_header(input.tagging.as_deref())?;
+        let lock = lock_request(
+            input.object_lock_mode.as_ref().map(|m| m.as_str()),
+            input.object_lock_retain_until_date.clone(),
+            input.object_lock_legal_hold_status.as_ref(),
+        )?;
         let mut expected = Checksum {
             checksum_crc32: input.checksum_crc32,
             checksum_crc32c: input.checksum_crc32c,
@@ -657,12 +673,22 @@ impl S3 for Gateway {
         // Refused before the body is read; the publish judges the condition again.
         {
             let (b, key, c) = (b.clone(), input.key.clone(), condition.clone());
-            blocking(move || b.check(&key, &c)).await?;
+            blocking(move || {
+                b.check_lock_request(&lock)?;
+                if key.ends_with('/') && !lock.is_empty() {
+                    return Err(StoreError::InvalidRequest(
+                        "a directory marker cannot be locked".into(),
+                    ));
+                }
+                b.check(&key, &c)
+            })
+            .await?;
         }
         let spec = ObjectSpec {
             headers: h,
             tags,
             condition,
+            lock,
         };
         let mut body = input.body;
         if input.key.ends_with('/') {
@@ -690,8 +716,10 @@ impl S3 for Gateway {
             discard(&b, w).await;
             return Err(e);
         }
-        let o = blocking(move || b.commit(w, &name, md5, None, spec)).await?;
+        let key = input.key;
+        let o = blocking(move || b.commit(w, &key, &name, md5, None, spec)).await?;
         Ok(S3Response::new(PutObjectOutput {
+            version_id: o.version_id,
             e_tag: Some(etag(o.etag)),
             checksum_crc32: actual.checksum_crc32,
             checksum_crc32c: actual.checksum_crc32c,
@@ -707,7 +735,7 @@ impl S3 for Gateway {
         req: S3Request<PutObjectRetentionInput>,
     ) -> S3Result<S3Response<PutObjectRetentionOutput>> {
         let b = self.bucket(req.credentials.as_ref(), &req.input.bucket, true)?;
-        let key = req.input.key;
+        let (key, version) = (req.input.key, req.input.version_id);
         let Some(ObjectLockRetention {
             mode,
             retain_until_date: Some(date),
@@ -729,7 +757,7 @@ impl S3 for Gateway {
         let until = time::OffsetDateTime::from(date).unix_timestamp();
         let until = u64::try_from(until)
             .map_err(|_| s3_error!(InvalidArgument, "RetainUntilDate is before 1970"))?;
-        blocking(move || b.set_retention(&key, until)).await?;
+        blocking(move || b.set_retention(&key, version.as_deref(), until)).await?;
         Ok(S3Response::new(PutObjectRetentionOutput::default()))
     }
 
@@ -738,8 +766,8 @@ impl S3 for Gateway {
         req: S3Request<GetObjectRetentionInput>,
     ) -> S3Result<S3Response<GetObjectRetentionOutput>> {
         let b = self.bucket(req.credentials.as_ref(), &req.input.bucket, false)?;
-        let key = req.input.key;
-        let until = blocking(move || b.retention(&key)).await?;
+        let (key, version) = (req.input.key, req.input.version_id);
+        let until = blocking(move || b.retention(&key, version.as_deref())).await?;
         if until == 0 {
             let mut err = S3Error::with_message(
                 S3ErrorCode::Custom("NoSuchObjectLockConfiguration".into()),
@@ -760,13 +788,68 @@ impl S3 for Gateway {
         }))
     }
 
+    async fn get_bucket_versioning(
+        &self,
+        req: S3Request<GetBucketVersioningInput>,
+    ) -> S3Result<S3Response<GetBucketVersioningOutput>> {
+        let b = self.bucket(req.credentials.as_ref(), &req.input.bucket, false)?;
+        versions::get_versioning(b).await
+    }
+
+    async fn put_bucket_versioning(
+        &self,
+        req: S3Request<PutBucketVersioningInput>,
+    ) -> S3Result<S3Response<PutBucketVersioningOutput>> {
+        let b = self.bucket(req.credentials.as_ref(), &req.input.bucket, true)?;
+        versions::put_versioning(b, req.input).await
+    }
+
+    async fn list_object_versions(
+        &self,
+        req: S3Request<ListObjectVersionsInput>,
+    ) -> S3Result<S3Response<ListObjectVersionsOutput>> {
+        let b = self.bucket(req.credentials.as_ref(), &req.input.bucket, false)?;
+        versions::list_versions(b, req.input).await
+    }
+
+    async fn get_object_lock_configuration(
+        &self,
+        req: S3Request<GetObjectLockConfigurationInput>,
+    ) -> S3Result<S3Response<GetObjectLockConfigurationOutput>> {
+        let b = self.bucket(req.credentials.as_ref(), &req.input.bucket, false)?;
+        versions::get_lock_config(b).await
+    }
+
+    async fn put_object_lock_configuration(
+        &self,
+        req: S3Request<PutObjectLockConfigurationInput>,
+    ) -> S3Result<S3Response<PutObjectLockConfigurationOutput>> {
+        let b = self.bucket(req.credentials.as_ref(), &req.input.bucket, true)?;
+        versions::put_lock_config(b, req.input).await
+    }
+
+    async fn get_object_legal_hold(
+        &self,
+        req: S3Request<GetObjectLegalHoldInput>,
+    ) -> S3Result<S3Response<GetObjectLegalHoldOutput>> {
+        let b = self.bucket(req.credentials.as_ref(), &req.input.bucket, false)?;
+        versions::get_legal_hold(b, req.input).await
+    }
+
+    async fn put_object_legal_hold(
+        &self,
+        req: S3Request<PutObjectLegalHoldInput>,
+    ) -> S3Result<S3Response<PutObjectLegalHoldOutput>> {
+        let b = self.bucket(req.credentials.as_ref(), &req.input.bucket, true)?;
+        versions::put_legal_hold(b, req.input).await
+    }
+
     async fn put_object_tagging(
         &self,
         req: S3Request<PutObjectTaggingInput>,
     ) -> S3Result<S3Response<PutObjectTaggingOutput>> {
         let b = self.bucket(req.credentials.as_ref(), &req.input.bucket, true)?;
         let input = req.input;
-        unversioned(input.version_id.as_deref())?;
         let tags = input
             .tagging
             .tag_set
@@ -777,9 +860,10 @@ impl S3 for Gateway {
                     .ok_or_else(|| s3_error!(InvalidTag, "a tag needs a Key and a Value"))
             })
             .collect::<S3Result<Tags>>()?;
-        let key = input.key;
-        blocking(move || b.set_tags(&key, &tags)).await?;
-        Ok(S3Response::new(PutObjectTaggingOutput::default()))
+        let (key, version) = (input.key, input.version_id);
+        let version_id = version.clone();
+        blocking(move || b.set_tags(&key, version.as_deref(), &tags)).await?;
+        Ok(S3Response::new(PutObjectTaggingOutput { version_id }))
     }
 
     async fn get_object_tagging(
@@ -788,10 +872,11 @@ impl S3 for Gateway {
     ) -> S3Result<S3Response<GetObjectTaggingOutput>> {
         let b = self.bucket(req.credentials.as_ref(), &req.input.bucket, false)?;
         let input = req.input;
-        unversioned(input.version_id.as_deref())?;
-        let key = input.key;
-        let tags = blocking(move || b.tags(&key)).await?;
+        let (key, version) = (input.key, input.version_id);
+        let version_id = version.clone();
+        let tags = blocking(move || b.tags(&key, version.as_deref())).await?;
         Ok(S3Response::new(GetObjectTaggingOutput {
+            version_id,
             tag_set: tags
                 .into_iter()
                 .map(|(k, v)| Tag {
@@ -799,7 +884,6 @@ impl S3 for Gateway {
                     value: Some(v),
                 })
                 .collect(),
-            ..Default::default()
         }))
     }
 
@@ -809,10 +893,10 @@ impl S3 for Gateway {
     ) -> S3Result<S3Response<DeleteObjectTaggingOutput>> {
         let b = self.bucket(req.credentials.as_ref(), &req.input.bucket, true)?;
         let input = req.input;
-        unversioned(input.version_id.as_deref())?;
-        let key = input.key;
-        blocking(move || b.set_tags(&key, &Tags::new())).await?;
-        Ok(S3Response::new(DeleteObjectTaggingOutput::default()))
+        let (key, version) = (input.key, input.version_id);
+        let version_id = version.clone();
+        blocking(move || b.set_tags(&key, version.as_deref(), &Tags::new())).await?;
+        Ok(S3Response::new(DeleteObjectTaggingOutput { version_id }))
     }
 
     async fn delete_object(
@@ -830,9 +914,13 @@ impl S3 for Gateway {
                 "conditional deletes are not supported"
             ));
         }
-        let key = input.key;
-        blocking(move || b.delete(&key)).await?;
-        Ok(S3Response::new(DeleteObjectOutput::default()))
+        let (key, version) = (input.key, input.version_id);
+        let d = blocking(move || b.delete_object(&key, version.as_deref())).await?;
+        Ok(S3Response::new(DeleteObjectOutput {
+            delete_marker: d.delete_marker.then_some(true),
+            version_id: d.version_id,
+            ..Default::default()
+        }))
     }
 
     async fn delete_objects(
@@ -853,47 +941,11 @@ impl S3 for Gateway {
             ));
         }
         let quiet = req.input.delete.quiet.unwrap_or(false);
-        let keys: Vec<String> = req
-            .input
-            .delete
-            .objects
-            .into_iter()
-            .map(|o| o.key)
-            .collect();
-        if keys.len() > 1000 {
+        let objects = req.input.delete.objects;
+        if objects.len() > 1000 {
             return Err(s3_error!(MalformedXML, "at most 1000 keys per request"));
         }
-        let results = blocking(move || {
-            Ok(keys
-                .into_iter()
-                .map(|k| (b.delete(&k), k))
-                .collect::<Vec<_>>())
-        })
-        .await?;
-        let (mut deleted, mut errors) = (Vec::new(), Vec::new());
-        for (r, key) in results {
-            match r {
-                Ok(()) if !quiet => deleted.push(DeletedObject {
-                    key: Some(key),
-                    ..Default::default()
-                }),
-                Ok(()) => {}
-                Err(e) => {
-                    let e = s3_err(e);
-                    errors.push(Error {
-                        code: Some(e.code().as_str().to_owned()),
-                        key: Some(key),
-                        message: e.message().map(str::to_owned),
-                        ..Default::default()
-                    });
-                }
-            }
-        }
-        Ok(S3Response::new(DeleteObjectsOutput {
-            deleted: Some(deleted),
-            errors: (!errors.is_empty()).then_some(errors),
-            ..Default::default()
-        }))
+        versions::delete_many(b, objects, quiet).await
     }
 
     async fn copy_object(
@@ -902,12 +954,13 @@ impl S3 for Gateway {
     ) -> S3Result<S3Response<CopyObjectOutput>> {
         let creds = req.credentials.as_ref();
         let input = req.input;
-        let (src_bucket, src_key) = source(&input.copy_source)?;
+        let (src_bucket, src_key, src_version) = source(&input.copy_source)?;
         let src = self.bucket(creds, &src_bucket, false)?;
         let dst = self.bucket(creds, &input.bucket, true)?;
         copy_preconditions(
             &src,
             &src_key,
+            src_version.as_deref(),
             input.copy_source_if_match,
             input.copy_source_if_none_match,
             input.copy_source_if_modified_since,
@@ -938,8 +991,23 @@ impl S3 for Gateway {
             input.cache_control,
             input.metadata,
         );
+        let lock = lock_request(
+            input.object_lock_mode.as_ref().map(|m| m.as_str()),
+            input.object_lock_retain_until_date,
+            input.object_lock_legal_hold_status.as_ref(),
+        )?;
         let key = input.key;
-        let o = if src_bucket == input.bucket && src_key == key {
+        let onto_itself = src_bucket == input.bucket && src_key == key;
+        // In a versioned bucket a copy onto itself is a new version like any other copy.
+        let in_place = onto_itself && src_version.is_none() && {
+            let b = dst.clone();
+            blocking(move || b.versioning()).await? == Versioning::Never
+        };
+        let copied_version = {
+            let (b, k, v) = (src.clone(), src_key.clone(), src_version.clone());
+            blocking(move || versions::source_version(&b, &k, v)).await?
+        };
+        let o = if onto_itself && src_version.is_none() {
             if !replace {
                 return Err(s3_error!(
                     InvalidRequest,
@@ -952,37 +1020,36 @@ impl S3 for Gateway {
                     "a conditional copy of an object onto itself is not supported"
                 ));
             }
-            blocking(move || dst.set_headers(&key, new_headers, new_tags.as_ref())).await?
-        } else {
-            blocking(move || {
-                let s = src.head(&src_key)?;
-                let h = if replace {
-                    new_headers
-                } else {
-                    s.headers.clone()
-                };
-                dst.check(&key, &condition)?;
-                let spec = ObjectSpec {
-                    headers: h,
-                    tags: match new_tags {
-                        Some(t) => t,
-                        None => src.tags_of(s.ino)?,
-                    },
+            if in_place {
+                blocking(move || {
+                    dst.check_lock_request(&lock)?;
+                    dst.set_headers(&key, new_headers, new_tags.as_ref())
+                })
+                .await?
+            } else {
+                let spec = versions::CopySpec {
+                    headers: Some(new_headers),
+                    tags: new_tags,
                     condition,
+                    lock,
                 };
-                let Some((parent, name)) = dst.prepare_put(&key, &spec)? else {
-                    return dst.head(&key);
-                };
-                let mut w = dst.writer(parent)?;
-                if let Err(e) = dst.copy_from(&src, s.ino, 0, s.size, &mut w) {
-                    dst.discard(w);
-                    return Err(e);
-                }
-                dst.commit(w, &name, None, None, spec)
+                blocking(move || versions::copy(&src, &src_key, None, &dst, &key, spec)).await?
+            }
+        } else {
+            let spec = versions::CopySpec {
+                headers: replace.then_some(new_headers),
+                tags: new_tags,
+                condition,
+                lock,
+            };
+            blocking(move || {
+                versions::copy(&src, &src_key, src_version.as_deref(), &dst, &key, spec)
             })
             .await?
         };
         Ok(S3Response::new(CopyObjectOutput {
+            version_id: o.version_id,
+            copy_source_version_id: copied_version,
             copy_object_result: Some(CopyObjectResult {
                 e_tag: Some(etag(o.etag)),
                 last_modified: Some(timestamp(o.mtime_ns)),
@@ -1088,8 +1155,13 @@ impl S3 for Gateway {
             input.metadata,
         );
         let tags = tag_header(input.tagging.as_deref())?;
+        let lock = lock_request(
+            input.object_lock_mode.as_ref().map(|m| m.as_str()),
+            input.object_lock_retain_until_date,
+            input.object_lock_legal_hold_status.as_ref(),
+        )?;
         let key = input.key.clone();
-        let id = blocking(move || b.create_upload(&key, h, tags)).await?;
+        let id = blocking(move || b.create_upload(&key, h, tags, lock)).await?;
         Ok(S3Response::new(CreateMultipartUploadOutput {
             bucket: Some(input.bucket),
             key: Some(input.key),
@@ -1149,12 +1221,13 @@ impl S3 for Gateway {
     ) -> S3Result<S3Response<UploadPartCopyOutput>> {
         let creds = req.credentials.as_ref();
         let input = req.input;
-        let (src_bucket, src_key) = source(&input.copy_source)?;
+        let (src_bucket, src_key, src_version) = source(&input.copy_source)?;
         let src = self.bucket(creds, &src_bucket, false)?;
         let dst = self.bucket(creds, &input.bucket, true)?;
         copy_preconditions(
             &src,
             &src_key,
+            src_version.as_deref(),
             input.copy_source_if_match,
             input.copy_source_if_none_match,
             input.copy_source_if_modified_since,
@@ -1168,7 +1241,7 @@ impl S3 for Gateway {
             input.copy_source_range,
         );
         let (tag, mtime) = blocking(move || {
-            let s = src.head(&src_key)?;
+            let s = versions::object(&src, &src_key, src_version.as_deref())?;
             let (offset, len) = copy_range(range.as_deref(), s.size)
                 .map_err(|e| StoreError::Invalid(e.to_string()))?;
             let mut w = dst.part_writer(&id, &key, number)?;
@@ -1289,6 +1362,7 @@ impl S3 for Gateway {
                 let k = key.clone();
                 let o = blocking(move || b.complete_upload(&id, &k, &parts, condition)).await?;
                 Ok(CompleteMultipartUploadOutput {
+                    version_id: o.version_id,
                     bucket: Some(bucket),
                     key: Some(key),
                     e_tag: Some(etag(o.etag)),

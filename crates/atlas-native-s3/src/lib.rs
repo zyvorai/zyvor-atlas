@@ -7,6 +7,9 @@
 
 pub mod checksum;
 pub mod config;
+pub mod object_lock;
 pub mod service;
 pub mod store;
 pub mod tagging;
+pub mod versioning;
+mod versioning_api;
