@@ -17,8 +17,11 @@ use s3s::{
     S3Response, S3Result, S3,
 };
 
+mod rdma;
+
 use crate::{
     checksum,
+    rdma::{declined_upload, token as rdma_token, ObjectTransfer},
     store::{
         hex, Bucket, Condition, Headers, Listed, ObjectSpec, StoreError, Writer, CHUNK, EMPTY_ETAG,
     },
@@ -40,6 +43,8 @@ pub struct Gateway {
     /// Access key → grant. `None` serves every request without authentication (tests only; the
     /// binary always configures credentials).
     grants: Option<HashMap<String, Grant>>,
+    /// `None` (always, in the binary): requests for RDMA are declined.
+    transfer: Option<Arc<dyn ObjectTransfer>>,
 }
 
 impl Gateway {
@@ -50,7 +55,14 @@ impl Gateway {
                 .map(|b| (b.name.clone(), Arc::new(b)))
                 .collect(),
             grants,
+            transfer: None,
         }
+    }
+
+    /// Serves `x-amz-rdma-token` requests through `transfer` (see [`crate::rdma`]).
+    pub fn with_object_transfer(mut self, transfer: Arc<dyn ObjectTransfer>) -> Self {
+        self.transfer = Some(transfer);
+        self
     }
 
     pub fn buckets(&self) -> impl Iterator<Item = &Arc<Bucket>> {
@@ -582,6 +594,7 @@ impl S3 for Gateway {
         req: S3Request<GetObjectInput>,
     ) -> S3Result<S3Response<GetObjectOutput>> {
         let b = self.bucket(req.credentials.as_ref(), &req.input.bucket, false)?;
+        let token = rdma_token(&req.headers, &req.uri, req.credentials.is_some())?;
         let input = req.input;
         let key = input.key.clone();
         let o = {
@@ -608,8 +621,7 @@ impl S3 for Gateway {
                 )
             }
         };
-        Ok(S3Response::new(GetObjectOutput {
-            body: Some(read_stream(b, o.ino, start, len)),
+        let mut output = GetObjectOutput {
             content_length: Some(len as i64),
             content_range,
             e_tag: Some(etag(o.etag.clone())),
@@ -621,7 +633,12 @@ impl S3 for Gateway {
             content_language: o.headers.content_language,
             cache_control: o.headers.cache_control,
             ..Default::default()
-        }))
+        };
+        if let Some(token) = token {
+            return rdma::get(self, token, b, o.ino, (start, len), output).await;
+        }
+        output.body = Some(read_stream(b, o.ino, start, len));
+        Ok(S3Response::new(output))
     }
 
     async fn put_object(
@@ -629,6 +646,10 @@ impl S3 for Gateway {
         req: S3Request<PutObjectInput>,
     ) -> S3Result<S3Response<PutObjectOutput>> {
         let b = self.bucket(req.credentials.as_ref(), &req.input.bucket, true)?;
+        // The data is not in the body, so this must never reach the HTTP path below.
+        if let Some(token) = rdma_token(&req.headers, &req.uri, req.credentials.is_some())? {
+            return rdma::put(self, token, b, req).await;
+        }
         let trailers = req.trailing_headers;
         let input = req.input;
         let condition = write_condition(input.if_match.as_ref(), input.if_none_match.as_ref())?;
@@ -1103,6 +1124,10 @@ impl S3 for Gateway {
         req: S3Request<UploadPartInput>,
     ) -> S3Result<S3Response<UploadPartOutput>> {
         let b = self.bucket(req.credentials.as_ref(), &req.input.bucket, true)?;
+        // Parts are not taken over RDMA; their empty body must not become an empty part.
+        if rdma_token(&req.headers, &req.uri, req.credentials.is_some())?.is_some() {
+            return Err(declined_upload());
+        }
         let trailers = req.trailing_headers;
         let input = req.input;
         let mut expected = Checksum {

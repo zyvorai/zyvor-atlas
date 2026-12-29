@@ -9,6 +9,17 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Fixed (native S3: RDMA uploads stored empty objects)
+
+- A `PutObject` or `UploadPart` carrying `x-amz-rdma-token` (an empty body; the data was to move over RDMA) was
+  stored an empty object or part, unless it carried a checksum of the data. It is now declined (`501`, `x-amz-rdma-reply: 501`) and nothing is
+  stored. A `GetObject` with a token is served over HTTP and marked the same way.
+
+### Added (native S3: transport-independent half of S3 over RDMA)
+
+- Negotiation, a transfer trait, and GET, ranged GET and checksummed PUT over it. **There is no RDMA transport**, so
+  the gateway always declines; only the tests' in-memory fake moves data. See `docs/NATIVE_S3.md`.
+
 ### Fixed (volume names, expand auditing, snapshot images)
 
 - Discovery no longer renames an RBD volume to its image name: the name it was created under is kept.
