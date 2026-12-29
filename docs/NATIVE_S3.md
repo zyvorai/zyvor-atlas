@@ -150,7 +150,8 @@ not S3 over RDMA.
   refuses `s3.rdma.enabled` with `tls.enabled`.
 - The gateway and the nodes must be built with `--features rdma` (Linux, libibverbs). The
   published images are not; build your own, with `libibverbs1` and `ibverbs-providers` in the
-  runtime stage.
+  runtime stage. The bindings do not currently compile with libclang 21 (Ubuntu 26.04); CI builds
+  on 24.04.
 - Nodes need `ATLAS_NATIVE_RDMA=1` (`node.rdma`).
 - Both ends need the RDMA device in the pod (usually a device plugin: request its resource in
   `s3.resources` and `resources`) and usually a secondary network. The chart sets up neither.

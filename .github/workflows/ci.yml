@@ -167,8 +167,10 @@ jobs:
   # The `rdma` feature of the native node, the mount and the S3 gateway. No RDMA device: the
   # transport is tested over a fake, and the tests that need real verbs stay ignored.
   # ibverbs-sys compiles the rdma-core headers it vendors (cmake, libnl) and links libibverbs.
+  # Pinned to 24.04: the bindings its bindgen (0.71) generates with libclang 21, as on 26.04, do
+  # not compile.
   rdma-feature:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@ce678459e9fc7500d337468f904b95f1b5c10b5e # 1.98.1
