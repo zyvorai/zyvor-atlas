@@ -103,6 +103,8 @@ client address, both describe the proxy. `X-Forwarded-For` is not read.
 | `x-amz-object-lock-legal-hold` header (`ON` or `OFF`) on an upload or copy | also `s3:PutObjectLegalHold` |
 | `Get`/`PutBucketVersioning` (bucket) | `s3:GetBucketVersioning`, `s3:PutBucketVersioning` |
 | `Get`/`PutObjectLockConfiguration` (bucket) | `s3:GetBucketObjectLockConfiguration`, `s3:PutBucketObjectLockConfiguration` |
+| `GetBucketEncryption` (bucket) | `s3:GetEncryptionConfiguration` |
+| `PutBucketEncryption`, `DeleteBucketEncryption` (bucket) | `s3:PutEncryptionConfiguration` |
 | `GetBucketLifecycleConfiguration` (bucket) | `s3:GetLifecycleConfiguration` |
 | `PutBucketLifecycleConfiguration`, `DeleteBucketLifecycle` (bucket) | `s3:PutLifecycleConfiguration` |
 
@@ -123,7 +125,8 @@ one) needs the action on versions. This includes the id of the current version, 
 
 An `Allow` of `s3:GetObject` or `s3:DeleteObject` by name reaches no version. Patterns match as in
 AWS, so `s3:*`, `s3:Get*`, `s3:GetObject*` or `s3:Delete*` do include the version actions, and `s3:*`
-and `s3:Put*` include changing versioning, Object Lock and lifecycle rules. **Check such patterns
+and `s3:Put*` include changing versioning, Object Lock, lifecycle rules and default encryption
+(removing it too). **Check such patterns
 when upgrading:** earlier releases refused these requests under any policy.
 
 Any other operation sent with `versionId` is refused.
@@ -234,17 +237,29 @@ to standard error) writes one line per request:
 | `session` | The temporary access key id, used or issued |
 | `subject`, `issuer` | The token's, when credentials are issued |
 | `operation`, `bucket`, `key`, `prefix`, `copy_source` | What was asked |
-| `objects` | Each key of a `DeleteObjects` and its result |
+| `objects` | Each key of a `DeleteObjects` and its `result`, with `version_id` and `delete_marker` as below |
+| `version_id` | The version the request named (also when refused) or, if it named none, the one written or read, or the delete marker made |
+| `delete_marker` | `true` when a delete made a delete marker, `version_id`; otherwise absent |
+| `copy_source_version_id` | The version copied from, by a copy from a versioned bucket |
 | `status`, `result` | HTTP status; `allowed`, `denied` (401/403), `error`, or `aborted` (the connection closed first) |
 | `reason` | Why a policy or a token exchange refused |
 
-Records never hold secret keys, signatures, tokens, headers or query strings. They do hold object
-keys, which may be sensitive themselves.
+Records never hold secret keys, signatures, tokens, headers or query strings; from the query and
+headers only version ids are taken, and only values shaped like one (`null` or 32 hex characters).
+They do hold object keys, which may be sensitive themselves.
+
+A delete with a `version_id` and no `delete_marker` asked to remove that version or delete marker
+for good; it succeeds also when there is no such version. A delete with neither was made in an
+unversioned bucket, or failed.
 
 Limits:
 
-- The status is that of the response's start. A `CompleteMultipartUpload` that fails late reports
-  the error inside a `200` and is logged as `allowed`; a `GET` whose body breaks off is too.
+- The status is that of the response's start. A `CompleteMultipartUpload` in an unversioned bucket
+  that fails late reports the error inside a `200` and is logged as `allowed`; a `GET` whose body
+  breaks off is too.
+- A record names a version only if the request did or the response arrived: an `aborted` delete or
+  write may have made one that no record names. Lifecycle removals are not requests and are not in
+  the audit log.
 - A request rejected before authorization (bad signature, malformed) has no `principal` or
   `operation`, only `method`, `path`, `source_ip` and `status`.
 - If a record cannot be written the request is still served, and the gateway logs

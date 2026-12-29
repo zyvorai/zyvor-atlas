@@ -5,7 +5,7 @@
 //!
 //! A record is filled in as the request passes through the gateway and written when the response
 //! is ready. It has no field for a header, a query string, a secret key, a signature or a token,
-//! so none of them can reach the log.
+//! so none of them can reach the log; of the query and headers only version ids are taken.
 
 use crate::sse::SecureTransport;
 use std::{
@@ -60,6 +60,16 @@ pub struct Entry {
     pub copy_source: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prefix: Option<String>,
+    /// The version the request named or, if it named none, the one the response names: the
+    /// version written or read, or the delete marker made.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version_id: Option<String>,
+    /// The version of the source that was copied.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub copy_source_version_id: Option<String>,
+    /// A delete made a delete marker, `version_id`, rather than removing a version.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub delete_marker: bool,
     /// What happened to each key of a `DeleteObjects`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub objects: Vec<ObjectOutcome>,
@@ -75,6 +85,33 @@ pub struct Entry {
 pub struct ObjectOutcome {
     pub key: String,
     pub result: String,
+    /// The version the request named, or the delete marker made.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version_id: Option<String>,
+    /// `version_id` is a delete marker this request made.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub delete_marker: bool,
+}
+
+/// `id` if it has the shape of a version id. Ids come from clients, and nothing else they might
+/// put there is recorded.
+pub(crate) fn version_id(id: &str) -> Option<String> {
+    (id == "null" || (id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())))
+        .then(|| id.to_string())
+}
+
+impl Entry {
+    /// Takes the versions that the response's headers name.
+    fn answered(&mut self, headers: &http::HeaderMap) {
+        let header = |name| headers.get(name).and_then(|v| v.to_str().ok());
+        self.copy_source_version_id = header("x-amz-copy-source-version-id").and_then(version_id);
+        // A request that named a version keeps it; its delete made no marker.
+        if self.version_id.is_none() {
+            self.version_id = header("x-amz-version-id").and_then(version_id);
+            self.delete_marker =
+                self.method == "DELETE" && header("x-amz-delete-marker") == Some("true");
+        }
+    }
 }
 
 /// The record of one request, carried in its extensions.
@@ -197,6 +234,12 @@ impl hyper::service::Service<Request<Incoming>> for Front {
             e.source_ip = self.conn.peer.map(|p| p.to_canonical());
             e.method = req.method().to_string();
             e.path = req.uri().path().to_string();
+            // The one query parameter recorded, so that a refused request names it too.
+            e.version_id = req.uri().query().and_then(|q| {
+                form_urlencoded::parse(q.as_bytes())
+                    .find(|(k, _)| k == "versionId")
+                    .and_then(|(_, v)| version_id(&v))
+            });
         }
         req.extensions_mut().insert(self.conn);
         req.extensions_mut().insert(trail.clone());
@@ -208,6 +251,9 @@ impl hyper::service::Service<Request<Incoming>> for Front {
         let response = hyper::service::Service::call(&self.service, req);
         Box::pin(async move {
             let r = response.await;
+            if let Ok(r) = &r {
+                pending.trail.lock().answered(r.headers());
+            }
             pending.status = Some(r.as_ref().map_or(500, |r| r.status().as_u16()));
             drop(pending);
             r

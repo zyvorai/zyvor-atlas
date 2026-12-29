@@ -9,6 +9,22 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Fixed (native S3: versions in the audit log and on multipart completions)
+
+- Audit records now name the version: `version_id`, `delete_marker` and `copy_source_version_id`
+  (and per key in `DeleteObjects`), so a permanent removal can be told from an ordinary delete.
+  New fields only.
+- `CompleteMultipartUpload` sends `x-amz-version-id` in versioned buckets. There it now answers only
+  once the object is assembled (no keep-alive; errors get their HTTP status): large completions may
+  need a longer client read timeout.
+
+### Added (native S3: default bucket encryption)
+
+- `PutBucketEncryption`, `GetBucketEncryption` and `DeleteBucketEncryption` with SSE-S3 (`AES256`); SSE-KMS stays
+  `501`. New policy actions `s3:GetEncryptionConfiguration` and `s3:PutEncryptionConfiguration` (set and remove);
+  `s3:*` and `s3:Put*` patterns match the latter. See `docs/NATIVE_S3_SSE.md`.
+- **Upgrade every gateway replica before setting a default:** older gateways ignore it and store plaintext.
+
 ### Added (atlas-native chart: S3 gateway encryption, lifecycle, policies, audit log)
 
 - `s3.sse`, `s3.lifecycle`, `s3.iam`, `s3.sts` and `s3.auditLog`, all off by default; keys and policies come

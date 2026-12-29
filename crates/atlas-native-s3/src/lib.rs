@@ -8,6 +8,7 @@
 pub mod audit;
 pub mod checksum;
 pub mod config;
+pub mod encryption;
 pub mod iam;
 pub mod lifecycle;
 pub mod notify;
