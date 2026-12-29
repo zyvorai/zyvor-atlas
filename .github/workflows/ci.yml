@@ -42,7 +42,7 @@ jobs:
       - name: AI data services core and Iceberg scenarios
         run: |
           # A venv: the self-hosted runners' system Python has no pip.
-          python3 -m venv "$RUNNER_TEMP/atlas-data-venv"
+          python3 -m venv --clear "$RUNNER_TEMP/atlas-data-venv"
           . "$RUNNER_TEMP/atlas-data-venv/bin/activate"
           python3 -m pip install --require-hashes -r tools/atlas_data/requirements-iceberg.lock
           PYTHONPATH=tools python3 -m unittest discover -s tools/atlas_data/tests -v
