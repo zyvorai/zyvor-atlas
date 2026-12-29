@@ -35,6 +35,8 @@ use reqwest::Method;
 use s3s::{auth::SimpleAuth, service::S3ServiceBuilder};
 use serde_json::json;
 
+#[path = "s3_access/mod.rs"]
+mod access;
 mod rdma;
 #[path = "s3/versioning.rs"]
 mod versioning;

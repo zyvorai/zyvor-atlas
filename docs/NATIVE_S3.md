@@ -452,6 +452,9 @@ and a summary; there are no metrics, and no `x-amz-expiration` response header.
   Grant a key a filesystem only if its holder may read and change everything in it.
 - Secret keys never appear in logs, errors or API responses; a malformed key file is reported by
   line number only.
+- Optional per-key and per-bucket policies, temporary credentials from an OIDC token and a request
+  audit log: [`NATIVE_S3_ACCESS.md`](NATIVE_S3_ACCESS.md). With a policy, bucket policies are
+  supported in part and are set in the gateway's file, not over S3.
 
 ## S3 over RDMA (protocol only, no transport)
 

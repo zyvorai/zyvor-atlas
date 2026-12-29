@@ -21,9 +21,11 @@ use s3s::{
 mod rdma;
 
 use crate::{
-    checksum,
+    audit, checksum,
+    iam::Iam,
     lifecycle::Lifecycle,
     notify::{Event, Notice, Notifier},
+    policy,
     rdma::{declined_headers, declined_upload, token as rdma_token, ObjectTransfer},
     sse::{
         Choice, CustomerHeaders, CustomerKey, Mode, ObjectKey, Sealed, SecureTransport, Sink, Sse,
@@ -57,6 +59,8 @@ pub struct Gateway {
     notifier: Option<Arc<Notifier>>,
     /// Server-side encryption; all off by default.
     sse: Sse,
+    /// Access policies, if any.
+    iam: Option<Arc<Iam>>,
 }
 
 /// The customer-key headers of an input, under the field prefix `$p`.
@@ -144,6 +148,7 @@ impl Gateway {
             transfer: None,
             notifier: None,
             sse: Sse::default(),
+            iam: None,
         }
     }
 
@@ -176,6 +181,16 @@ impl Gateway {
         self
     }
 
+    /// Narrows the grants with access policies; serve with [`crate::iam::service_builder`].
+    pub fn with_iam(mut self, iam: Iam) -> Self {
+        self.iam = Some(Arc::new(iam));
+        self
+    }
+
+    pub(crate) fn iam(&self) -> Option<&Arc<Iam>> {
+        self.iam.as_ref()
+    }
+
     pub fn buckets(&self) -> impl Iterator<Item = &Arc<Bucket>> {
         self.buckets.values()
     }
@@ -189,6 +204,7 @@ impl Gateway {
             .ok_or_else(|| s3_error!(AccessDenied))?;
         grants
             .get(key)
+            .or_else(|| self.iam.as_ref().and_then(|i| i.role_grant(key)))
             .map(Some)
             .ok_or_else(|| s3_error!(AccessDenied))
     }
@@ -1312,19 +1328,59 @@ impl S3 for Gateway {
         if objects.len() > 1000 {
             return Err(s3_error!(MalformedXML, "at most 1000 keys per request"));
         }
-        let objects = objects
-            .into_iter()
-            .map(|o| {
-                let note = self.watch(
-                    req.credentials.as_ref(),
-                    &req.input.bucket,
-                    &o.key,
-                    Event::Delete,
-                );
-                (o, note)
-            })
-            .collect();
-        versions::delete_many(b, objects, quiet).await
+        // Each key is judged on its own; a refused one is reported in the response.
+        let access_key = req.credentials.as_ref().map(|c| c.access_key.as_str());
+        let (mut allowed, mut refusals) = (Vec::new(), Vec::new());
+        for o in objects {
+            // No policy action names a version, so under a policy removing one is refused.
+            let action = o.version_id.is_none().then_some(policy::DELETE_OBJECT);
+            match self.permit(
+                access_key,
+                &req.extensions,
+                action,
+                Some(&req.input.bucket),
+                Some(&o.key),
+                None,
+            ) {
+                Ok(()) => {
+                    let note = self.watch(
+                        req.credentials.as_ref(),
+                        &req.input.bucket,
+                        &o.key,
+                        Event::Delete,
+                    );
+                    allowed.push((o, note));
+                }
+                Err(e) => refusals.push(Error {
+                    code: Some(e.code().as_str().to_owned()),
+                    key: Some(o.key),
+                    message: e.message().map(str::to_owned),
+                    version_id: o.version_id,
+                }),
+            }
+        }
+        let mut response = versions::delete_many(b, allowed, false).await?;
+        let output = &mut response.output;
+        output.errors.get_or_insert_with(Vec::new).extend(refusals);
+        audit::note(&req.extensions, |entry| {
+            let outcome = |key: Option<&String>, result: &str| audit::ObjectOutcome {
+                key: key.cloned().unwrap_or_default(),
+                result: result.to_string(),
+            };
+            let deleted = output.deleted.iter().flatten();
+            let errors = output.errors.iter().flatten();
+            entry.objects = deleted
+                .map(|d| outcome(d.key.as_ref(), "deleted"))
+                .chain(
+                    errors.map(|e| outcome(e.key.as_ref(), e.code.as_deref().unwrap_or("error"))),
+                )
+                .collect();
+        });
+        output.errors = output.errors.take().filter(|e| !e.is_empty());
+        if quiet {
+            output.deleted = Some(Vec::new());
+        }
+        Ok(response)
     }
 
     async fn copy_object(
@@ -1336,6 +1392,18 @@ impl S3 for Gateway {
         let input = req.input;
         let (src_bucket, src_key, src_version) = source(&input.copy_source)?;
         let src = self.bucket(creds, &src_bucket, false)?;
+        audit::note(&req.extensions, |e| {
+            e.copy_source = Some(format!("{src_bucket}/{src_key}"));
+        });
+        self.permit(
+            creds.map(|c| c.access_key.as_str()),
+            &req.extensions,
+            // Reading the source: no policy action names a version of it.
+            src_version.is_none().then_some(policy::GET_OBJECT),
+            Some(&src_bucket),
+            Some(&src_key),
+            None,
+        )?;
         let dst = self.bucket(creds, &input.bucket, true)?;
         let source_key = customer!(copy_source self, input, secure);
         let choice = choice!(self, input, secure);
@@ -1483,6 +1551,16 @@ impl S3 for Gateway {
         req: S3Request<ListObjectsInput>,
     ) -> S3Result<S3Response<ListObjectsOutput>> {
         let b = self.bucket(req.credentials.as_ref(), &req.input.bucket, false)?;
+        let prefix = req.input.prefix.as_deref().unwrap_or_default();
+        audit::note(&req.extensions, |e| e.prefix = Some(prefix.to_string()));
+        self.permit(
+            req.credentials.as_ref().map(|c| c.access_key.as_str()),
+            &req.extensions,
+            Some(policy::LIST_BUCKET),
+            Some(&req.input.bucket),
+            None,
+            Some(prefix),
+        )?;
         let input = req.input;
         let page = list(
             b,
@@ -1517,6 +1595,16 @@ impl S3 for Gateway {
         req: S3Request<ListObjectsV2Input>,
     ) -> S3Result<S3Response<ListObjectsV2Output>> {
         let b = self.bucket(req.credentials.as_ref(), &req.input.bucket, false)?;
+        let prefix = req.input.prefix.as_deref().unwrap_or_default();
+        audit::note(&req.extensions, |e| e.prefix = Some(prefix.to_string()));
+        self.permit(
+            req.credentials.as_ref().map(|c| c.access_key.as_str()),
+            &req.extensions,
+            Some(policy::LIST_BUCKET),
+            Some(&req.input.bucket),
+            None,
+            Some(prefix),
+        )?;
         let input = req.input;
         let token = input
             .continuation_token
@@ -1672,6 +1760,18 @@ impl S3 for Gateway {
         let input = req.input;
         let (src_bucket, src_key, src_version) = source(&input.copy_source)?;
         let src = self.bucket(creds, &src_bucket, false)?;
+        audit::note(&req.extensions, |e| {
+            e.copy_source = Some(format!("{src_bucket}/{src_key}"));
+        });
+        self.permit(
+            creds.map(|c| c.access_key.as_str()),
+            &req.extensions,
+            // Reading the source: no policy action names a version of it.
+            src_version.is_none().then_some(policy::GET_OBJECT),
+            Some(&src_bucket),
+            Some(&src_key),
+            None,
+        )?;
         let dst = self.bucket(creds, &input.bucket, true)?;
         let source_key = customer!(copy_source self, input, secure);
         let customer = customer!(self, input, secure);
@@ -1780,6 +1880,16 @@ impl S3 for Gateway {
         req: S3Request<ListMultipartUploadsInput>,
     ) -> S3Result<S3Response<ListMultipartUploadsOutput>> {
         let b = self.bucket(req.credentials.as_ref(), &req.input.bucket, false)?;
+        let prefix = req.input.prefix.as_deref().unwrap_or_default();
+        audit::note(&req.extensions, |e| e.prefix = Some(prefix.to_string()));
+        self.permit(
+            req.credentials.as_ref().map(|c| c.access_key.as_str()),
+            &req.extensions,
+            Some(policy::LIST_UPLOADS),
+            Some(&req.input.bucket),
+            None,
+            Some(prefix),
+        )?;
         let input = req.input;
         let prefix = input.prefix.clone().unwrap_or_default();
         let uploads = blocking(move || b.list_uploads(&prefix)).await?;
