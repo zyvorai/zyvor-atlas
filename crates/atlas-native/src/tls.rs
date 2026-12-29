@@ -59,7 +59,7 @@ fn roots_from_pem(ca_pem: &[u8]) -> io::Result<RootCertStore> {
     let mut roots = RootCertStore::empty();
     for ca in CertificateDer::pem_slice_iter(ca_pem) {
         roots
-            .add(ca.map_err(|e| invalid(format!("CA bundle: {e}")))?)
+            .add(ca.map_err(|_| invalid("CA bundle is not valid PEM"))?)
             .map_err(|e| invalid(format!("CA certificate: {e}")))?;
     }
     if roots.is_empty() {
@@ -68,17 +68,19 @@ fn roots_from_pem(ca_pem: &[u8]) -> io::Result<RootCertStore> {
     Ok(roots)
 }
 
+// Parser errors are not passed on: they quote the file, which may hold a private key.
 fn chain_and_key(
     cert_pem: &[u8],
     key_pem: &[u8],
 ) -> io::Result<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>)> {
     let chain = CertificateDer::pem_slice_iter(cert_pem)
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| invalid(format!("certificate: {e}")))?;
+        .map_err(|_| invalid("certificate file is not valid PEM"))?;
     if chain.is_empty() {
         return Err(invalid("certificate file has no certificates"));
     }
-    let key = PrivateKeyDer::from_pem_slice(key_pem).map_err(|e| invalid(format!("key: {e}")))?;
+    let key = PrivateKeyDer::from_pem_slice(key_pem)
+        .map_err(|_| invalid("key file is not a valid PEM private key"))?;
     Ok((chain, key))
 }
 
@@ -433,5 +435,15 @@ mod tests {
         assert_eq!(watch.generation, 1);
         watch.reload().unwrap();
         assert_eq!(watch.generation, 2);
+    }
+
+    #[test]
+    fn errors_about_damaged_files_do_not_quote_them() {
+        let key = rcgen::KeyPair::generate().unwrap().serialize_pem();
+        let damaged = key.replace('\n', "\\n");
+        for (cert, key) in [(damaged.as_str(), key.as_str()), ("", damaged.as_str())] {
+            let err = chain_and_key(cert.as_bytes(), key.as_bytes()).unwrap_err();
+            assert!(err.to_string().len() < 80, "{err}");
+        }
     }
 }

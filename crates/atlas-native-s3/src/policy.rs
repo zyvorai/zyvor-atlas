@@ -31,6 +31,20 @@ pub const GET_RETENTION: &str = "s3:GetObjectRetention";
 pub const PUT_RETENTION: &str = "s3:PutObjectRetention";
 pub const ABORT_UPLOAD: &str = "s3:AbortMultipartUpload";
 pub const LIST_PARTS: &str = "s3:ListMultipartUploadParts";
+pub const LIST_VERSIONS: &str = "s3:ListBucketVersions";
+pub const GET_VERSION: &str = "s3:GetObjectVersion";
+pub const DELETE_VERSION: &str = "s3:DeleteObjectVersion";
+pub const GET_VERSION_TAGGING: &str = "s3:GetObjectVersionTagging";
+pub const PUT_VERSION_TAGGING: &str = "s3:PutObjectVersionTagging";
+pub const DELETE_VERSION_TAGGING: &str = "s3:DeleteObjectVersionTagging";
+pub const GET_LEGAL_HOLD: &str = "s3:GetObjectLegalHold";
+pub const PUT_LEGAL_HOLD: &str = "s3:PutObjectLegalHold";
+pub const GET_VERSIONING: &str = "s3:GetBucketVersioning";
+pub const PUT_VERSIONING: &str = "s3:PutBucketVersioning";
+pub const GET_LOCK_CONFIG: &str = "s3:GetBucketObjectLockConfiguration";
+pub const PUT_LOCK_CONFIG: &str = "s3:PutBucketObjectLockConfiguration";
+pub const GET_LIFECYCLE: &str = "s3:GetLifecycleConfiguration";
+pub const PUT_LIFECYCLE: &str = "s3:PutLifecycleConfiguration";
 
 /// Every action the gateway asks about. An `Action` pattern must match at least one, so a typo in
 /// a `Deny` is an error rather than a statement that never applies.
@@ -51,7 +65,48 @@ const ACTIONS: &[&str] = &[
     PUT_RETENTION,
     ABORT_UPLOAD,
     LIST_PARTS,
+    LIST_VERSIONS,
+    GET_VERSION,
+    DELETE_VERSION,
+    GET_VERSION_TAGGING,
+    PUT_VERSION_TAGGING,
+    DELETE_VERSION_TAGGING,
+    GET_LEGAL_HOLD,
+    PUT_LEGAL_HOLD,
+    GET_VERSIONING,
+    PUT_VERSIONING,
+    GET_LOCK_CONFIG,
+    PUT_LOCK_CONFIG,
+    GET_LIFECYCLE,
+    PUT_LIFECYCLE,
 ];
+
+/// The action on the current object that `action` is the versioned form of. A `Deny` of it also
+/// refuses `action` (stricter than AWS): the current version has an id too, so a `Deny` written
+/// without versions in mind would otherwise be passed by naming it. An `Allow` of it grants
+/// nothing here.
+pub(crate) fn unversioned(action: &str) -> Option<&'static str> {
+    Some(match action {
+        LIST_VERSIONS => LIST_BUCKET,
+        GET_VERSION => GET_OBJECT,
+        DELETE_VERSION => DELETE_OBJECT,
+        GET_VERSION_TAGGING => GET_TAGGING,
+        PUT_VERSION_TAGGING => PUT_TAGGING,
+        DELETE_VERSION_TAGGING => DELETE_TAGGING,
+        _ => return None,
+    })
+}
+
+/// What the gateway later does to objects on the strength of a bucket setting that `action`
+/// changes. A caller denied any of these anywhere in the bucket may not change the setting
+/// (stricter than AWS).
+pub(crate) fn carried_out(action: &str) -> &'static [&'static str] {
+    match action {
+        PUT_LIFECYCLE => &[DELETE_OBJECT, DELETE_VERSION, ABORT_UPLOAD],
+        PUT_LOCK_CONFIG => &[PUT_RETENTION],
+        _ => &[],
+    }
+}
 
 const ARN: &str = "arn:aws:s3:::";
 
@@ -86,6 +141,20 @@ pub fn wildcard(pattern: &str, text: &str) -> bool {
         }
     }
     p[i..].iter().all(|c| *c == '*')
+}
+
+/// Whether `pattern` can match a text that starts with `prefix`.
+fn reaches(pattern: &str, prefix: &str) -> bool {
+    let mut rest = prefix.chars().peekable();
+    for p in pattern.chars() {
+        if p == '*' || rest.peek().is_none() {
+            return true;
+        }
+        if rest.next().is_some_and(|c| p != '?' && p != c) {
+            return false;
+        }
+    }
+    rest.peek().is_none()
 }
 
 /// A JSON object read as a list, refusing repeated names: a repeated `Condition` operator or
@@ -297,6 +366,18 @@ struct Statement {
     conditions: Vec<Condition>,
 }
 
+impl Statement {
+    /// Everything but the resource.
+    fn applies(&self, action: &str, cx: &Context<'_>) -> bool {
+        self.principals
+            .as_ref()
+            .is_none_or(|p| p.iter().any(|p| p == cx.principal))
+            && self.actions.iter().any(|a| action_matches(a, action))
+            // An unknown value never helps an allow and never escapes a deny.
+            && self.conditions.iter().all(|c| c.holds(cx, self.deny))
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decision {
     Allow,
@@ -339,18 +420,18 @@ impl Policy {
         Ok(Self { statements })
     }
 
+    /// Whether a `Deny` of `action` matches any object of `bucket`, or could.
+    pub(crate) fn denies_within(&self, action: &str, bucket: &str, cx: &Context<'_>) -> bool {
+        let objects = arn(bucket, Some(""));
+        self.statements.iter().any(|s| {
+            s.deny && s.applies(action, cx) && s.resources.iter().any(|r| reaches(r, &objects))
+        })
+    }
+
     pub fn evaluate(&self, action: &str, resource: &str, cx: &Context<'_>) -> Decision {
         let mut allowed = false;
         for s in &self.statements {
-            let applies = s
-                .principals
-                .as_ref()
-                .is_none_or(|p| p.iter().any(|p| p == cx.principal))
-                && s.actions.iter().any(|a| action_matches(a, action))
-                && s.resources.iter().any(|r| wildcard(r, resource))
-                // An unknown value never helps an allow and never escapes a deny.
-                && s.conditions.iter().all(|c| c.holds(cx, s.deny));
-            if applies {
+            if s.applies(action, cx) && s.resources.iter().any(|r| wildcard(r, resource)) {
                 if s.deny {
                     return Decision::Deny;
                 }
@@ -562,6 +643,29 @@ mod tests {
         }
         for (p, t) in [("", "a"), ("a?", "a"), ("a*b", "a"), ("*.log", "x.logs")] {
             assert!(!wildcard(p, t), "{p} {t}");
+        }
+    }
+
+    #[test]
+    fn finds_denials_anywhere_in_a_bucket() {
+        let prefix = "arn:aws:s3:::data/";
+        for p in [
+            "*",
+            "arn:aws:s3:::data/*",
+            "arn:aws:s3:::data/keep/k",
+            "arn:aws:s3:::dat*",
+            "arn:aws:s3:::dat?/x",
+            "arn:aws:s3:::*/x",
+        ] {
+            assert!(reaches(p, prefix), "{p}");
+        }
+        for p in [
+            "arn:aws:s3:::data",
+            "arn:aws:s3:::data-old/*",
+            "arn:aws:s3:::other/*",
+            "arn:aws:s3:::dat?",
+        ] {
+            assert!(!reaches(p, prefix), "{p}");
         }
     }
 

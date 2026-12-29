@@ -6,9 +6,13 @@
 //!
 //! Expiry destroys data, so everything here errs towards keeping it: a rule this build does not
 //! fully understand is refused, a stored configuration it cannot read is not applied, and an
-//! object is removed only by the cluster's compare-and-delete ([`Ops::unlink_if`]), which
-//! refuses one that changed since it was judged or is retention-locked. That also makes any
-//! number of gateways running passes at once safe.
+//! object or version is removed only by the cluster's compare-and-delete ([`Ops::unlink_if`]),
+//! which refuses one that changed since it was judged or is retention-locked. That also makes
+//! any number of gateways running passes at once safe.
+//!
+//! In a bucket with versioning enabled, expiring a current object destroys nothing: the file
+//! becomes a noncurrent version behind a delete marker. Noncurrent versions and delete markers
+//! are handled in [`versions`].
 
 use std::{
     collections::BTreeSet,
@@ -24,20 +28,21 @@ use crate::{
     object_lock::RETAIN_XATTR,
     store::{parse_key, Bucket, Listed, StoreError, Upload},
     tagging::{self, Tags},
+    versioning::Versioning,
 };
+
+mod versions;
 
 /// On the root: the bucket's lifecycle configuration (JSON of [`Lifecycle`]).
 const LIFECYCLE_XATTR: &str = "user.atlas.s3.lifecycle";
-/// Set by object versioning, which is not part of lifecycle yet: on the root of a bucket that has
-/// it configured, and on an object under legal hold (`OFF` once lifted). Both are honoured here
-/// so that expiry never destroys what they keep.
-const VERSIONING_XATTR: &str = "user.atlas.s3.versioning";
+/// On an object under legal hold (`OFF` once lifted). Anything else keeps it here.
 const HOLD_XATTR: &str = "user.atlas.s3.hold";
 /// The largest extended attribute the cluster stores.
 const MAX_STORED_BYTES: usize = 64 << 10;
 const MAX_RULES: usize = 1000;
 const MAX_ID_CHARS: usize = 255;
 const DAY_SECS: i64 = 86_400;
+const MAX_NEWER_VERSIONS: u32 = 100;
 /// Times a listing page is retried when directories disappear under it.
 const LIST_ATTEMPTS: usize = 4;
 
@@ -75,6 +80,16 @@ pub struct Rule {
     pub expire_date: Option<i64>,
     #[serde(default)]
     pub abort_upload_days: Option<u32>,
+    // Left out when unset, so that an older gateway, which refuses fields it does not know,
+    // still reads rules that use none of these.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub noncurrent_days: Option<u32>,
+    /// With `noncurrent_days`: how many newer noncurrent versions are kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub newer_noncurrent: Option<u32>,
+    /// `ExpiredObjectDeleteMarker`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub expired_marker: bool,
 }
 
 /// Whether something `born` (Unix seconds) is `days` old at `now`. As S3 counts it: the age is
@@ -93,6 +108,14 @@ impl Rule {
         self.prefix.as_deref().is_none_or(|p| key.starts_with(p))
             && self.larger_than.is_none_or(|n| size > n)
             && self.smaller_than.is_none_or(|n| size < n)
+    }
+
+    /// Whether the rule covers `key` and filters by nothing but a prefix.
+    fn prefix_only(&self, key: &str) -> bool {
+        self.tags.is_empty()
+            && self.larger_than.is_none()
+            && self.smaller_than.is_none()
+            && self.prefix.as_deref().is_none_or(|p| key.starts_with(p))
     }
 
     fn tagged(&self, tags: &Tags) -> bool {
@@ -123,6 +146,37 @@ impl Lifecycle {
                 && tags.is_none_or(|t| r.tagged(t))
                 && r.expires(born, now)
         })
+    }
+
+    /// The first enabled rule that destroys a noncurrent version of `key` which became
+    /// noncurrent at `since` and has `newer` noncurrent versions newer than it. A delete marker
+    /// has no tags or content: `object` is `None`, and only rules filtering by prefix apply.
+    pub fn expiring_noncurrent(
+        &self,
+        key: &str,
+        object: Option<(u64, &Tags)>,
+        since: i64,
+        newer: u32,
+        now: i64,
+    ) -> Option<&Rule> {
+        self.rules.iter().find(|r| {
+            r.enabled
+                && r.noncurrent_days.is_some_and(|d| aged(since, d, now))
+                && newer >= r.newer_noncurrent.unwrap_or(0)
+                && match object {
+                    Some((size, tags)) => r.key_and_size(key, size) && r.tagged(tags),
+                    None => r.prefix_only(key),
+                }
+        })
+    }
+
+    /// The first enabled rule that removes the delete marker created at `born` which is all that
+    /// is left of `key`: one with `ExpiredObjectDeleteMarker`, or, as in S3, with an
+    /// `Expiration` age or date that the marker has reached.
+    pub fn removing_marker(&self, key: &str, born: i64, now: i64) -> Option<&Rule> {
+        self.rules
+            .iter()
+            .find(|r| r.enabled && r.prefix_only(key) && (r.expired_marker || r.expires(born, now)))
     }
 
     /// The first enabled rule that aborts an upload of `key` initiated at `initiated`.
@@ -192,11 +246,6 @@ fn rule_from_s3(n: usize, r: dto::LifecycleRule) -> S3Result<Rule> {
             "transitions are not supported: atlas-native tiers cold data by cluster policy, not per object",
         ));
     }
-    if r.noncurrent_version_expiration.is_some() {
-        return Err(unsupported(
-            "rules for noncurrent versions are not supported",
-        ));
-    }
     let id = match r.id {
         Some(id) if id.chars().count() > MAX_ID_CHARS => {
             return Err(invalid("a rule ID is at most 255 characters"))
@@ -228,23 +277,25 @@ fn rule_from_s3(n: usize, r: dto::LifecycleRule) -> S3Result<Rule> {
         }
     }
     if let Some(e) = r.expiration {
-        if e.expired_object_delete_marker.is_some() {
-            return Err(unsupported("delete markers are not supported"));
-        }
-        match (e.days, e.date) {
-            (Some(days), None) => rule.expire_days = Some(positive(days)?),
-            (None, Some(date)) => {
-                let t = time::OffsetDateTime::from(date);
-                if t.unix_timestamp().rem_euclid(DAY_SECS) != 0 || t.nanosecond() != 0 {
-                    return Err(invalid("an expiration Date must be a midnight UTC"));
-                }
-                rule.expire_date = Some(t.unix_timestamp());
-            }
-            _ => {
+        apply_expiration(&mut rule, e)?;
+    }
+    if let Some(n) = r.noncurrent_version_expiration {
+        let days = n
+            .noncurrent_days
+            .ok_or_else(|| s3_error!(MalformedXML, "NoncurrentDays is required"))?;
+        rule.noncurrent_days = Some(positive(days)?);
+        if let Some(keep) = n.newer_noncurrent_versions {
+            rule.newer_noncurrent = Some(
+                u32::try_from(keep)
+                    .ok()
+                    .filter(|k| (1..=MAX_NEWER_VERSIONS).contains(k))
+                    .ok_or_else(|| invalid("NewerNoncurrentVersions is 1 to 100"))?,
+            );
+            if rule.rule_prefix {
                 return Err(s3_error!(
-                    MalformedXML,
-                    "Expiration needs exactly one of Days and Date"
-                ))
+                    InvalidRequest,
+                    "NewerNoncurrentVersions needs a Filter"
+                ));
             }
         }
     }
@@ -259,11 +310,45 @@ fn rule_from_s3(n: usize, r: dto::LifecycleRule) -> S3Result<Rule> {
             ));
         }
     }
-    if rule.expire_days.is_none() && rule.expire_date.is_none() && rule.abort_upload_days.is_none()
+    if rule.expire_days.is_none()
+        && rule.expire_date.is_none()
+        && rule.abort_upload_days.is_none()
+        && rule.noncurrent_days.is_none()
+        && !rule.expired_marker
     {
         return Err(invalid("a rule needs an action"));
     }
     Ok(rule)
+}
+
+fn apply_expiration(rule: &mut Rule, e: dto::LifecycleExpiration) -> S3Result<()> {
+    // `false` asks for nothing, and some tools send it beside Days.
+    let marker = e.expired_object_delete_marker == Some(true);
+    match (e.days, e.date) {
+        (Some(days), None) if !marker => rule.expire_days = Some(positive(days)?),
+        (None, Some(date)) if !marker => {
+            let t = time::OffsetDateTime::from(date);
+            if t.unix_timestamp().rem_euclid(DAY_SECS) != 0 || t.nanosecond() != 0 {
+                return Err(invalid("an expiration Date must be a midnight UTC"));
+            }
+            rule.expire_date = Some(t.unix_timestamp());
+        }
+        (None, None) if marker => {
+            if !rule.tags.is_empty() || rule.larger_than.is_some() || rule.smaller_than.is_some() {
+                return Err(invalid(
+                    "ExpiredObjectDeleteMarker takes a prefix filter only",
+                ));
+            }
+            rule.expired_marker = true;
+        }
+        _ => {
+            return Err(s3_error!(
+                MalformedXML,
+                "Expiration needs exactly one of Days, Date and ExpiredObjectDeleteMarker"
+            ))
+        }
+    }
+    Ok(())
 }
 
 fn apply_filter(rule: &mut Rule, f: dto::LifecycleRuleFilter) -> S3Result<()> {
@@ -347,12 +432,13 @@ fn rule_to_s3(r: &Rule) -> S3Result<dto::LifecycleRule> {
                 .map_err(|_| s3_error!(InternalError, "bad expiration date"))
         })
         .transpose()?;
-    let expiration =
-        (r.expire_days.is_some() || date.is_some()).then(|| dto::LifecycleExpiration {
+    let expiration = (r.expire_days.is_some() || date.is_some() || r.expired_marker).then(|| {
+        dto::LifecycleExpiration {
             days: r.expire_days.map(days),
             date,
-            ..Default::default()
-        });
+            expired_object_delete_marker: r.expired_marker.then_some(true),
+        }
+    });
     Ok(dto::LifecycleRule {
         id: Some(r.id.clone()),
         status: dto::ExpirationStatus::from_static(if r.enabled {
@@ -368,7 +454,12 @@ fn rule_to_s3(r: &Rule) -> S3Result<dto::LifecycleRule> {
                 days_after_initiation: Some(days(d)),
             }
         }),
-        noncurrent_version_expiration: None,
+        noncurrent_version_expiration: r.noncurrent_days.map(|d| {
+            dto::NoncurrentVersionExpiration {
+                noncurrent_days: Some(days(d)),
+                newer_noncurrent_versions: r.newer_noncurrent.map(days),
+            }
+        }),
         noncurrent_version_transitions: None,
         transitions: None,
     })
@@ -377,8 +468,16 @@ fn rule_to_s3(r: &Rule) -> S3Result<dto::LifecycleRule> {
 /// What one pass did, or with a dry run would have done.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Report {
+    /// Objects of an unversioned bucket, removed for good.
     pub expired: u64,
     pub expired_bytes: u64,
+    /// Current objects of a versioned bucket, hidden behind a new delete marker.
+    pub delete_markers: u64,
+    /// Noncurrent versions and noncurrent delete markers, removed for good.
+    pub noncurrent_expired: u64,
+    pub noncurrent_bytes: u64,
+    /// Delete markers that were all that was left of their key.
+    pub expired_delete_markers: u64,
     pub aborted_uploads: u64,
     /// Due, but retention-locked or on legal hold.
     pub locked: u64,
@@ -452,7 +551,7 @@ impl Bucket {
         }
     }
 
-    /// Applies the bucket's rules to its current objects and unfinished uploads as of `now`
+    /// Applies the bucket's rules to its objects, versions and unfinished uploads as of `now`
     /// (Unix seconds; `None`: the clock). Stops early when `stop` is set or the rules change.
     /// With `dry_run` nothing is removed; what would be is logged and counted.
     pub fn apply_lifecycle(
@@ -480,6 +579,7 @@ impl Bucket {
             stop,
         };
         pass.objects(&mut report)?;
+        pass.versions(&mut report)?;
         pass.uploads(&mut report)?;
         Ok(report)
     }
@@ -511,9 +611,10 @@ impl Pass<'_> {
         {
             return Ok(());
         }
-        // Expiring a current object there must keep it as a version; removing it would not.
-        if self.bucket.attribute(ROOT_INO, VERSIONING_XATTR)?.is_some() {
-            tracing::warn!(bucket = %self.bucket.name, "lifecycle expiration is not applied to a bucket with versioning configured");
+        // A state that cannot be read ends the pass: it decides whether expiry destroys.
+        if self.bucket.versioning()? == Versioning::Suspended {
+            // In S3 this replaces the `null` version with a marker, destroying it.
+            tracing::warn!(bucket = %self.bucket.name, "lifecycle does not expire current objects while versioning is suspended");
             return Ok(());
         }
         let mut after: Option<String> = None;
@@ -609,6 +710,24 @@ impl Pass<'_> {
         let Some(rule) = self.rules.expiring(key, size, born, Some(&tags), self.now) else {
             return Ok(());
         };
+        // Read as late as possible: it decides whether expiring keeps the data.
+        match b.versioning()? {
+            Versioning::Never => {}
+            Versioning::Suspended => return Ok(()),
+            Versioning::Enabled => {
+                if self.dry_run {
+                    tracing::info!(bucket = %b.name, key, rule = %rule.id, "lifecycle dry run: would add a delete marker");
+                } else {
+                    if !b.mark_expired(key, dir, name, &a)? {
+                        report.changed += 1;
+                        return Ok(());
+                    }
+                    tracing::info!(bucket = %b.name, key, rule = %rule.id, "lifecycle added a delete marker");
+                }
+                report.delete_markers += 1;
+                return Ok(());
+            }
+        }
         // Judged by this gateway's clock only to report it: the cluster decides.
         // A hold placed after this read moves the change time, so the cluster refuses then.
         let held = b.attribute(a.ino, HOLD_XATTR)?.is_some_and(|v| v != b"OFF");
@@ -817,6 +936,48 @@ mod tests {
         assert_eq!(config(c.to_s3().unwrap()).unwrap(), c);
     }
 
+    fn noncurrent(days: i32, keep: Option<i32>) -> dto::NoncurrentVersionExpiration {
+        dto::NoncurrentVersionExpiration {
+            noncurrent_days: Some(days),
+            newer_noncurrent_versions: keep,
+        }
+    }
+
+    fn marker_only() -> dto::LifecycleExpiration {
+        dto::LifecycleExpiration {
+            expired_object_delete_marker: Some(true),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn noncurrent_versions_and_delete_markers() {
+        let mut r = rule(all());
+        r.expiration = Some(marker_only());
+        r.noncurrent_version_expiration = Some(noncurrent(2, Some(3)));
+        let c = config(vec![r]).unwrap();
+        assert_eq!(config(c.to_s3().unwrap()).unwrap(), c);
+        let none = Tags::new();
+        let due = MIDNIGHT + 3 * DAY_SECS;
+        let hit = |newer, now| {
+            c.expiring_noncurrent("k", Some((1, &none)), MIDNIGHT, newer, now)
+                .is_some()
+        };
+        assert!(hit(3, due) && hit(4, due));
+        assert!(!hit(2, due) && !hit(3, due - 1));
+        // A marker goes at any age; current objects are left alone.
+        assert!(c.removing_marker("k", i64::MAX, 0).is_some());
+        assert!(c.expiring("k", 0, 0, None, i64::MAX).is_none());
+
+        // An Expiration age removes a lone marker once it reaches it.
+        let c = config(vec![rule(all())]).unwrap();
+        assert!(c.removing_marker("k", MIDNIGHT, MIDNIGHT).is_none());
+        assert!(c.removing_marker("k", MIDNIGHT, due).is_some());
+        // Stored rules without the new actions read as before.
+        let stored = serde_json::to_string(&c).unwrap();
+        assert!(!stored.contains("noncurrent") && !stored.contains("marker"));
+    }
+
     #[test]
     fn refuses_what_it_would_have_to_ignore() {
         use S3ErrorCode as E;
@@ -857,7 +1018,29 @@ mod tests {
         assert_eq!(code(config(vec![r])), E::NotImplemented);
         let mut r = rule(all());
         r.noncurrent_version_expiration = Some(Default::default());
-        assert_eq!(code(config(vec![r])), E::NotImplemented);
+        assert_eq!(code(config(vec![r])), E::MalformedXML);
+        for (days, keep) in [(0, None), (1, Some(0)), (1, Some(101))] {
+            let mut r = rule(all());
+            r.noncurrent_version_expiration = Some(noncurrent(days, keep));
+            assert_eq!(code(config(vec![r])), E::InvalidArgument);
+        }
+        let mut r = rule(None);
+        r.prefix = Some("a".into());
+        r.noncurrent_version_expiration = Some(noncurrent(1, Some(1)));
+        assert_eq!(code(config(vec![r])), E::InvalidRequest);
+        let mut r = rule(all());
+        r.expiration = Some(dto::LifecycleExpiration {
+            days: Some(1),
+            expired_object_delete_marker: Some(true),
+            ..Default::default()
+        });
+        assert_eq!(code(config(vec![r])), E::MalformedXML);
+        let mut r = rule(Some(dto::LifecycleRuleFilter {
+            object_size_less_than: Some(1),
+            ..Default::default()
+        }));
+        r.expiration = Some(marker_only());
+        assert_eq!(code(config(vec![r])), E::InvalidArgument);
         let mut r = rule(Some(dto::LifecycleRuleFilter {
             object_size_greater_than: Some(1),
             ..Default::default()

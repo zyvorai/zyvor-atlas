@@ -34,6 +34,31 @@
 {{- if and $direct .Values.tls.enabled }}
 {{- $dataTlsSecret = required "s3.directReads and s3.directWrites with tls.enabled need s3.dataNodeTls.existingSecret (ca.crt, tls.crt, tls.key signed by the cluster CA)" (.Values.s3.dataNodeTls | default dict).existingSecret }}
 {{- end }}
+{{- $sse := .Values.s3.sse | default dict }}
+{{- $sseKeySecret := ($sse.s3 | default dict).existingSecret }}
+{{- if and $sse.customerKeys (not .Values.s3.tls.existingSecret) }}
+{{- fail "s3.sse.customerKeys needs s3.tls.existingSecret: customer keys are accepted only over the gateway's own TLS" }}
+{{- end }}
+{{- $lifecycle := .Values.s3.lifecycle | default dict }}
+{{- $interval := $lifecycle.intervalSecs | default 0 }}
+{{- /* int64 turns "1h" into 0 and 1.5 into 1, which would quietly change what gets deleted. */}}
+{{- if kindIs "string" $interval }}
+{{- if not (regexMatch "^[0-9]+$" $interval) }}
+{{- fail "s3.lifecycle.intervalSecs must be a whole number of seconds (0: never)" }}
+{{- end }}
+{{- else if or (lt (float64 $interval) 0.0) (ne (float64 $interval) (float64 (int64 $interval))) }}
+{{- fail "s3.lifecycle.intervalSecs must be a whole number of seconds (0: never)" }}
+{{- end }}
+{{- $interval = int64 $interval }}
+{{- if and $lifecycle.dryRun (not $interval) }}
+{{- fail "s3.lifecycle.dryRun needs s3.lifecycle.intervalSecs above 0: without it no pass runs" }}
+{{- end }}
+{{- $iamSecret := (.Values.s3.iam | default dict).existingSecret }}
+{{- $stsSecret := (.Values.s3.sts | default dict).existingSecret }}
+{{- if and $stsSecret (not $iamSecret) }}
+{{- fail "s3.sts.existingSecret needs s3.iam.existingSecret: temporary credentials are for the OIDC roles in the IAM file" }}
+{{- end }}
+{{- $auditLog := (.Values.s3.auditLog | default dict).enabled }}
 {{- $full := include "atlas-native.fullname" . }}
 {{- $scheme := ternary "https" "http" .Values.httpTls.enabled }}
 {{- $endpoints := list }}
@@ -159,6 +184,28 @@ spec:
             {{- range .Values.s3.domains }}
             - --domain={{ . }}
             {{- end }}
+            {{- if $sseKeySecret }}
+            - --sse-s3-key-file=/etc/atlas-native-s3/sse/sse-keys.json
+            {{- end }}
+            {{- if $sse.customerKeys }}
+            - --sse-c
+            {{- end }}
+            {{- if $interval }}
+            - --lifecycle-interval-secs={{ $interval }}
+            {{- end }}
+            {{- if $lifecycle.dryRun }}
+            - --lifecycle-dry-run
+            {{- end }}
+            {{- if $iamSecret }}
+            - --iam-file=/etc/atlas-native-s3/iam/iam.json
+            {{- end }}
+            {{- if $stsSecret }}
+            - --sts-key-file=/etc/atlas-native-s3/sts/sts.key
+            {{- end }}
+            {{- if $auditLog }}
+            # Standard output (the gateway's own log goes to standard error).
+            - --audit-log=-
+            {{- end }}
           ports:
             - { name: s3, containerPort: 9000, protocol: TCP }
           readinessProbe:
@@ -186,6 +233,15 @@ spec:
             {{- end }}
             {{- if $dataTlsSecret }}
             - { name: data-tls, mountPath: /etc/atlas-native-s3/data-tls, readOnly: true }
+            {{- end }}
+            {{- if $sseKeySecret }}
+            - { name: sse-keys, mountPath: /etc/atlas-native-s3/sse, readOnly: true }
+            {{- end }}
+            {{- if $iamSecret }}
+            - { name: iam, mountPath: /etc/atlas-native-s3/iam, readOnly: true }
+            {{- end }}
+            {{- if $stsSecret }}
+            - { name: sts-key, mountPath: /etc/atlas-native-s3/sts, readOnly: true }
             {{- end }}
           resources: {{- toYaml .Values.s3.resources | nindent 12 }}
       volumes:
@@ -226,6 +282,24 @@ spec:
           secret:
             secretName: {{ $dataTlsSecret }}
             items: [{ key: ca.crt, path: ca.crt }, { key: tls.crt, path: tls.crt }, { key: tls.key, path: tls.key }]
+        {{- end }}
+        {{- if $sseKeySecret }}
+        - name: sse-keys
+          secret:
+            secretName: {{ $sseKeySecret }}
+            items: [{ key: sse-keys.json, path: sse-keys.json }]
+        {{- end }}
+        {{- if $iamSecret }}
+        # Every key of the Secret: iam.json may name jwks_file and ca_file next to itself.
+        - name: iam
+          secret:
+            secretName: {{ $iamSecret }}
+        {{- end }}
+        {{- if $stsSecret }}
+        - name: sts-key
+          secret:
+            secretName: {{ $stsSecret }}
+            items: [{ key: sts.key, path: sts.key }]
         {{- end }}
 ---
 apiVersion: v1

@@ -149,10 +149,21 @@ impl Iam {
                 "not allowed by the bucket policy",
             ),
         ] {
-            match policy.map(|p| p.evaluate(action, &resource, &cx)) {
-                None | Some(Decision::Allow) => {}
-                Some(Decision::Deny) => return Err(deny),
-                Some(Decision::NoAllow) => return Err(missing),
+            let Some(policy) = policy else { continue };
+            if policy::unversioned(action)
+                .is_some_and(|a| policy.evaluate(a, &resource, &cx) == Decision::Deny)
+                || ask.bucket.is_some_and(|b| {
+                    policy::carried_out(action)
+                        .iter()
+                        .any(|a| policy.denies_within(a, b, &cx))
+                })
+            {
+                return Err(deny);
+            }
+            match policy.evaluate(action, &resource, &cx) {
+                Decision::Allow => {}
+                Decision::Deny => return Err(deny),
+                Decision::NoAllow => return Err(missing),
             }
         }
         Ok(())
@@ -216,14 +227,39 @@ enum Needs {
     Unknown,
 }
 
-fn needs(operation: &str) -> Needs {
+fn needs(operation: &str, versioned: bool) -> Needs {
     use policy as p;
     Needs::Action(match operation {
+        // These ask in the handler, which knows the version of each entry or copy source.
+        "ListObjects"
+        | "ListObjectsV2"
+        | "ListObjectVersions"
+        | "ListMultipartUploads"
+        | "DeleteObjects" => return Needs::Handler,
+        // As in AWS, retention and legal hold have one action for every version.
+        "GetObjectRetention" => p::GET_RETENTION,
+        "PutObjectRetention" => p::PUT_RETENTION,
+        "GetObjectLegalHold" => p::GET_LEGAL_HOLD,
+        "PutObjectLegalHold" => p::PUT_LEGAL_HOLD,
+        "HeadObject" | "GetObject" if versioned => p::GET_VERSION,
+        "DeleteObject" if versioned => p::DELETE_VERSION,
+        "GetObjectTagging" if versioned => p::GET_VERSION_TAGGING,
+        "PutObjectTagging" if versioned => p::PUT_VERSION_TAGGING,
+        "DeleteObjectTagging" if versioned => p::DELETE_VERSION_TAGGING,
+        // Nothing else takes a version: a grant for it must not cover a request naming one.
+        _ if versioned => return Needs::Unknown,
         "ListBuckets" => p::LIST_ALL_BUCKETS,
         "HeadBucket" => p::LIST_BUCKET,
         "GetBucketLocation" => p::GET_BUCKET_LOCATION,
         "CreateBucket" => p::CREATE_BUCKET,
         "DeleteBucket" => p::DELETE_BUCKET,
+        "GetBucketVersioning" => p::GET_VERSIONING,
+        "PutBucketVersioning" => p::PUT_VERSIONING,
+        "GetObjectLockConfiguration" => p::GET_LOCK_CONFIG,
+        "PutObjectLockConfiguration" => p::PUT_LOCK_CONFIG,
+        "GetBucketLifecycleConfiguration" => p::GET_LIFECYCLE,
+        // As in AWS, removing the rules is the same permission as setting them.
+        "PutBucketLifecycleConfiguration" | "DeleteBucketLifecycle" => p::PUT_LIFECYCLE,
         "HeadObject" | "GetObject" => p::GET_OBJECT,
         "PutObject"
         | "CopyObject"
@@ -235,13 +271,8 @@ fn needs(operation: &str) -> Needs {
         "GetObjectTagging" => p::GET_TAGGING,
         "PutObjectTagging" => p::PUT_TAGGING,
         "DeleteObjectTagging" => p::DELETE_TAGGING,
-        "GetObjectRetention" => p::GET_RETENTION,
-        "PutObjectRetention" => p::PUT_RETENTION,
         "AbortMultipartUpload" => p::ABORT_UPLOAD,
         "ListParts" => p::LIST_PARTS,
-        "ListObjects" | "ListObjectsV2" | "ListMultipartUploads" | "DeleteObjects" => {
-            return Needs::Handler
-        }
         _ => return Needs::Unknown,
     })
 }
@@ -284,7 +315,7 @@ impl S3Access for Access {
                 .headers()
                 .contains_key("x-amz-object-lock-retain-until-date");
         let holds = cx.headers().contains_key("x-amz-object-lock-legal-hold");
-        // No policy action names a version, so a grant on the object does not reach its versions.
+        // A request naming a version needs the action on versions.
         let versioned = form_urlencoded::parse(cx.uri().query().unwrap_or("").as_bytes())
             .any(|(k, _)| k == "versionId");
         let ext: &http::Extensions = cx.extensions_mut();
@@ -319,8 +350,7 @@ impl S3Access for Access {
                 None,
             )
         };
-        match needs(&operation) {
-            Needs::Action(_) if versioned => permit(None),
+        match needs(&operation, versioned) {
             Needs::Action(action) => {
                 permit(Some(action))?;
                 let writes_tags = matches!(
@@ -335,7 +365,7 @@ impl S3Access for Access {
                     permit(Some(policy::PUT_RETENTION))?;
                 }
                 if holds && writes_tags {
-                    permit(None)?;
+                    permit(Some(policy::PUT_LEGAL_HOLD))?;
                 }
                 Ok(())
             }

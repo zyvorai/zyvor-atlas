@@ -10,7 +10,9 @@ Three optional additions to the S3 gateway ([`NATIVE_S3.md`](NATIVE_S3.md)), all
 | `--sts-key-file <file>` | The signing key of temporary credentials (needed with `oidc`) |
 | `--audit-log <path or ->` | One JSON record per request |
 
-The `atlas-native` Helm chart does not set these flags yet.
+In the `atlas-native` Helm chart (a gateway image newer than 0.13.7): `s3.iam.existingSecret` (a
+Secret with `iam.json`, plus any `jwks_file` or `ca_file` it names by a relative path),
+`s3.sts.existingSecret` (a Secret with `sts.key`) and `s3.auditLog.enabled` (standard output).
 
 ## Policies
 
@@ -86,6 +88,7 @@ client address, both describe the proxy. `X-Forwarded-For` is not read.
 | `ListBuckets` | `s3:ListAllMyBuckets` (`*`; bucket policies do not apply) |
 | `HeadBucket`, `ListObjects`, `ListObjectsV2` | `s3:ListBucket` (bucket) |
 | `GetBucketLocation`, `CreateBucket`, `DeleteBucket` | `s3:GetBucketLocation`, `s3:CreateBucket`, `s3:DeleteBucket` (bucket) |
+| `ListObjectVersions` | `s3:ListBucketVersions` (bucket) |
 | `ListMultipartUploads` | `s3:ListBucketMultipartUploads` (bucket) |
 | `GetObject`, `HeadObject` | `s3:GetObject` |
 | `PutObject`, `CreateMultipartUpload`, `UploadPart`, `CompleteMultipartUpload` | `s3:PutObject` |
@@ -94,15 +97,53 @@ client address, both describe the proxy. `X-Forwarded-For` is not read.
 | `AbortMultipartUpload`, `ListParts` | `s3:AbortMultipartUpload`, `s3:ListMultipartUploadParts` |
 | `Get`/`Put`/`DeleteObjectTagging` | `s3:GetObjectTagging`, `s3:PutObjectTagging`, `s3:DeleteObjectTagging` |
 | `x-amz-tagging` header on an upload or copy | also `s3:PutObjectTagging` |
-| `Get`/`PutObjectRetention` | `s3:GetObjectRetention`, `s3:PutObjectRetention` |
+| `Get`/`PutObjectRetention`, with or without `versionId` | `s3:GetObjectRetention`, `s3:PutObjectRetention` |
+| `Get`/`PutObjectLegalHold`, with or without `versionId` | `s3:GetObjectLegalHold`, `s3:PutObjectLegalHold` |
+| `x-amz-object-lock-mode` or `-retain-until-date` header on an upload or copy | also `s3:PutObjectRetention` |
+| `x-amz-object-lock-legal-hold` header (`ON` or `OFF`) on an upload or copy | also `s3:PutObjectLegalHold` |
+| `Get`/`PutBucketVersioning` (bucket) | `s3:GetBucketVersioning`, `s3:PutBucketVersioning` |
+| `Get`/`PutObjectLockConfiguration` (bucket) | `s3:GetBucketObjectLockConfiguration`, `s3:PutBucketObjectLockConfiguration` |
+| `GetBucketLifecycleConfiguration` (bucket) | `s3:GetLifecycleConfiguration` |
+| `PutBucketLifecycleConfiguration`, `DeleteBucketLifecycle` (bucket) | `s3:PutLifecycleConfiguration` |
 
 Anything else is refused when a policy applies. That includes browser form uploads (`POST` of a
 `multipart/form-data` to a bucket), whose key is in the form.
 
-No action names an object version. When a policy applies, a request with `versionId`, a copy of a
-version and a removal of one by `DeleteObjects` are refused, and so are the bucket versioning, object
-lock, legal hold and lifecycle operations. Writing an object with retention headers also needs
-`s3:PutObjectRetention`; writing one with a legal hold is refused.
+### Versions
+
+A request that names a version (`versionId`, a copy source with one, a `DeleteObjects` entry with
+one) needs the action on versions. This includes the id of the current version, and `null`.
+
+| Request naming a version | Needs `Allow` of | Also refused by a `Deny` of |
+|---|---|---|
+| `GetObject`, `HeadObject`, the source of a copy | `s3:GetObjectVersion` | `s3:GetObject` |
+| `DeleteObject`, a `DeleteObjects` entry | `s3:DeleteObjectVersion` | `s3:DeleteObject` |
+| `Get`/`Put`/`DeleteObjectTagging` | `s3:GetObjectVersionTagging`, `s3:PutObjectVersionTagging`, `s3:DeleteObjectVersionTagging` | `s3:GetObjectTagging`, `s3:PutObjectTagging`, `s3:DeleteObjectTagging` |
+| `ListObjectVersions` (all of it) | `s3:ListBucketVersions` | `s3:ListBucket` |
+
+An `Allow` of `s3:GetObject` or `s3:DeleteObject` by name reaches no version. Patterns match as in
+AWS, so `s3:*`, `s3:Get*`, `s3:GetObject*` or `s3:Delete*` do include the version actions, and `s3:*`
+and `s3:Put*` include changing versioning, Object Lock and lifecycle rules. **Check such patterns
+when upgrading:** earlier releases refused these requests under any policy.
+
+Any other operation sent with `versionId` is refused.
+
+### Stricter than AWS
+
+- The last column above: in AWS a `Deny` of `s3:GetObject` leaves `?versionId=` reads open.
+- Lifecycle rules delete objects, versions and unfinished uploads without asking any policy. So
+  `s3:PutLifecycleConfiguration` is refused to a caller for whom a `Deny` of `s3:DeleteObject`,
+  `s3:DeleteObjectVersion` or `s3:AbortMultipartUpload` could match any object of the bucket,
+  whatever the rules say.
+- In the same way, `s3:PutBucketObjectLockConfiguration` (which can set a default retention) is
+  refused where a `Deny` of `s3:PutObjectRetention` could match.
+
+In both, "could match" counts the statement's principal and conditions for this request, in the
+key's or role's policy and in the bucket's. Use a key without such a `Deny` to change the setting.
+
+As in AWS, suspending versioning lets later writes and deletes destroy the `null` version with only
+`s3:PutObject` or `s3:DeleteObject`, and a bucket's default retention applies to writers who may not
+set retention themselves.
 
 ### What policies do not cover
 

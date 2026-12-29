@@ -39,7 +39,9 @@ A request with customer-key headers over plain HTTP is refused (`400 InvalidRequ
 headers are not trusted, so TLS that ends at a proxy or ingress does not count. A client that sends
 such a request has already sent its key in the clear: treat that key as exposed.
 
-The Helm chart has no values for these flags yet.
+In the `atlas-native` Helm chart (a gateway image newer than 0.13.7): `s3.sse.s3.existingSecret`
+names a Secret with the key file as `sse-keys.json`; `s3.sse.customerKeys: true` turns on SSE-C and
+needs `s3.tls.existingSecret`.
 
 **Before turning either on, upgrade every gateway replica of the bucket.** A gateway from before
 this feature serves an encrypted object's ciphertext as its content, and completes an encrypted

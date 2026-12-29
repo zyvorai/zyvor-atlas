@@ -34,12 +34,12 @@ use crate::{
 /// On the root: `Enabled` or `Suspended`; unset on a bucket that was never versioned.
 const VERSIONING_XATTR: &str = "user.atlas.s3.versioning";
 /// On an object written or kept by a versioned bucket: `<seq>.<version id>`.
-const VERSION_XATTR: &str = "user.atlas.s3.version";
+pub(crate) const VERSION_XATTR: &str = "user.atlas.s3.version";
 /// On a key's directory in the version store: the key.
-const KEY_XATTR: &str = "user.atlas.s3.versions.key";
+pub(crate) const KEY_XATTR: &str = "user.atlas.s3.versions.key";
 /// On the file that replaces a version as it is destroyed.
 const TOMBSTONE_XATTR: &str = "user.atlas.s3.tombstone";
-const VERSIONS_DIR: &str = ".atlas_s3_versions";
+pub(crate) const VERSIONS_DIR: &str = ".atlas_s3_versions";
 /// The id of a version written while the bucket was not versioned, or suspended.
 pub const NULL_VERSION: &str = "null";
 /// Attempts of one write, delete or version removal whose key keeps changing.
@@ -55,12 +55,12 @@ pub enum Versioning {
 
 /// A version in a key's store directory.
 #[derive(Debug, Clone)]
-struct Stored {
-    name: String,
-    seq: u64,
-    id: String,
-    marker: bool,
-    attr: Attr,
+pub(crate) struct Stored {
+    pub(crate) name: String,
+    pub(crate) seq: u64,
+    pub(crate) id: String,
+    pub(crate) marker: bool,
+    pub(crate) attr: Attr,
 }
 
 /// A version, or delete marker, of a key.
@@ -81,6 +81,8 @@ pub struct Deleted {
     pub version_id: Option<String>,
     /// A delete marker was created, or removed.
     pub delete_marker: bool,
+    /// Removing a version by id: whether there was one. `None` for any other delete.
+    pub found: Option<bool>,
 }
 
 /// One entry of a ListObjectVersions page.
@@ -116,7 +118,7 @@ fn new_version(after: u64) -> (u64, String) {
     (seq, format!("{seq:016x}{}", &random[..16]))
 }
 
-fn parse_label(s: &str) -> Option<(u64, &str)> {
+pub(crate) fn parse_label(s: &str) -> Option<(u64, &str)> {
     let (seq, id) = s.split_once('.')?;
     Some((u64::from_str_radix(seq, 16).ok()?, id))
 }
@@ -129,7 +131,7 @@ fn parse_name(name: &str) -> Option<(u64, &str, bool)> {
     Some((seq, id, parts.next() == Some("m")))
 }
 
-fn store_name(key: &str) -> String {
+pub(crate) fn store_name(key: &str) -> String {
     hex(&Sha256::checksum(key.as_bytes()))
 }
 
@@ -202,7 +204,14 @@ impl Bucket {
         if let Some(l) = self.label(a.ino)? {
             return Ok(l);
         }
-        let seq = a.mtime_ns.max(0) as u64;
+        // A mount can write a file with an old date (`cp -p`), which would rank it as the oldest
+        // version. `a` was read before the label changes the change time.
+        let at = if self.recorded(a)? {
+            a.mtime_ns
+        } else {
+            a.mtime_ns.max(a.ctime_ns)
+        };
+        let seq = at.max(0) as u64;
         let value = format!("{seq:016x}.{NULL_VERSION}");
         match self
             .ops
@@ -216,7 +225,7 @@ impl Bucket {
     }
 
     /// The key's directory in the version store, if there is one.
-    fn find_store(&self, key: &str) -> Result<Option<u64>, StoreError> {
+    pub(crate) fn find_store(&self, key: &str) -> Result<Option<u64>, StoreError> {
         self.find_dir(&[VERSIONS_DIR, &store_name(key)])
     }
 
@@ -263,7 +272,7 @@ impl Bucket {
     }
 
     /// Removes the key's store directory if it is empty.
-    fn prune_store(&self, key: &str) {
+    pub(crate) fn prune_store(&self, key: &str) {
         if let Ok(Some(root)) = self.find_dir(&[VERSIONS_DIR]) {
             // Refused while it holds anything.
             let _ = self.ops.rmdir(root, &store_name(key));
@@ -271,7 +280,7 @@ impl Bucket {
     }
 
     /// The versions in the key's store directory, newest first.
-    fn stored(&self, key: &str) -> Result<Vec<Stored>, StoreError> {
+    pub(crate) fn stored(&self, key: &str) -> Result<Vec<Stored>, StoreError> {
         let Some(dir) = self.find_store(key)? else {
             return Ok(Vec::new());
         };
@@ -328,7 +337,7 @@ impl Bucket {
     }
 
     /// The file at `key`, asked from the cluster.
-    fn current_file(&self, key: &str) -> Result<Option<(u64, Attr)>, StoreError> {
+    pub(crate) fn current_file(&self, key: &str) -> Result<Option<(u64, Attr)>, StoreError> {
         let Some((dir, name)) = self.place(key)? else {
             return Ok(None);
         };
@@ -746,6 +755,7 @@ impl Bucket {
                 return Ok(Deleted {
                     version_id: version_id.map(str::to_string),
                     delete_marker: false,
+                    found: None,
                 });
             }
             Ok(_) => {}
@@ -784,8 +794,19 @@ impl Bucket {
         if state == Versioning::Suspended {
             self.destroy_stored(key, NULL_VERSION)?;
         }
+        let id = self.add_marker(key, after, state)?;
+        self.prune_dirs(key)?;
+        Ok(Deleted {
+            version_id: Some(id),
+            delete_marker: true,
+            found: None,
+        })
+    }
+
+    /// Adds a delete marker ordered after `after` and every stored version, and returns its id.
+    fn add_marker(&self, key: &str, after: u64, state: Versioning) -> Result<String, StoreError> {
         let store = self.open_store(key)?;
-        after = after.max(self.stored(key)?.first().map_or(0, |s| s.seq));
+        let after = after.max(self.stored(key)?.first().map_or(0, |s| s.seq));
         let (seq, mut id) = new_version(after);
         if state == Versioning::Suspended {
             id = NULL_VERSION.into();
@@ -799,18 +820,37 @@ impl Bucket {
             self.uid,
             self.gid,
         ) {
-            Ok(_) => {}
+            Ok(_) => Ok(id),
             Err(libc::ENOENT) => {
                 self.forget_store(key);
-                return Err(StoreError::NoSuchKey);
+                Err(StoreError::NoSuchKey)
             }
-            Err(e) => return Err(io(e)),
+            Err(e) => Err(io(e)),
+        }
+    }
+
+    /// Lifecycle expiry of the current object of a bucket with versioning enabled: keeps the
+    /// file `a` (named `name` in `parent`) as a noncurrent version and adds a delete marker.
+    /// Nothing is destroyed, so a retention lock or legal hold stays on the version. `false`:
+    /// the key no longer names that file, and nothing changed.
+    pub(crate) fn mark_expired(
+        &self,
+        key: &str,
+        parent: u64,
+        name: &str,
+        a: &Attr,
+    ) -> Result<bool, StoreError> {
+        let label = self.ensure_label(a)?;
+        if !self.set_aside(key, parent, name, a, &label)? {
+            return Ok(false);
+        }
+        if let Err(e) = self.add_marker(key, label.0, Versioning::Enabled) {
+            // Without its marker the object would only look lost: put it back.
+            self.promote(key)?;
+            return Err(e);
         }
         self.prune_dirs(key)?;
-        Ok(Deleted {
-            version_id: Some(id),
-            delete_marker: true,
-        })
+        Ok(true)
     }
 
     fn remove_version(&self, key: &str, id: &str) -> Result<Deleted, StoreError> {
@@ -849,6 +889,7 @@ impl Bucket {
         Ok(Deleted {
             version_id: Some(id.to_string()),
             delete_marker: marker == Some(true),
+            found: Some(set_aside || marker.is_some()),
         })
     }
 

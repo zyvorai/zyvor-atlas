@@ -820,8 +820,8 @@ fn keys_fetched_from_the_issuer_are_verified_against() {
     });
 }
 
-/// A policy names no versions, so allowing every action on an object must not reach its versions,
-/// and allowing writes must not include retention that cannot be undone.
+/// Allowing the actions on an object must not reach its versions, and allowing writes must not
+/// include retention that cannot be undone, or a legal hold.
 #[test]
 fn a_grant_on_an_object_does_not_reach_its_versions_or_set_retention() {
     let c = cluster();
@@ -865,4 +865,400 @@ fn a_grant_on_an_object_does_not_reach_its_versions_or_set_retention() {
         assert_eq!(status, 204, "{body}");
     });
     assert!(data.version("k", &id).is_ok());
+}
+
+const EVERY_ACTION: &[&str] = &[
+    "s3:ListAllMyBuckets",
+    "s3:ListBucket",
+    "s3:GetBucketLocation",
+    "s3:CreateBucket",
+    "s3:DeleteBucket",
+    "s3:ListBucketMultipartUploads",
+    "s3:GetObject",
+    "s3:PutObject",
+    "s3:DeleteObject",
+    "s3:GetObjectTagging",
+    "s3:PutObjectTagging",
+    "s3:DeleteObjectTagging",
+    "s3:GetObjectRetention",
+    "s3:PutObjectRetention",
+    "s3:AbortMultipartUpload",
+    "s3:ListMultipartUploadParts",
+    "s3:ListBucketVersions",
+    "s3:GetObjectVersion",
+    "s3:DeleteObjectVersion",
+    "s3:GetObjectVersionTagging",
+    "s3:PutObjectVersionTagging",
+    "s3:DeleteObjectVersionTagging",
+    "s3:GetObjectLegalHold",
+    "s3:PutObjectLegalHold",
+    "s3:GetBucketVersioning",
+    "s3:PutBucketVersioning",
+    "s3:GetBucketObjectLockConfiguration",
+    "s3:PutBucketObjectLockConfiguration",
+    "s3:GetLifecycleConfiguration",
+    "s3:PutLifecycleConfiguration",
+];
+
+fn data_statement(effect: &str, actions: &[&str]) -> Value {
+    json!({ "Effect": effect, "Action": actions,
+            "Resource": ["arn:aws:s3:::data", "arn:aws:s3:::data/*"] })
+}
+
+/// `base` under a policy of the admin key.
+fn narrowed(rt: &tokio::runtime::Runtime, base: &Gateway, statements: &[Value]) -> SocketAddr {
+    let file = json!({ "keys": { "admin": { "Statement": statements } } });
+    let g = base.clone().with_iam(iam(&file, false, ".".as_ref()));
+    serve(rt, g, &Captured::default())
+}
+
+fn allowing(rt: &tokio::runtime::Runtime, base: &Gateway, actions: &[&str]) -> SocketAddr {
+    narrowed(rt, base, &[data_statement("Allow", actions)])
+}
+
+/// Everything allowed but what `statement` denies.
+fn denying(rt: &tokio::runtime::Runtime, base: &Gateway, statement: Value) -> SocketAddr {
+    let all = json!({ "Effect": "Allow", "Action": "*", "Resource": "*" });
+    narrowed(rt, base, &[all, statement])
+}
+
+const ENABLED: &str = "<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>";
+const LOCK: &str = "<ObjectLockConfiguration><ObjectLockEnabled>Enabled</ObjectLockEnabled>\
+                    </ObjectLockConfiguration>";
+
+/// Turns on versioning and Object Lock in `data`, writes `keys`, and returns their version ids.
+fn locked_versions(
+    rt: &tokio::runtime::Runtime,
+    base: &Gateway,
+    keys: &[&str],
+) -> (SocketAddr, Vec<String>) {
+    let open = serve(rt, base.clone(), &Captured::default());
+    rt.block_on(async {
+        let admin = who(ADMIN);
+        for (query, body) in [("versioning=", ENABLED), ("object-lock=", LOCK)] {
+            let (status, out) = call(open, &admin, "PUT", "/data", query, &[], body).await;
+            assert_eq!(status, 200, "{out}");
+        }
+        for key in keys {
+            assert_eq!(put(open, &admin, &format!("/data/{key}")).await, 200);
+        }
+    });
+    let data = base.buckets().find(|b| b.name == "data").unwrap();
+    let ids = keys
+        .iter()
+        .map(|k| data.versions(k).unwrap()[0].id.clone())
+        .collect();
+    (open, ids)
+}
+
+/// Each versioning, lock and lifecycle operation needs its own action: that one is enough, no
+/// other is, and a `Deny` of it, or of what it is the versioned form of, wins.
+#[test]
+fn every_version_and_bucket_setting_operation_has_its_own_action() {
+    let c = cluster();
+    let base = gateway(&c);
+    let rt = runtime();
+    let (_, ids) = locked_versions(&rt, &base, &["k", "gone"]);
+    let (k, gone) = (
+        format!("versionId={}", ids[0]),
+        format!("versionId={}", ids[1]),
+    );
+    let sub = |name: &str| format!("{name}=&{k}");
+    let tagging = "<Tagging><TagSet><Tag><Key>a</Key><Value>1</Value></Tag></TagSet></Tagging>";
+    let retention = "<Retention><Mode>COMPLIANCE</Mode>\
+                     <RetainUntilDate>2099-01-01T00:00:00Z</RetainUntilDate></Retention>";
+    let hold = "<LegalHold><Status>OFF</Status></LegalHold>";
+    let lifecycle = "<LifecycleConfiguration><Rule><ID>r</ID><Status>Enabled</Status>\
+                     <Filter><Prefix>tmp/</Prefix></Filter><Expiration><Days>30</Days>\
+                     </Expiration></Rule></LifecycleConfiguration>";
+    // Method, path, query, body, the action, the status once allowed.
+    #[rustfmt::skip]
+    let rows: Vec<(&str, &str, String, &str, &str, u16)> = vec![
+        ("GET", "/data/k", k.clone(), "", "s3:GetObjectVersion", 200),
+        ("HEAD", "/data/k", k.clone(), "", "s3:GetObjectVersion", 200),
+        ("PUT", "/data/k", sub("tagging"), tagging, "s3:PutObjectVersionTagging", 200),
+        ("GET", "/data/k", sub("tagging"), "", "s3:GetObjectVersionTagging", 200),
+        ("DELETE", "/data/k", sub("tagging"), "", "s3:DeleteObjectVersionTagging", 204),
+        ("PUT", "/data/k", sub("retention"), retention, "s3:PutObjectRetention", 200),
+        ("GET", "/data/k", sub("retention"), "", "s3:GetObjectRetention", 200),
+        ("PUT", "/data/k", sub("legal-hold"), hold, "s3:PutObjectLegalHold", 200),
+        ("GET", "/data/k", sub("legal-hold"), "", "s3:GetObjectLegalHold", 200),
+        ("PUT", "/data/k", "legal-hold=".into(), hold, "s3:PutObjectLegalHold", 200),
+        ("GET", "/data/k", "legal-hold=".into(), "", "s3:GetObjectLegalHold", 200),
+        ("PUT", "/data", "versioning=".into(), ENABLED, "s3:PutBucketVersioning", 200),
+        ("GET", "/data", "versioning=".into(), "", "s3:GetBucketVersioning", 200),
+        ("PUT", "/data", "object-lock=".into(), LOCK, "s3:PutBucketObjectLockConfiguration", 200),
+        ("GET", "/data", "object-lock=".into(), "", "s3:GetBucketObjectLockConfiguration", 200),
+        ("PUT", "/data", "lifecycle=".into(), lifecycle, "s3:PutLifecycleConfiguration", 200),
+        ("GET", "/data", "lifecycle=".into(), "", "s3:GetLifecycleConfiguration", 200),
+        ("DELETE", "/data", "lifecycle=".into(), "", "s3:PutLifecycleConfiguration", 204),
+        ("GET", "/data", "versions=".into(), "", "s3:ListBucketVersions", 200),
+        ("DELETE", "/data/gone", gone, "", "s3:DeleteObjectVersion", 204),
+    ];
+    let unversioned = |action: &str| match action {
+        "s3:ListBucketVersions" => Some("s3:ListBucket"),
+        a if a.contains("Version") && a.contains("Object") => Some(match a {
+            "s3:GetObjectVersion" => "s3:GetObject",
+            "s3:DeleteObjectVersion" => "s3:DeleteObject",
+            "s3:GetObjectVersionTagging" => "s3:GetObjectTagging",
+            "s3:PutObjectVersionTagging" => "s3:PutObjectTagging",
+            _ => "s3:DeleteObjectTagging",
+        }),
+        _ => None,
+    };
+    for (method, path, query, body, action, want) in rows {
+        let others: Vec<&str> = EVERY_ACTION
+            .iter()
+            .copied()
+            .filter(|a| *a != action)
+            .collect();
+        let mut refused = vec![
+            allowing(&rt, &base, &others),
+            denying(&rt, &base, data_statement("Deny", &[action])),
+        ];
+        if let Some(plain) = unversioned(action) {
+            refused.push(denying(&rt, &base, data_statement("Deny", &[plain])));
+        }
+        let allowed = allowing(&rt, &base, &[action]);
+        rt.block_on(async {
+            let admin = who(ADMIN);
+            for (i, addr) in refused.into_iter().enumerate() {
+                let (status, out) = call(addr, &admin, method, path, &query, &[], body).await;
+                assert_eq!(status, 403, "{method} {path}?{query}, case {i}: {out}");
+            }
+            let (status, out) = call(allowed, &admin, method, path, &query, &[], body).await;
+            assert_eq!(status, want, "{method} {path}?{query}: {out}");
+        });
+    }
+}
+
+#[test]
+fn denials_and_narrow_grants_hold_on_every_route_to_a_version() {
+    let c = cluster();
+    let base = gateway(&c);
+    let rt = runtime();
+    let keys = ["secret/s", "keep/k", "a", "b"];
+    let (open, ids) = locked_versions(&rt, &base, &keys);
+    // Written without versions in mind.
+    let old = denying(
+        &rt,
+        &base,
+        json!({ "Effect": "Deny", "Action": "s3:GetObject",
+                "Resource": "arn:aws:s3:::data/secret/*" }),
+    );
+    let keep = denying(
+        &rt,
+        &base,
+        json!({ "Effect": "Deny", "Action": "s3:DeleteObject",
+                "Resource": "arn:aws:s3:::data/keep/*" }),
+    );
+    let hidden = denying(
+        &rt,
+        &base,
+        json!({ "Effect": "Deny", "Action": "s3:ListBucket", "Resource": "arn:aws:s3:::data",
+                "Condition": { "StringLike": { "s3:prefix": "secret*" } } }),
+    );
+    let plain = allowing(&rt, &base, &["s3:DeleteObject", "s3:PutObject"]);
+    let by_version = allowing(&rt, &base, &["s3:DeleteObjectVersion"]);
+    let copy_version = allowing(&rt, &base, &["s3:GetObjectVersion", "s3:PutObject"]);
+    let copy_current = allowing(&rt, &base, &["s3:GetObject", "s3:PutObject"]);
+    let no_purge = denying(
+        &rt,
+        &base,
+        json!({ "Effect": "Deny", "Action": "s3:DeleteObjectVersion",
+                "Resource": "arn:aws:s3:::data/keep/*" }),
+    );
+    let denied_anywhere = |action: &str| {
+        denying(
+            &rt,
+            &base,
+            json!({ "Effect": "Deny", "Action": action,
+                    "Resource": "arn:aws:s3:::data/keep/*" }),
+        )
+    };
+    let no_abort = denied_anywhere("s3:AbortMultipartUpload");
+    let no_retain = denied_anywhere("s3:PutObjectRetention");
+    let bucket_policy = |actions: &[&str]| {
+        let file = json!({ "buckets": { "data": { "Statement": [
+            { "Effect": "Allow", "Principal": "*", "Action": actions,
+              "Resource": "arn:aws:s3:::data/*" }
+        ] } } });
+        let g = base.clone().with_iam(iam(&file, false, ".".as_ref()));
+        serve(&rt, g, &Captured::default())
+    };
+    let bucket_plain = bucket_policy(&["s3:GetObject"]);
+    let bucket_versions = bucket_policy(&["s3:GetObjectVersion"]);
+    rt.block_on(async {
+        let admin = who(ADMIN);
+        let version = |i: usize| format!("versionId={}", ids[i]);
+        let source = |i: usize| format!("/data/{}?versionId={}", keys[i], ids[i]);
+
+        // A deny on the object is a deny on its versions, read or copied.
+        for method in ["GET", "HEAD"] {
+            let status = call(old, &admin, method, "/data/secret/s", &version(0), &[], "")
+                .await
+                .0;
+            assert_eq!(status, 403, "{method}");
+        }
+        let from = source(0);
+        let secret = [("x-amz-copy-source", from.as_str())];
+        let (status, out) = call(old, &admin, "PUT", "/data/stolen", "", &secret, "").await;
+        assert_eq!(status, 403, "{out}");
+        let (_, created) = call(open, &admin, "POST", "/data/mp", "uploads=", &[], "").await;
+        let part = format!(
+            "partNumber=1&uploadId={}",
+            tags(&created, "UploadId").pop().unwrap()
+        );
+        let (status, out) = call(old, &admin, "PUT", "/data/mp", &part, &secret, "").await;
+        assert_eq!(status, 403, "{out}");
+
+        // Copying a version needs the version action; the current object's does not do.
+        let from = source(2);
+        let a = [("x-amz-copy-source", from.as_str())];
+        for (addr, want) in [(copy_current, 403), (copy_version, 200)] {
+            let (status, out) = call(addr, &admin, "PUT", "/data/copy", "", &a, "").await;
+            assert_eq!(status, want, "{out}");
+            let (status, out) = call(addr, &admin, "PUT", "/data/mp", &part, &a, "").await;
+            assert_eq!(status, want, "{out}");
+        }
+
+        // Multi-object deletes judge each entry by whether it names a version.
+        let body = |first: &str, second: usize| {
+            format!(
+                "<Delete><Object><Key>{first}</Key></Object>\
+                 <Object><Key>{}</Key><VersionId>{}</VersionId></Object></Delete>",
+                keys[second], ids[second]
+            )
+        };
+        for (addr, first, second, refused) in [
+            (keep, "x", 1, "keep/k"),
+            (plain, "x", 2, "a"),
+            (by_version, "x", 3, "x"),
+        ] {
+            let (status, out) = call(
+                addr,
+                &admin,
+                "POST",
+                "/data",
+                "delete=",
+                &[],
+                &body(first, second),
+            )
+            .await;
+            assert_eq!(status, 200, "{out}");
+            assert_eq!(tags(&out, "Deleted").len(), 1, "{out}");
+            let errors = tags(&out, "Error");
+            assert_eq!(errors.len(), 1, "{out}");
+            assert_eq!(tags(&errors[0], "Key"), [refused], "{out}");
+            assert_eq!(tags(&errors[0], "Code"), ["AccessDenied"], "{out}");
+        }
+        let status = call(keep, &admin, "DELETE", "/data/keep/k", &version(1), &[], "")
+            .await
+            .0;
+        assert_eq!(status, 403);
+        assert_eq!(
+            call(open, &admin, "GET", "/data/keep/k", &version(1), &[], "")
+                .await
+                .0,
+            200
+        );
+
+        // A hidden prefix is hidden from the version listing too.
+        for (query, want) in [
+            ("prefix=secret&versions=", 403),
+            ("prefix=keep&versions=", 200),
+        ] {
+            let got = call(hidden, &admin, "GET", "/data", query, &[], "").await.0;
+            assert_eq!(got, want, "{query}");
+        }
+
+        // A bucket setting does not do for a caller what a deny forbids it.
+        let rules = "<LifecycleConfiguration><Rule><ID>r</ID><Status>Enabled</Status>\
+                     <Filter><Prefix>keep/</Prefix></Filter><Expiration><Days>1</Days>\
+                     </Expiration></Rule></LifecycleConfiguration>";
+        for addr in [keep, no_purge] {
+            let (status, out) = call(addr, &admin, "PUT", "/data", "lifecycle=", &[], rules).await;
+            assert_eq!(status, 403, "{out}");
+        }
+
+        for (addr, query, body) in [
+            (no_abort, "lifecycle=", rules),
+            (keep, "lifecycle=", ""),
+            (no_retain, "object-lock=", LOCK),
+        ] {
+            let method = if body.is_empty() { "DELETE" } else { "PUT" };
+            let (status, out) = call(addr, &admin, method, "/data", query, &[], body).await;
+            assert_eq!(status, 403, "{method} {query}: {out}");
+        }
+
+        // A bucket policy filters versions the same way.
+        for (addr, want) in [(bucket_plain, 403), (bucket_versions, 200)] {
+            let got = call(addr, &admin, "GET", "/data/a", "", &[], "").await.0;
+            assert_eq!(got, 200 + 403 - want);
+            let status = call(addr, &admin, "GET", "/data/keep/k", &version(1), &[], "")
+                .await
+                .0;
+            assert_eq!(status, want);
+        }
+    });
+}
+
+#[test]
+fn retention_and_legal_hold_headers_need_their_own_actions() {
+    let c = cluster();
+    let base = gateway(&c);
+    let rt = runtime();
+    let (open, _) = locked_versions(&rt, &base, &["src"]);
+    let write = allowing(&rt, &base, &["s3:GetObject", "s3:PutObject"]);
+    let retain = allowing(
+        &rt,
+        &base,
+        &["s3:GetObject", "s3:PutObject", "s3:PutObjectRetention"],
+    );
+    let hold = allowing(
+        &rt,
+        &base,
+        &["s3:GetObject", "s3:PutObject", "s3:PutObjectLegalHold"],
+    );
+    let held = [("x-amz-object-lock-legal-hold", "ON")];
+    let retained = [
+        ("x-amz-object-lock-mode", "COMPLIANCE"),
+        (
+            "x-amz-object-lock-retain-until-date",
+            "2099-01-01T00:00:00Z",
+        ),
+    ];
+    rt.block_on(async {
+        let admin = who(ADMIN);
+        let both: Vec<(&str, &str)> = held.iter().chain(&retained).copied().collect();
+        for (n, (addr, headers, want)) in [
+            (write, &held[..], 403),
+            (write, &retained[..], 403),
+            (retain, &held[..], 403),
+            (hold, &retained[..], 403),
+            (retain, &both[..], 403),
+            (hold, &both[..], 403),
+            (hold, &held[..], 200),
+            (retain, &retained[..], 200),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let path = format!("/data/put{n}");
+            let (status, out) = call(addr, &admin, "PUT", &path, "", headers, "x").await;
+            assert_eq!(status, want, "put {n}: {out}");
+            let mut copy = headers.to_vec();
+            copy.push(("x-amz-copy-source", "/data/src"));
+            let path = format!("/data/copy{n}");
+            let (status, out) = call(addr, &admin, "PUT", &path, "", &copy, "").await;
+            assert_eq!(status, want, "copy {n}: {out}");
+            let path = format!("/data/mp{n}");
+            let (status, out) = call(addr, &admin, "POST", &path, "uploads=", headers, "").await;
+            assert_eq!(status, want, "multipart {n}: {out}");
+            if want == 403 {
+                assert_eq!(get(open, &admin, &format!("/data/put{n}")).await, 404);
+                assert_eq!(get(open, &admin, &format!("/data/copy{n}")).await, 404);
+            }
+        }
+    });
 }

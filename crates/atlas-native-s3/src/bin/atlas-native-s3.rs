@@ -184,7 +184,11 @@ fn data_identity(args: &Args) -> Result<Option<Arc<TlsIdentity>>, String> {
     match (ca, id) {
         (Some(ca), Some(id)) => TlsIdentity::from_pem(&ca, &id, &id)
             .map(|i| Some(Arc::new(i)))
-            .map_err(|e| format!("data-node identity: {e}")),
+            // The error can quote the file, which holds a private key.
+            .map_err(|_| {
+                "data-node identity: the CA or identity file is not a usable PEM certificate and key"
+                    .into()
+            }),
         _ if args.data_ca_file.is_some() || !args.data_identity_file.is_empty() => {
             Err("TLS to the data nodes needs both a CA file and an identity file".into())
         }
@@ -289,6 +293,16 @@ fn without_header_logs(filter: &str) -> String {
         .join(",")
 }
 
+/// What to say about a PEM file that cannot be read. The parser's own errors can quote the
+/// file, and a damaged key file (its newlines lost, say) would be printed whole.
+fn pem_error(e: rustls::pki_types::pem::Error) -> String {
+    match e {
+        rustls::pki_types::pem::Error::Io(e) => e.to_string(),
+        rustls::pki_types::pem::Error::NoItemsFound => "no items found".into(),
+        _ => "not valid PEM".into(),
+    }
+}
+
 fn tls(args: &Args) -> Result<Option<TlsAcceptor>, String> {
     use rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
     let (Some(cert), Some(key)) = (&args.tls_cert, &args.tls_key) else {
@@ -296,9 +310,9 @@ fn tls(args: &Args) -> Result<Option<TlsAcceptor>, String> {
     };
     let certs = CertificateDer::pem_file_iter(cert)
         .and_then(|i| i.collect::<Result<Vec<_>, _>>())
-        .map_err(|e| format!("TLS certificate {}: {e}", cert.display()))?;
-    let key =
-        PrivateKeyDer::from_pem_file(key).map_err(|e| format!("TLS key {}: {e}", key.display()))?;
+        .map_err(|e| format!("TLS certificate {}: {}", cert.display(), pem_error(e)))?;
+    let key = PrivateKeyDer::from_pem_file(key)
+        .map_err(|e| format!("TLS key {}: {}", key.display(), pem_error(e)))?;
     // rustls 0.23.49 deprecates `ServerConfig::builder()`; pass the same ring provider that
     // `main` installs. The classical-only provider is what the data path speaks today.
     #[allow(deprecated)] // rustls 0.23.48: ring provider has no post-quantum kx
@@ -361,6 +375,10 @@ async fn run_lifecycle(
                     dry_run,
                     expired = r.expired,
                     expired_bytes = r.expired_bytes,
+                    delete_markers = r.delete_markers,
+                    noncurrent_expired = r.noncurrent_expired,
+                    noncurrent_bytes = r.noncurrent_bytes,
+                    expired_delete_markers = r.expired_delete_markers,
                     aborted_uploads = r.aborted_uploads,
                     locked = r.locked,
                     changed = r.changed,

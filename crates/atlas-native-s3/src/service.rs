@@ -305,8 +305,8 @@ fn created(note: Option<Notice>, size: u64, etag: &str) {
     }
 }
 
-/// Deletes `key`, or one of its versions. In an unversioned bucket deleting nothing succeeds
-/// but is not an event, so a watched key is looked at first; a change racing the delete can make
+/// Deletes `key`, or one of its versions. Deleting nothing succeeds but is not an event, so a
+/// watched key of an unversioned bucket is looked at first; a change racing the delete can make
 /// that answer wrong.
 pub(crate) fn delete(
     b: &Bucket,
@@ -320,7 +320,11 @@ pub(crate) fn delete(
             Err(StoreError::NoSuchKey | StoreError::InvalidKey(_))
         );
     let d = b.delete_object(key, version)?;
-    if let Some(n) = note.filter(|_| existed || d.delete_marker || version.is_some()) {
+    let changed = match version {
+        Some(_) => d.found.unwrap_or(existed),
+        None => existed || d.delete_marker,
+    };
+    if let Some(n) = note.filter(|_| changed) {
         n.send(None);
     }
     Ok(d)
@@ -703,6 +707,14 @@ fn source(cs: &CopySource) -> S3Result<(String, String, Option<String>)> {
             NotImplemented,
             "only bucket copy sources are supported"
         )),
+    }
+}
+
+/// The action that reads a copy source.
+fn source_action(version_id: Option<&str>) -> &'static str {
+    match version_id {
+        Some(_) => policy::GET_VERSION,
+        None => policy::GET_OBJECT,
     }
 }
 
@@ -1191,6 +1203,16 @@ impl S3 for Gateway {
         req: S3Request<ListObjectVersionsInput>,
     ) -> S3Result<S3Response<ListObjectVersionsOutput>> {
         let b = self.bucket(req.credentials.as_ref(), &req.input.bucket, false)?;
+        let prefix = req.input.prefix.as_deref().unwrap_or_default();
+        audit::note(&req.extensions, |e| e.prefix = Some(prefix.to_string()));
+        self.permit(
+            req.credentials.as_ref().map(|c| c.access_key.as_str()),
+            &req.extensions,
+            Some(policy::LIST_VERSIONS),
+            Some(&req.input.bucket),
+            None,
+            Some(prefix),
+        )?;
         versions::list_versions(b, req.input).await
     }
 
@@ -1332,12 +1354,14 @@ impl S3 for Gateway {
         let access_key = req.credentials.as_ref().map(|c| c.access_key.as_str());
         let (mut allowed, mut refusals) = (Vec::new(), Vec::new());
         for o in objects {
-            // No policy action names a version, so under a policy removing one is refused.
-            let action = o.version_id.is_none().then_some(policy::DELETE_OBJECT);
+            let action = match o.version_id {
+                Some(_) => policy::DELETE_VERSION,
+                None => policy::DELETE_OBJECT,
+            };
             match self.permit(
                 access_key,
                 &req.extensions,
-                action,
+                Some(action),
                 Some(&req.input.bucket),
                 Some(&o.key),
                 None,
@@ -1398,8 +1422,7 @@ impl S3 for Gateway {
         self.permit(
             creds.map(|c| c.access_key.as_str()),
             &req.extensions,
-            // Reading the source: no policy action names a version of it.
-            src_version.is_none().then_some(policy::GET_OBJECT),
+            Some(source_action(src_version.as_deref())),
             Some(&src_bucket),
             Some(&src_key),
             None,
@@ -1766,8 +1789,7 @@ impl S3 for Gateway {
         self.permit(
             creds.map(|c| c.access_key.as_str()),
             &req.extensions,
-            // Reading the source: no policy action names a version of it.
-            src_version.is_none().then_some(policy::GET_OBJECT),
+            Some(source_action(src_version.as_deref())),
             Some(&src_bucket),
             Some(&src_key),
             None,
@@ -1793,8 +1815,12 @@ impl S3 for Gateway {
             input.part_number,
             input.copy_source_range,
         );
-        let (tag, mtime, mode) = blocking(move || {
+        let (tag, mtime, mode, copied_version) = blocking(move || {
             let s = versions::object(&src, &src_key, src_version.as_deref())?;
+            let copied_version = match src.versioning()? {
+                Versioning::Never => None,
+                _ => Some(src.version_id_of(s.ino)?),
+            };
             let from = src.open_sealed(&s, &sse, source_key.as_ref())?;
             if from.is_some() && dst.upload_sse(&id, &key)?.is_none() {
                 return Err(StoreError::Invalid(
@@ -1822,11 +1848,13 @@ impl S3 for Gateway {
                 dst.commit_part(w, number, None, tag)?,
                 SystemTime::now(),
                 mode,
+                copied_version,
             ))
         })
         .await?;
         let a = answer(mode, md5_of_key);
         Ok(S3Response::new(UploadPartCopyOutput {
+            copy_source_version_id: copied_version,
             server_side_encryption: a.server_side,
             sse_customer_algorithm: a.customer_algorithm,
             sse_customer_key_md5: a.customer_md5,
