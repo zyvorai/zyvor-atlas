@@ -500,8 +500,15 @@ fn policies_only_narrow_and_every_route_to_an_object_is_checked() {
     assert!(records
         .iter()
         .all(|r| r["time"].is_string() && r["request_id"].is_string()));
-    for secret in [ADMIN.1, READER.1, "Signature=", "AWS4-HMAC"] {
-        assert!(!log.text().contains(secret), "the audit log holds {secret}");
+    // The failure message names the position, never the value searched for.
+    for (i, secret) in [ADMIN.1, READER.1, "Signature=", "AWS4-HMAC"]
+        .into_iter()
+        .enumerate()
+    {
+        assert!(
+            !log.text().contains(secret),
+            "the audit log holds secret {i}"
+        );
     }
 }
 
