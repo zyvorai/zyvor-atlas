@@ -68,6 +68,11 @@
 {{- fail "s3.sts.existingSecret needs s3.iam.existingSecret: temporary credentials are for the OIDC roles in the IAM file" }}
 {{- end }}
 {{- $auditLog := (.Values.s3.auditLog | default dict).enabled }}
+{{- $metrics := .Values.s3.metrics | default dict }}
+{{- $metricsPort := int ($metrics.port | default 9100) }}
+{{- if and $metrics.enabled (eq $metricsPort 9000) }}
+{{- fail "s3.metrics.port cannot be 9000: that is the S3 listener's port" }}
+{{- end }}
 {{- $full := include "atlas-native.fullname" . }}
 {{- $scheme := ternary "https" "http" .Values.httpTls.enabled }}
 {{- $endpoints := list }}
@@ -226,8 +231,14 @@ spec:
             # Standard output (the gateway's own log goes to standard error).
             - --audit-log=-
             {{- end }}
+            {{- if $metrics.enabled }}
+            - --metrics-listen=0.0.0.0:{{ $metricsPort }}
+            {{- end }}
           ports:
             - { name: s3, containerPort: 9000, protocol: TCP }
+            {{- if $metrics.enabled }}
+            - { name: metrics, containerPort: {{ $metricsPort }}, protocol: TCP }
+            {{- end }}
           readinessProbe:
             tcpSocket: { port: s3 }
             periodSeconds: 5
@@ -362,4 +373,45 @@ spec:
     app.kubernetes.io/component: s3
   ports:
     - { name: s3, port: {{ .Values.s3.service.port }}, targetPort: s3, protocol: TCP }
+{{- if $metrics.enabled }}
+---
+# Apart from the S3 Service, which may be reachable from outside the cluster.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $full }}-s3-metrics
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "atlas-native.labels" . | nindent 4 }}
+    app.kubernetes.io/component: s3-metrics
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "atlas-native.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: s3
+  ports:
+    - { name: metrics, port: {{ $metricsPort }}, targetPort: metrics, protocol: TCP }
+{{- if .Values.serviceMonitor.enabled }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ $full }}-s3
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "atlas-native.labels" . | nindent 4 }}
+    {{- with .Values.serviceMonitor.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "atlas-native.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: s3-metrics
+  endpoints:
+    - port: metrics
+      path: /metrics
+      interval: {{ .Values.serviceMonitor.interval }}
+{{- end }}
+{{- end }}
 {{- end }}

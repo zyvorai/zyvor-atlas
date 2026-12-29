@@ -11,6 +11,7 @@ pub mod config;
 pub mod encryption;
 pub mod iam;
 pub mod lifecycle;
+pub mod metrics;
 pub mod notify;
 pub mod object_lock;
 pub mod policy;

@@ -147,6 +147,7 @@ struct Route {
     suffix: String,
     /// `None` once shutting down.
     queue: Mutex<Option<mpsc::Sender<Message>>>,
+    delivered: Arc<AtomicU64>,
     dropped: Arc<AtomicU64>,
 }
 
@@ -155,7 +156,17 @@ struct Target {
     url: Url,
     key: hmac::Key,
     attempts: u32,
+    delivered: Arc<AtomicU64>,
     dropped: Arc<AtomicU64>,
+}
+
+/// One destination's counts.
+pub(crate) struct DestinationStats {
+    pub id: String,
+    pub bucket: String,
+    pub queued: u64,
+    pub delivered: u64,
+    pub dropped: u64,
 }
 
 pub struct Notifier {
@@ -235,6 +246,7 @@ impl Notifier {
             if events.is_empty() {
                 return fail("no events".into());
             }
+            let delivered = Arc::new(AtomicU64::new(0));
             let dropped = Arc::new(AtomicU64::new(0));
             let (tx, rx) = mpsc::channel(spec.queue_capacity);
             targets.push((
@@ -243,6 +255,7 @@ impl Notifier {
                     url: url(d)?,
                     key: hmac::Key::new(hmac::HMAC_SHA256, d.secret.as_bytes()),
                     attempts: spec.max_attempts,
+                    delivered: delivered.clone(),
                     dropped: dropped.clone(),
                 },
                 rx,
@@ -254,6 +267,7 @@ impl Notifier {
                 prefix: d.prefix.clone(),
                 suffix: d.suffix.clone(),
                 queue: Mutex::new(Some(tx)),
+                delivered,
                 dropped,
             });
         }
@@ -304,6 +318,22 @@ impl Notifier {
             .iter()
             .map(|r| r.dropped.load(Ordering::Relaxed))
             .sum()
+    }
+
+    pub(crate) fn stats(&self) -> Vec<DestinationStats> {
+        self.routes
+            .iter()
+            .map(|r| DestinationStats {
+                id: r.id.clone(),
+                bucket: r.bucket.clone(),
+                queued: r.queue.lock().ok().map_or(0, |q| {
+                    q.as_ref()
+                        .map_or(0, |tx| (tx.max_capacity() - tx.capacity()) as u64)
+                }),
+                delivered: r.delivered.load(Ordering::Relaxed),
+                dropped: r.dropped.load(Ordering::Relaxed),
+            })
+            .collect()
     }
 
     /// Stops accepting events and gives the queued ones `grace` to be delivered.
@@ -451,7 +481,10 @@ async fn deliver(client: reqwest::Client, t: Target, mut queue: mpsc::Receiver<M
                 .await;
             // `without_url`: the URL may carry a token.
             let (error, retry) = match sent {
-                Ok(r) if r.status().is_success() => break,
+                Ok(r) if r.status().is_success() => {
+                    t.delivered.fetch_add(1, Ordering::Relaxed);
+                    break;
+                }
                 Ok(r) => (format!("HTTP {}", r.status()), retryable(r.status())),
                 Err(e) => (e.without_url().to_string(), true),
             };

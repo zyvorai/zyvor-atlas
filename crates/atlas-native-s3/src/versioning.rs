@@ -19,15 +19,17 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use atlas_native::{engine::Attr, ConditionalRename, NodeType, RenameExpect, ROOT_INO};
+use atlas_native::{
+    engine::Attr, ConditionalRename, ConditionalUnlink, NodeType, RenameExpect, ROOT_INO,
+};
 use atlas_native_fuse::ops::{Errno, Renamed};
 use s3s::crypto::{Checksum, Sha256};
 
 use crate::{
     object_lock::{HOLD_XATTR, RETAIN_XATTR},
     store::{
-        directory, hex, io, parse_key, Bucket, Condition, KeyPath, Listed, Object, StoreError,
-        META_XATTR, PUBLISH_ATTEMPTS, TEMP_PREFIX,
+        directory, hex, io, parse_key, Bucket, Condition, DeleteCondition, KeyPath, Listed, Object,
+        StoreError, META_XATTR, PUBLISH_ATTEMPTS, TEMP_PREFIX,
     },
 };
 
@@ -772,6 +774,157 @@ impl Bucket {
             }
         }
         Err(busy())
+    }
+
+    /// DeleteObject with `If-Match`: as [`Self::delete_object`] without a version id, if the
+    /// current object satisfies `condition`. The object is judged, then removed by the cluster's
+    /// compare-and-delete only if its file is still the one judged and unchanged, so no write
+    /// can slip in between. A cluster without that command refuses; there is no fallback.
+    pub fn delete_object_if(
+        &self,
+        key: &str,
+        condition: &DeleteCondition,
+    ) -> Result<Deleted, StoreError> {
+        self.writable()?;
+        let state = self.versioning()?;
+        let path = match parse_key(key) {
+            // A key with no file path has no object.
+            Err(StoreError::InvalidKey(_)) => return Err(StoreError::NoSuchKey),
+            r => r?,
+        };
+        let Some(name) = path.name else {
+            return Err(StoreError::Unsupported(
+                "a directory marker cannot be deleted conditionally",
+            ));
+        };
+        for _ in 0..ATTEMPTS {
+            match self.try_delete_if(key, name, state, condition) {
+                Ok(Some(d)) => return Ok(d),
+                // Changed since it was judged: judge what is there now.
+                Ok(None) | Err(StoreError::NoSuchKey) => {
+                    if self.current_file(key)?.is_none() {
+                        if state != Versioning::Never && self.delete_marker(key)?.is_some() {
+                            return Err(StoreError::PreconditionFailed(
+                                "the latest version is a delete marker".into(),
+                            ));
+                        }
+                        return Err(StoreError::NoSuchKey);
+                    }
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Err(busy())
+    }
+
+    /// The file at `key` and its attributes, if it satisfies `condition`. The attributes are
+    /// read first, so any change made after them moves the change time.
+    fn judged(
+        &self,
+        key: &str,
+        condition: &DeleteCondition,
+    ) -> Result<Option<(u64, Attr)>, StoreError> {
+        let Some((parent, a)) = self.current_file(key)? else {
+            return Ok(None);
+        };
+        condition.judge(&self.object(&a)?.etag)?;
+        Ok(Some((parent, a)))
+    }
+
+    /// One attempt of [`Self::delete_object_if`]. `None`: the key no longer holds what was
+    /// judged, and it was not removed.
+    fn try_delete_if(
+        &self,
+        key: &str,
+        name: &str,
+        state: Versioning,
+        condition: &DeleteCondition,
+    ) -> Result<Option<Deleted>, StoreError> {
+        // In a versioned bucket the file first gets a name in the version store (unless this
+        // delete destroys it), so removing it from the key loses nothing.
+        let mut after = 0;
+        let mut destroys = state == Versioning::Never;
+        let mut kept = None;
+        if state != Versioning::Never {
+            let Some((_, a)) = self.judged(key, condition)? else {
+                return Ok(None);
+            };
+            if state == Versioning::Suspended {
+                self.refuse_if_null_locked(key)?;
+            }
+            let label = self.ensure_label(&a)?;
+            after = label.0;
+            destroys = state == Versioning::Suspended && label.1 == NULL_VERSION;
+            if !destroys {
+                self.preserve(key, &a, &label)?;
+            }
+            kept = Some(a.ino);
+        }
+        // Judged again: labelling and linking the file moved its change time.
+        let Some((parent, a)) = self.judged(key, condition)? else {
+            return Ok(None);
+        };
+        if kept.is_some_and(|ino| ino != a.ino) {
+            return Ok(None);
+        }
+        if destroys {
+            self.refuse_if_locked(a.ino)?;
+        }
+        let unlink = ConditionalUnlink {
+            fs: String::new(),
+            parent,
+            name: name.into(),
+            ino: a.ino,
+            size: a.size,
+            mtime_ns: a.mtime_ns,
+            ctime_ns: a.ctime_ns,
+            // A version that is kept stays locked where it is.
+            retain_xattr: destroys.then(|| RETAIN_XATTR.into()),
+            now_ns: 0,
+        };
+        match self.ops.unlink_if(&unlink) {
+            Ok(()) => {}
+            Err(libc::ECANCELED | libc::ENOENT) => return Ok(None),
+            Err(libc::EAGAIN) => {
+                return Err(StoreError::Locked("the object is retention-locked".into()))
+            }
+            Err(e) => return Err(unavailable(e)),
+        }
+        if state == Versioning::Never {
+            self.prune_dirs(key)?;
+            return Ok(Some(Deleted::default()));
+        }
+        if state == Versioning::Suspended {
+            // Removed: a null version locked meanwhile stays, and the delete stands.
+            match self.destroy_stored(key, NULL_VERSION) {
+                Ok(_) | Err(StoreError::Locked(_)) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        let mut marked = Err(busy());
+        for _ in 0..ATTEMPTS {
+            marked = self.add_marker(key, after, state);
+            if !matches!(marked, Err(StoreError::NoSuchKey)) {
+                break;
+            }
+        }
+        let id = match marked {
+            Ok(id) => id,
+            Err(e) => {
+                // Without its marker the object would only look lost: put it back.
+                self.promote(key)?;
+                return Err(match e {
+                    StoreError::NoSuchKey => busy(),
+                    e => e,
+                });
+            }
+        };
+        self.prune_dirs(key)?;
+        Ok(Some(Deleted {
+            version_id: Some(id),
+            delete_marker: true,
+            found: None,
+        }))
     }
 
     fn mark_deleted(&self, key: &str, state: Versioning) -> Result<Deleted, StoreError> {

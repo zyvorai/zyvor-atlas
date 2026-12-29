@@ -1063,11 +1063,12 @@ fn write_conditions_are_applied_or_refused_never_ignored() {
         assert!(completed(&r), "{r:?}");
         assert_eq!(send(http.get(url("a"))).await.2, "parts");
 
-        // Conditional deletes are not supported: refused, and nothing deleted.
+        // A delete whose condition does not hold, or is one that is not provided, deletes
+        // nothing (`conditional_delete.rs` has the rest).
         let r = http.delete(url("a")).header("if-match", "\"x\"");
-        assert_eq!(status(r).await, 501);
+        assert_eq!(status(r).await, 412);
         let batch = "<Delete><Object><Key>old</Key></Object><Object><Key>a</Key>\
-                     <ETag>\"x\"</ETag></Object></Delete>";
+                     <Size>1</Size></Object></Delete>";
         let r = http.post(format!("{g}?delete")).body(batch);
         assert_eq!(status(r).await, 501);
         assert_eq!(status(http.head(url("a"))).await, 200);

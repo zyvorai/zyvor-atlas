@@ -430,6 +430,13 @@ s3:
   # One JSON record per request on the pods' standard output.
   auditLog:
     enabled: false
+  # Prometheus metrics at /metrics on a port of their own (docs/NATIVE_S3.md, "Metrics"), behind
+  # a ClusterIP Service <release>-s3-metrics; never on the S3 port or Service. Plain HTTP without
+  # authentication. serviceMonitor.enabled then scrapes it too. Needs a gateway image newer than
+  # 0.13.7, like the settings above.
+  metrics:
+    enabled: false
+    port: 9100
   service:
     type: ClusterIP
     port: 9000

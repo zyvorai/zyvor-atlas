@@ -32,7 +32,8 @@ use crate::{
         AES256,
     },
     store::{
-        hex, Bucket, Condition, Headers, Listed, ObjectSpec, StoreError, Writer, CHUNK, EMPTY_ETAG,
+        hex, Bucket, Condition, DeleteCondition, Headers, Listed, ObjectSpec, StoreError, Writer,
+        CHUNK, EMPTY_ETAG,
     },
     tagging::{self, Tags},
     versioning::Versioning,
@@ -269,6 +270,7 @@ pub(crate) fn s3_err(e: StoreError) -> S3Error {
             S3Error::with_message(S3ErrorCode::ConditionalRequestConflict, m)
         }
         StoreError::InvalidTag(m) => S3Error::with_message(S3ErrorCode::InvalidTag, m),
+        StoreError::Unsupported(m) => S3Error::with_message(S3ErrorCode::NotImplemented, m),
         StoreError::ConditionalUnsupported => {
             S3Error::with_message(S3ErrorCode::NotImplemented, e.to_string())
         }
@@ -319,8 +321,22 @@ pub(crate) fn delete(
     b: &Bucket,
     key: &str,
     version: Option<&str>,
+    condition: Option<&DeleteCondition>,
     note: Option<Notice>,
 ) -> Result<Deleted, StoreError> {
+    if let Some(c) = condition {
+        // Judging the current object while removing another version would not be one step.
+        if version.is_some() {
+            return Err(StoreError::Unsupported(
+                "a conditional delete cannot name a version",
+            ));
+        }
+        let d = b.delete_object_if(key, c)?;
+        if let Some(n) = note {
+            n.send(None);
+        }
+        return Ok(d);
+    }
     let existed = note.is_some()
         && !matches!(
             b.head(key),
@@ -656,6 +672,37 @@ fn write_condition(
     }
 }
 
+/// `If-Match` of a delete: `*` or a strong ETag.
+fn delete_condition(if_match: Option<&ETagCondition>) -> S3Result<Option<DeleteCondition>> {
+    Ok(match if_match {
+        None => None,
+        Some(ETagCondition::Any) => Some(DeleteCondition::Exists),
+        Some(ETagCondition::ETag(ETag::Strong(tag))) => Some(DeleteCondition::Match(tag.clone())),
+        // A weak ETag never matches strongly.
+        Some(ETagCondition::ETag(ETag::Weak(_))) => return Err(s3_error!(PreconditionFailed)),
+    })
+}
+
+/// A request's tag set, every tag with a key and a value.
+fn tag_set(set: Vec<Tag>) -> S3Result<Tags> {
+    set.into_iter()
+        .map(|t| {
+            t.key
+                .zip(t.value)
+                .ok_or_else(|| s3_error!(InvalidTag, "a tag needs a Key and a Value"))
+        })
+        .collect()
+}
+
+fn tag_list(tags: Tags) -> Vec<Tag> {
+    tags.into_iter()
+        .map(|(k, v)| Tag {
+            key: Some(k),
+            value: Some(v),
+        })
+        .collect()
+}
+
 /// The tags of an `x-amz-tagging` header (none without one).
 fn tag_header(header: Option<&str>) -> S3Result<Tags> {
     header.map_or(Ok(Tags::new()), |h| {
@@ -863,6 +910,39 @@ impl S3 for Gateway {
         let b = self.bucket(req.credentials.as_ref(), &req.input.bucket, true)?;
         blocking(move || b.delete_lifecycle()).await?;
         Ok(S3Response::new(DeleteBucketLifecycleOutput::default()))
+    }
+
+    async fn put_bucket_tagging(
+        &self,
+        req: S3Request<PutBucketTaggingInput>,
+    ) -> S3Result<S3Response<PutBucketTaggingOutput>> {
+        let b = self.bucket(req.credentials.as_ref(), &req.input.bucket, true)?;
+        let tags = tag_set(req.input.tagging.tag_set)?;
+        blocking(move || b.set_bucket_tags(&tags)).await?;
+        Ok(S3Response::new(PutBucketTaggingOutput::default()))
+    }
+
+    async fn get_bucket_tagging(
+        &self,
+        req: S3Request<GetBucketTaggingInput>,
+    ) -> S3Result<S3Response<GetBucketTaggingOutput>> {
+        let b = self.bucket(req.credentials.as_ref(), &req.input.bucket, false)?;
+        let tags = blocking(move || b.bucket_tags()).await?;
+        if tags.is_empty() {
+            return Err(s3_error!(NoSuchTagSet, "the bucket has no tags"));
+        }
+        Ok(S3Response::new(GetBucketTaggingOutput {
+            tag_set: tag_list(tags),
+        }))
+    }
+
+    async fn delete_bucket_tagging(
+        &self,
+        req: S3Request<DeleteBucketTaggingInput>,
+    ) -> S3Result<S3Response<DeleteBucketTaggingOutput>> {
+        let b = self.bucket(req.credentials.as_ref(), &req.input.bucket, true)?;
+        blocking(move || b.set_bucket_tags(&Tags::new())).await?;
+        Ok(S3Response::new(DeleteBucketTaggingOutput::default()))
     }
 
     async fn put_bucket_encryption(
@@ -1291,16 +1371,7 @@ impl S3 for Gateway {
     ) -> S3Result<S3Response<PutObjectTaggingOutput>> {
         let b = self.bucket(req.credentials.as_ref(), &req.input.bucket, true)?;
         let input = req.input;
-        let tags = input
-            .tagging
-            .tag_set
-            .into_iter()
-            .map(|t| {
-                t.key
-                    .zip(t.value)
-                    .ok_or_else(|| s3_error!(InvalidTag, "a tag needs a Key and a Value"))
-            })
-            .collect::<S3Result<Tags>>()?;
+        let tags = tag_set(input.tagging.tag_set)?;
         let (key, version) = (input.key, input.version_id);
         let version_id = version.clone();
         blocking(move || b.set_tags(&key, version.as_deref(), &tags)).await?;
@@ -1318,13 +1389,7 @@ impl S3 for Gateway {
         let tags = blocking(move || b.tags(&key, version.as_deref())).await?;
         Ok(S3Response::new(GetObjectTaggingOutput {
             version_id,
-            tag_set: tags
-                .into_iter()
-                .map(|(k, v)| Tag {
-                    key: Some(k),
-                    value: Some(v),
-                })
-                .collect(),
+            tag_set: tag_list(tags),
         }))
     }
 
@@ -1346,18 +1411,17 @@ impl S3 for Gateway {
     ) -> S3Result<S3Response<DeleteObjectOutput>> {
         let b = self.bucket(req.credentials.as_ref(), &req.input.bucket, true)?;
         let input = req.input;
-        if input.if_match.is_some()
-            || input.if_match_size.is_some()
-            || input.if_match_last_modified_time.is_some()
-        {
+        if input.if_match_size.is_some() || input.if_match_last_modified_time.is_some() {
             return Err(s3_error!(
                 NotImplemented,
-                "conditional deletes are not supported"
+                "conditional deletes take `If-Match` only"
             ));
         }
+        let condition = delete_condition(input.if_match.as_ref())?;
         let (key, version) = (input.key, input.version_id);
         let note = self.watch(req.credentials.as_ref(), &input.bucket, &key, Event::Delete);
-        let d = blocking(move || delete(&b, &key, version.as_deref(), note)).await?;
+        let d = blocking(move || delete(&b, &key, version.as_deref(), condition.as_ref(), note))
+            .await?;
         Ok(S3Response::new(DeleteObjectOutput {
             delete_marker: d.delete_marker.then_some(true),
             version_id: d.version_id,
@@ -1375,11 +1439,11 @@ impl S3 for Gateway {
             .delete
             .objects
             .iter()
-            .any(|o| o.e_tag.is_some() || o.size.is_some() || o.last_modified_time.is_some())
+            .any(|o| o.size.is_some() || o.last_modified_time.is_some())
         {
             return Err(s3_error!(
                 NotImplemented,
-                "conditional deletes are not supported"
+                "conditional deletes take `ETag` only"
             ));
         }
         let quiet = req.input.delete.quiet.unwrap_or(false);
@@ -1395,14 +1459,22 @@ impl S3 for Gateway {
                 Some(_) => policy::DELETE_VERSION,
                 None => policy::DELETE_OBJECT,
             };
-            match self.permit(
-                access_key,
-                &req.extensions,
-                Some(action),
-                Some(&req.input.bucket),
-                Some(&o.key),
-                None,
-            ) {
+            let permit = |action| {
+                self.permit(
+                    access_key,
+                    &req.extensions,
+                    Some(action),
+                    Some(&req.input.bucket),
+                    Some(&o.key),
+                    None,
+                )
+            };
+            // Comparing an ETag tells something about the content: it takes reading too.
+            let compares = o.e_tag.as_ref().is_some_and(|e| e.value() != "*");
+            match permit(action).and_then(|()| match compares {
+                true => permit(policy::GET_OBJECT),
+                false => Ok(()),
+            }) {
                 Ok(()) => {
                     let note = self.watch(
                         req.credentials.as_ref(),

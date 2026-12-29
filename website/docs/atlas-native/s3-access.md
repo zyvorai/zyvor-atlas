@@ -103,6 +103,9 @@ client address, both describe the proxy. `X-Forwarded-For` is not read.
 | `PutObject`, `CreateMultipartUpload`, `UploadPart`, `CompleteMultipartUpload` | `s3:PutObject` |
 | `CopyObject`, `UploadPartCopy` | `s3:GetObject` on the source and `s3:PutObject` on the target |
 | `DeleteObject`, `DeleteObjects` (each key separately) | `s3:DeleteObject` |
+| `DeleteObject`, `DeleteObjects` entry with an [ETag condition](./s3.md#conditional-deletes) other than `*` | also `s3:GetObject` |
+| `GetBucketTagging` (bucket) | `s3:GetBucketTagging` |
+| `PutBucketTagging`, `DeleteBucketTagging` (bucket) | `s3:PutBucketTagging` |
 | `AbortMultipartUpload`, `ListParts` | `s3:AbortMultipartUpload`, `s3:ListMultipartUploadParts` |
 | `Get`/`Put`/`DeleteObjectTagging` | `s3:GetObjectTagging`, `s3:PutObjectTagging`, `s3:DeleteObjectTagging` |
 | `x-amz-tagging` header on an upload or copy | also `s3:PutObjectTagging` |

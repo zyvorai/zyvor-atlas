@@ -1,14 +1,24 @@
 // Copyright (c) 2026 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 
-//! Object tags: AWS's limits, the `x-amz-tagging` header, and where they are stored.
+//! Object and bucket tags: AWS's limits, the `x-amz-tagging` header, and where they are stored.
+//!
+//! A bucket's tags are one extended attribute on the filesystem's root.
 //!
 //! Tags are one extended attribute on the object's file, apart from the one holding its ETag and
 //! headers: changing tags never changes an object's ETag or fails a conditional write.
 
 use std::collections::BTreeSet;
 
-use crate::store::StoreError;
+use atlas_native::ROOT_INO;
+
+use crate::store::{io, Bucket, StoreError};
+
+/// On the root: the bucket's tags, stored as an object's are.
+const BUCKET_TAGS_XATTR: &str = "user.atlas.s3.bucket.tags";
+pub const MAX_BUCKET_TAGS: usize = 50;
+/// The most the cluster stores in one extended attribute.
+const MAX_STORED_BYTES: usize = 64 << 10;
 
 /// On an object (and a multipart upload's state): its tags, a JSON list of `[key, value]`.
 pub(crate) const TAGS_XATTR: &str = "user.atlas.s3.tags";
@@ -31,10 +41,12 @@ fn allowed(c: char) -> bool {
 /// At most [`MAX_TAGS`] tags with distinct keys of 1 to 128 characters and values of at most 256,
 /// in AWS's character set; keys starting with `aws:` are reserved.
 pub fn validate(tags: &[(String, String)]) -> Result<(), StoreError> {
-    if tags.len() > MAX_TAGS {
-        return Err(invalid(format!(
-            "an object can have at most {MAX_TAGS} tags"
-        )));
+    validate_up_to(tags, MAX_TAGS)
+}
+
+fn validate_up_to(tags: &[(String, String)], max: usize) -> Result<(), StoreError> {
+    if tags.len() > max {
+        return Err(invalid(format!("at most {max} tags are allowed")));
     }
     let mut keys = BTreeSet::new();
     for (k, v) in tags {
@@ -95,6 +107,37 @@ pub fn parse_header(header: &str) -> Result<Tags, StoreError> {
         .collect::<Result<Tags, _>>()?;
     validate(&tags)?;
     Ok(tags)
+}
+
+impl Bucket {
+    /// The bucket's tags; empty when it has none. A value that cannot be read is an error.
+    pub fn bucket_tags(&self) -> Result<Tags, StoreError> {
+        match self.ops.getxattr(ROOT_INO, BUCKET_TAGS_XATTR) {
+            Ok(v) => serde_json::from_slice(&v).map_err(|_| StoreError::Io(libc::EINVAL)),
+            Err(libc::ENODATA) => Ok(Tags::new()),
+            Err(e) => Err(io(e)),
+        }
+    }
+
+    /// Replaces the bucket's tags; none removes them.
+    pub fn set_bucket_tags(&self, tags: &Tags) -> Result<(), StoreError> {
+        self.writable()?;
+        validate_up_to(tags, MAX_BUCKET_TAGS)?;
+        if tags.is_empty() {
+            return match self.ops.removexattr(ROOT_INO, BUCKET_TAGS_XATTR) {
+                Ok(()) | Err(libc::ENODATA) => Ok(()),
+                Err(e) => Err(io(e)),
+            };
+        }
+        let bytes = serde_json::to_vec(tags).map_err(|_| StoreError::Io(libc::EINVAL))?;
+        // 50 tags of long non-Latin keys and values are within AWS's limits but not this one.
+        if bytes.len() > MAX_STORED_BYTES {
+            return Err(invalid("the tag set is over 64 KiB"));
+        }
+        self.ops
+            .setxattr(ROOT_INO, BUCKET_TAGS_XATTR, &bytes, false, false)
+            .map_err(io)
+    }
 }
 
 #[cfg(test)]

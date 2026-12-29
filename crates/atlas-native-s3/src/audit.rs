@@ -7,14 +7,18 @@
 //! is ready. It has no field for a header, a query string, a secret key, a signature or a token,
 //! so none of them can reach the log; of the query and headers only version ids are taken.
 
-use crate::sse::SecureTransport;
+use crate::{metrics::Metrics, sse::SecureTransport};
 use std::{
     future::Future,
     io::Write,
     net::IpAddr,
     path::Path,
     pin::Pin,
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex, MutexGuard,
+    },
+    time::Instant,
 };
 
 use http::{Request, Response};
@@ -137,11 +141,16 @@ pub(crate) fn note(ext: &http::Extensions, f: impl FnOnce(&mut Entry)) {
 /// Where records go. A record that cannot be written is reported in the gateway's own log; the
 /// request is still served.
 #[derive(Clone)]
-pub struct AuditLog(Arc<Mutex<Box<dyn Write + Send>>>);
+pub struct AuditLog(Arc<Mutex<Box<dyn Write + Send>>>, Arc<AtomicU64>);
 
 impl AuditLog {
     pub fn new(to: impl Write + Send + 'static) -> Self {
-        Self(Arc::new(Mutex::new(Box::new(to))))
+        Self(Arc::new(Mutex::new(Box::new(to))), Arc::default())
+    }
+
+    /// Records that could not be written, so far.
+    pub fn failures(&self) -> u64 {
+        self.1.load(Ordering::Relaxed)
     }
 
     /// Appends to `path`, or writes to standard output for `-`.
@@ -166,6 +175,7 @@ impl AuditLog {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Err(e) = to.write_all(&line).and_then(|()| to.flush()) {
+            self.1.fetch_add(1, Ordering::Relaxed);
             tracing::error!(error = %e, request_id = %entry.request_id, "audit record lost");
         }
     }
@@ -190,10 +200,16 @@ struct Pending {
     log: Option<AuditLog>,
     trail: Trail,
     status: Option<u16>,
+    metrics: Option<Arc<Metrics>>,
+    started: Instant,
 }
 
 impl Drop for Pending {
     fn drop(&mut self) {
+        if let Some(metrics) = &self.metrics {
+            let operation = self.trail.lock().operation.clone();
+            metrics.request(operation.as_deref(), self.status, self.started.elapsed());
+        }
         let Some(log) = &self.log else { return };
         let mut entry = self.trail.lock().clone();
         entry.time = now();
@@ -203,17 +219,29 @@ impl Drop for Pending {
     }
 }
 
-/// The S3 service of one connection: tells each request how it arrived and audits it.
+/// The S3 service of one connection: tells each request how it arrived, audits and counts it.
 #[derive(Clone)]
 pub struct Front {
     service: S3Service,
     conn: ConnInfo,
     log: Option<AuditLog>,
+    metrics: Option<Arc<Metrics>>,
 }
 
 impl Front {
     pub fn new(service: S3Service, conn: ConnInfo, log: Option<AuditLog>) -> Self {
-        Self { service, conn, log }
+        Self {
+            service,
+            conn,
+            log,
+            metrics: None,
+        }
+    }
+
+    /// Counts requests and the bytes of their bodies in `metrics`.
+    pub fn with_metrics(mut self, metrics: Option<Arc<Metrics>>) -> Self {
+        self.metrics = metrics;
+        self
     }
 }
 
@@ -247,8 +275,20 @@ impl hyper::service::Service<Request<Incoming>> for Front {
             log: self.log.clone(),
             trail,
             status: None,
+            metrics: self.metrics.clone(),
+            started: Instant::now(),
         };
-        let response = hyper::service::Service::call(&self.service, req);
+        let response: Self::Future = match self.metrics.clone() {
+            None => Box::pin(hyper::service::Service::call(&self.service, req)),
+            Some(m) => {
+                let service = self.service.clone();
+                let req = crate::metrics::count_request(req, m.clone());
+                Box::pin(async move {
+                    let res = service.call(req).await;
+                    res.map(|r| crate::metrics::count_response(r, m))
+                })
+            }
+        };
         Box::pin(async move {
             let r = response.await;
             if let Ok(r) = &r {
