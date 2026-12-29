@@ -76,8 +76,10 @@ pub fn stream_key(dek: &Secret, salt: &[u8; SALT_LEN]) -> Result<LessSafeKey, Ss
 
 /// The key of an object's header MAC.
 pub fn header_key(dek: &Secret) -> Secret {
-    Secret::from_slice(derive(dek.bytes(), b"", b"atlas-sse header v1").as_ref())
-        .unwrap_or_else(|| dek.clone())
+    let key = hmac::Key::new(hmac::HMAC_SHA256, dek.bytes());
+    let tag = hmac::sign(&key, b"atlas-sse header v1");
+    // Cannot fail: an HMAC-SHA256 tag is a key's length.
+    Secret::from_slice(tag.as_ref()).unwrap_or_else(|| dek.clone())
 }
 
 fn nonce(index: u64, last: bool) -> Nonce {
@@ -286,6 +288,10 @@ impl Header {
 mod tests {
     use super::*;
 
+    fn salt() -> [u8; SALT_LEN] {
+        crate::sse::keys::random_array().unwrap()
+    }
+
     fn seal(dek: &Secret, salt: &[u8; SALT_LEN], data: &[u8], step: usize) -> Vec<u8> {
         let mut e = Encryptor::new(dek, salt).unwrap();
         let mut out = Vec::new();
@@ -313,7 +319,7 @@ mod tests {
     #[test]
     fn streams_round_trip_at_the_segment_boundaries() {
         let dek = Secret::random().unwrap();
-        let salt = [7; SALT_LEN];
+        let salt = salt();
         for n in [
             0,
             1,
@@ -339,7 +345,7 @@ mod tests {
     #[test]
     fn tampered_truncated_extended_or_reordered_streams_do_not_open() {
         let dek = Secret::random().unwrap();
-        let salt = [1; SALT_LEN];
+        let (salt, other) = (self::salt(), self::salt());
         let data = vec![5u8; 2 * SEGMENT + 100];
         let sealed = seal(&dek, &salt, &data, data.len());
         let s = SEGMENT + TAG;
@@ -360,15 +366,15 @@ mod tests {
         swapped[s..2 * s].copy_from_slice(&sealed[..s]);
         assert!(open(&dek, &salt, &swapped).is_err());
         assert!(open(&Secret::random().unwrap(), &salt, &sealed).is_err());
-        assert!(open(&dek, &[2; SALT_LEN], &sealed).is_err());
+        assert!(open(&dek, &other, &sealed).is_err());
     }
 
     #[test]
     fn the_same_plaintext_never_seals_the_same_under_another_salt() {
         let dek = Secret::random().unwrap();
         assert_ne!(
-            seal(&dek, &[1; SALT_LEN], b"same", 4),
-            seal(&dek, &[2; SALT_LEN], b"same", 4)
+            seal(&dek, &salt(), b"same", 4),
+            seal(&dek, &salt(), b"same", 4)
         );
     }
 
@@ -382,11 +388,11 @@ mod tests {
             wrapped: vec![9; 60],
             streams: vec![
                 Stream {
-                    salt: [1; SALT_LEN],
+                    salt: salt(),
                     len: 5 << 20,
                 },
                 Stream {
-                    salt: [2; SALT_LEN],
+                    salt: salt(),
                     len: 3,
                 },
             ],

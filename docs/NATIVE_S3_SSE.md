@@ -113,7 +113,7 @@ there is no cryptography of Atlas's own, only this framing.
 
 - Every object, and every multipart upload, gets a random 256-bit **data key**. SSE-S3 wraps it
   with the active key of the key provider (AES-256-GCM, random nonce, bound to the key id). SSE-C
-  wraps it with a key derived from the client's key and a random salt (HKDF-SHA256). The client's
+  wraps it with a key derived from the client's key and a random salt (HKDF-SHA256), with a random nonce. The client's
   key is not stored, nor any hash of it.
 - Every stream has a random salt, and its key is HKDF of the data key and salt. A part uploaded
   again therefore never reuses a key and nonce.

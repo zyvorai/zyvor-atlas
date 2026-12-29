@@ -40,12 +40,6 @@ pub struct Sealed {
     streams: Vec<(Stream, u64, u64)>,
 }
 
-fn salt() -> Result<[u8; SALT_LEN], SseError> {
-    let mut s = [0u8; SALT_LEN];
-    keys::random(&mut s)?;
-    Ok(s)
-}
-
 impl Bucket {
     /// Exactly `len` bytes of file `ino` at `offset`; a shorter file has been cut.
     fn read_exact(&self, ino: u64, offset: u64, len: usize) -> Result<Vec<u8>, StoreError> {
@@ -123,7 +117,7 @@ impl Bucket {
 
     /// Starts an encrypted object in `w`, which must be empty.
     pub fn seal_object(&self, w: &mut Writer, key: ObjectKey) -> Result<Sink, StoreError> {
-        let salt = salt()?;
+        let salt = keys::random_array()?;
         // Room for the header, which is written once the length is known.
         let room = Header::encoded_len(&key.key_id, &key.wrapped, 1);
         self.write(w, &vec![0; room])?;
@@ -137,7 +131,7 @@ impl Bucket {
 
     /// Starts an encrypted part in `w`, which must be empty.
     pub fn seal_part(&self, w: &mut Writer, key: &ObjectKey) -> Result<Sink, StoreError> {
-        let salt = salt()?;
+        let salt = keys::random_array()?;
         self.write(w, &[&PART_MAGIC[..], &salt].concat())?;
         Ok(Sink {
             enc: Encryptor::new(&key.dek, &salt)?,

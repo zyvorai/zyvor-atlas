@@ -29,6 +29,7 @@ pub use transport::{SecureTransport, Secured};
 /// The only algorithm S3 names for SSE-S3 and SSE-C.
 pub const AES256: &str = "AES256";
 const CUSTOMER_SALT: usize = 32;
+const NONCE: usize = ring::aead::NONCE_LEN;
 const CUSTOMER_AAD: &[u8] = b"atlas-sse-c v1";
 
 #[derive(Debug, thiserror::Error)]
@@ -244,16 +245,15 @@ impl Sse {
             }
             Choice::Customer(c) => {
                 let dek = Secret::random()?;
-                let mut salt = [0u8; CUSTOMER_SALT];
-                keys::random(&mut salt)?;
-                // The salt makes this wrapping key new every time, so a fixed nonce is safe.
+                let salt: [u8; CUSTOMER_SALT] = keys::random_array()?;
+                let nonce: [u8; NONCE] = keys::random_array()?;
                 let kek = format::derive(c.key.bytes(), &salt, b"atlas-sse-c kek v1");
-                let sealed = keys::seal_key(&kek, [0; 12], CUSTOMER_AAD, &dek)?;
+                let sealed = keys::seal_key(&kek, nonce, CUSTOMER_AAD, &dek)?;
                 (
                     Mode::Customer,
                     dek,
                     String::new(),
-                    [&salt[..], &sealed].concat(),
+                    [&salt[..], &nonce, &sealed].concat(),
                 )
             }
         };
@@ -284,12 +284,16 @@ impl Sse {
             (Mode::S3, Some(_)) => Err(SseError::NotEncrypted),
             (Mode::Customer, None) => Err(SseError::KeyRequired),
             (Mode::Customer, Some(c)) => {
-                let (salt, sealed) = wrapped
-                    .split_first_chunk::<CUSTOMER_SALT>()
-                    .ok_or(SseError::Corrupt("the wrapped key is too short"))?;
+                let short = SseError::Corrupt("the wrapped key is too short");
+                let Some((salt, rest)) = wrapped.split_first_chunk::<CUSTOMER_SALT>() else {
+                    return Err(short);
+                };
+                let Some((nonce, sealed)) = rest.split_first_chunk::<NONCE>() else {
+                    return Err(short);
+                };
                 let kek = format::derive(c.key.bytes(), salt, b"atlas-sse-c kek v1");
                 // A wrong key and an altered header look the same here.
-                keys::open_key(&kek, [0; 12], CUSTOMER_AAD, sealed).ok_or(SseError::KeyMismatch)
+                keys::open_key(&kek, *nonce, CUSTOMER_AAD, sealed).ok_or(SseError::KeyMismatch)
             }
         }
     }

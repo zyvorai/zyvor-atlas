@@ -56,6 +56,13 @@ pub(super) fn random(out: &mut [u8]) -> Result<(), SseError> {
         .map_err(|_| SseError::Unavailable("the system random generator failed".into()))
 }
 
+/// `N` bytes from the system's generator: salts and nonces.
+pub(super) fn random_array<const N: usize>() -> Result<[u8; N], SseError> {
+    ring::rand::generate(&SystemRandom::new())
+        .map(ring::rand::Random::expose)
+        .map_err(|_| SseError::Unavailable("the system random generator failed".into()))
+}
+
 pub(super) fn aead(key: &[u8; KEY_LEN]) -> Result<LessSafeKey, SseError> {
     UnboundKey::new(&AES_256_GCM, key)
         .map(LessSafeKey::new)
@@ -192,8 +199,7 @@ impl KeyProvider for LocalKeys {
             .ok_or_else(|| SseError::Unavailable("there is no active key".into()))?;
         // Random 96-bit nonces: far from a collision below 2^32 objects per key (NIST SP
         // 800-38D); rotate `active` well before that.
-        let mut nonce = [0u8; NONCE_LEN];
-        random(&mut nonce)?;
+        let nonce: [u8; NONCE_LEN] = random_array()?;
         let sealed = seal_key(kek.bytes(), nonce, &wrap_aad(&self.active), dek)?;
         Ok((self.active.clone(), [&nonce[..], &sealed].concat()))
     }
