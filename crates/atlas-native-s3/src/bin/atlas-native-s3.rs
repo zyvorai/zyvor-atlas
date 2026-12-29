@@ -8,9 +8,11 @@
 
 use std::{net::SocketAddr, path::PathBuf, process::ExitCode, sync::Arc, time::Duration};
 
+use atlas_native::TlsIdentity;
 use atlas_native_fuse::{
     client::{read_identity_files, Client, ClientConfig},
-    ops::{Ops, OpsConfig},
+    direct_write::DirectWrites,
+    ops::{rdma_config, DirectReads, Ops, OpsConfig},
 };
 use atlas_native_s3::{
     config::{self, BucketSpec, CredentialSpec},
@@ -77,13 +79,112 @@ struct Args {
     /// Largest single request to the cluster; keep at or below the nodes' `max_request_bytes`.
     #[arg(long, default_value_t = 8 << 20)]
     max_io_bytes: usize,
+    /// Read object data straight from the data nodes (verified by checksum, falling back to the
+    /// metadata leader on any failure). Needs network access to the data nodes. Off by default.
+    #[arg(long)]
+    direct_reads: bool,
+    /// Write whole extents straight to the data nodes under short-lived write grants, leaving
+    /// the metadata leader to allocate and commit; everything else, and any failure, still goes
+    /// through the leader. Needs network access to the data nodes and a cluster configured with
+    /// `grant_key_file`. Off by default.
+    #[arg(long)]
+    direct_writes: bool,
+    /// Reach the data nodes over RDMA for `--direct-reads` / `--direct-writes`, falling back to
+    /// TCP per connection. RDMA is plaintext, so this is refused when the data-node connections
+    /// use TLS. Needs a build with `--features rdma` and nodes started with
+    /// `ATLAS_NATIVE_RDMA=1`. Off by default.
+    #[arg(long)]
+    rdma: bool,
+    /// GID table index of the local RDMA port (RoCE routes by GID; see `show_gids`).
+    #[arg(long, default_value_t = 1, requires = "rdma")]
+    rdma_gid_index: u32,
+    /// With `--direct-reads`: read full copies on this data-node host first.
+    #[arg(long, requires = "direct_reads")]
+    prefer_host: Option<String>,
+    /// PEM CA bundle for data nodes that use mTLS; `--ca-file` if not given.
+    #[arg(long, conflicts_with = "data_plaintext")]
+    data_ca_file: Option<PathBuf>,
+    /// PEM client certificate and key for data nodes that use mTLS, given like
+    /// `--identity-file` (which is used if this is not given).
+    #[arg(long, conflicts_with = "data_plaintext")]
+    data_identity_file: Vec<PathBuf>,
+    /// Connect to the data nodes without TLS even though `--ca-file` and `--identity-file` are
+    /// given (the HTTP API uses mTLS and the data nodes do not).
+    #[arg(long)]
+    data_plaintext: bool,
+    /// Give up on a data-node connect or request after this long and use the leader instead.
+    #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u64).range(1..))]
+    data_timeout_secs: u64,
 }
 
 fn read(path: &PathBuf, what: &str) -> Result<Vec<u8>, String> {
     std::fs::read(path).map_err(|e| format!("{what} {}: {e}", path.display()))
 }
 
-fn bucket(args: &Args, spec: &BucketSpec) -> Result<Bucket, String> {
+/// The client identity for the data nodes, if their connections are to use TLS. As for a
+/// mount, it takes both a CA and a certificate; the `--data-*` files override the API's.
+fn data_identity(args: &Args) -> Result<Option<Arc<TlsIdentity>>, String> {
+    if args.data_plaintext || !(args.direct_reads || args.direct_writes) {
+        return Ok(None);
+    }
+    let ca = args
+        .data_ca_file
+        .as_ref()
+        .or(args.ca_file.as_ref())
+        .map(|p| read(p, "CA file"))
+        .transpose()?;
+    let id = read_identity_files(if args.data_identity_file.is_empty() {
+        &args.identity_file
+    } else {
+        &args.data_identity_file
+    })?;
+    match (ca, id) {
+        (Some(ca), Some(id)) => TlsIdentity::from_pem(&ca, &id, &id)
+            .map(|i| Some(Arc::new(i)))
+            .map_err(|e| format!("data-node identity: {e}")),
+        _ if args.data_ca_file.is_some() || !args.data_identity_file.is_empty() => {
+            Err("TLS to the data nodes needs both a CA file and an identity file".into())
+        }
+        _ => Ok(None),
+    }
+}
+
+/// How every bucket's cluster client behaves.
+fn ops_config(args: &Args) -> Result<OpsConfig, String> {
+    let identity = data_identity(args)?;
+    let rdma = rdma_config(
+        args.rdma,
+        args.direct_reads || args.direct_writes,
+        identity.is_some(),
+        args.rdma_gid_index,
+    )?;
+    let timeout = Duration::from_secs(args.data_timeout_secs);
+    let cfg = OpsConfig {
+        max_io_bytes: args.max_io_bytes,
+        // Under cache leases nothing this gateway caches is ever stale, whatever other
+        // gateways, NFS or FUSE clients change.
+        cache_leases: true,
+        // Readahead windows are not covered by leases; objects are read in large chunks.
+        readahead_bytes: 0,
+        lock_waiters: 0,
+        direct_reads: args.direct_reads.then(|| DirectReads {
+            identity: identity.clone(),
+            timeout,
+            prefer_host: args.prefer_host.clone(),
+            rdma: rdma.clone(),
+        }),
+        direct_writes: args.direct_writes.then(|| DirectWrites {
+            identity,
+            timeout,
+            rdma,
+        }),
+        ..OpsConfig::default()
+    };
+    cfg.validate()?;
+    Ok(cfg)
+}
+
+fn bucket(args: &Args, ops_cfg: &OpsConfig, spec: &BucketSpec) -> Result<Bucket, String> {
     let mut cfg = ClientConfig::new(args.endpoint.clone());
     cfg.token = args
         .token_file
@@ -98,20 +199,7 @@ fn bucket(args: &Args, spec: &BucketSpec) -> Result<Bucket, String> {
     cfg.identity_pem = read_identity_files(&args.identity_file)?;
     cfg.retry_for = Duration::from_secs(args.retry_secs);
     let client = Client::new(cfg).map_err(|e| e.to_string())?;
-    let ops = Ops::new(
-        client,
-        spec.target(),
-        OpsConfig {
-            max_io_bytes: args.max_io_bytes,
-            // Under cache leases nothing this gateway caches is ever stale, whatever other
-            // gateways, NFS or FUSE clients change.
-            cache_leases: true,
-            // Readahead windows are not covered by leases; objects are read in large chunks.
-            readahead_bytes: 0,
-            lock_waiters: 0,
-            ..OpsConfig::default()
-        },
-    );
+    let ops = Ops::new(client, spec.target(), ops_cfg.clone());
     ops.getattr(atlas_native::ROOT_INO).map_err(|e| {
         format!(
             "bucket {}: filesystem {} is not reachable (errno {e})",
@@ -156,6 +244,23 @@ fn tls(args: &Args) -> Result<Option<TlsAcceptor>, String> {
     Ok(Some(TlsAcceptor::from(Arc::new(cfg))))
 }
 
+/// Says when direct reads or writes fell back to the leader since the last time: it works,
+/// but not the way it was configured to (see docs/NATIVE_S3.md).
+fn report_fallbacks(b: &Bucket, seen: &mut (u64, u64)) {
+    let (writes, write_fallbacks) = b.ops.direct_write_counts();
+    let reads = b.ops.direct_fallbacks();
+    if (reads, write_fallbacks) != *seen {
+        tracing::warn!(
+            bucket = %b.name,
+            read_fallbacks = reads - seen.0,
+            write_fallbacks = write_fallbacks - seen.1,
+            direct_writes_total = writes,
+            "direct data-node I/O fell back to the metadata leader"
+        );
+        *seen = (reads, write_fallbacks);
+    }
+}
+
 async fn run(args: Args) -> Result<(), String> {
     let specs: Vec<BucketSpec> = serde_json::from_slice(&read(&args.buckets_file, "buckets file")?)
         .map_err(|e| format!("buckets file: {e}"))?;
@@ -175,13 +280,14 @@ async fn run(args: Args) -> Result<(), String> {
     for c in creds {
         auth.register(c.access_key, c.secret_key.into());
     }
+    let ops_cfg = ops_config(&args)?;
     let buckets = {
-        let args = &args;
+        let (args, ops_cfg) = (&args, &ops_cfg);
         let specs = specs.clone();
         tokio::task::block_in_place(|| {
             specs
                 .iter()
-                .map(|s| bucket(args, s))
+                .map(|s| bucket(args, ops_cfg, s))
                 .collect::<Result<Vec<_>, _>>()
         })?
     };
@@ -202,14 +308,19 @@ async fn run(args: Args) -> Result<(), String> {
         listen = %args.listen,
         tls = acceptor.is_some(),
         buckets = specs.len(),
+        direct_reads = args.direct_reads,
+        direct_writes = args.direct_writes,
+        rdma = args.rdma,
         "serving S3"
     );
     let sweeper = {
         let buckets: Vec<_> = gateway.buckets().cloned().collect();
         tokio::spawn(async move {
+            let mut seen = vec![(0, 0); buckets.len()];
             loop {
                 tokio::time::sleep(LEFTOVER_RETRY).await;
-                for b in &buckets {
+                for (b, seen) in buckets.iter().zip(&mut seen) {
+                    report_fallbacks(b, seen);
                     let b = b.clone();
                     let _ = tokio::task::spawn_blocking(move || b.remove_leftovers()).await;
                 }
@@ -306,5 +417,87 @@ fn main() -> ExitCode {
             eprintln!("atlas-native-s3: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(extra: &[&str]) -> Args {
+        let mut v = vec![
+            "atlas-native-s3",
+            "--endpoint",
+            "http://x:1",
+            "--buckets-file",
+            "b",
+            "--credentials-file",
+            "c",
+        ];
+        v.extend_from_slice(extra);
+        Args::try_parse_from(v).unwrap()
+    }
+
+    #[test]
+    fn direct_paths_and_rdma_are_off_unless_asked_for() {
+        let cfg = ops_config(&args(&[])).unwrap();
+        assert!(cfg.direct_reads.is_none() && cfg.direct_writes.is_none());
+        let cfg = ops_config(&args(&["--direct-reads", "--direct-writes"])).unwrap();
+        let (r, w) = (cfg.direct_reads.unwrap(), cfg.direct_writes.unwrap());
+        assert!(r.rdma.is_none() && w.rdma.is_none());
+        assert!(r.identity.is_none() && w.identity.is_none());
+        assert_eq!(r.timeout, Duration::from_secs(10));
+    }
+
+    #[test]
+    fn rdma_needs_a_direct_path() {
+        let e = ops_config(&args(&["--rdma"])).unwrap_err();
+        assert!(e.contains("--direct-reads"), "{e}");
+    }
+
+    #[cfg(not(all(feature = "rdma", target_os = "linux")))]
+    #[test]
+    fn rdma_without_the_feature_says_so() {
+        let e = ops_config(&args(&["--direct-writes", "--rdma"])).unwrap_err();
+        assert!(e.contains("--features rdma"), "{e}");
+    }
+
+    #[test]
+    fn rdma_with_tls_to_the_data_nodes_is_refused_and_plaintext_data_nodes_are_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = rcgen::KeyPair::generate().unwrap();
+        let mut params = rcgen::CertificateParams::new(vec!["gateway".to_string()]).unwrap();
+        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let cert = params.self_signed(&key).unwrap();
+        let file = |name: &str, text: String| {
+            let p = dir.path().join(name);
+            std::fs::write(&p, text).unwrap();
+            p.to_str().unwrap().to_string()
+        };
+        let ca = file("ca.crt", cert.pem());
+        let id = file("id.pem", cert.pem() + &key.serialize_pem());
+        // The API's files serve the data nodes too, as for a mount; so do their own.
+        for (ca_flag, id_flag) in [
+            ("--ca-file", "--identity-file"),
+            ("--data-ca-file", "--data-identity-file"),
+        ] {
+            let tls = ["--direct-reads", ca_flag, &ca, id_flag, &id];
+            assert!(data_identity(&args(&tls)).unwrap().is_some());
+            let mut with_rdma = tls.to_vec();
+            with_rdma.push("--rdma");
+            let e = ops_config(&args(&with_rdma)).unwrap_err();
+            assert!(e.contains("plaintext") && e.contains("TLS"), "{e}");
+        }
+        let api_only = [
+            "--direct-reads",
+            "--ca-file",
+            &ca,
+            "--identity-file",
+            &id,
+            "--data-plaintext",
+        ];
+        assert!(data_identity(&args(&api_only)).unwrap().is_none());
+        let half = ["--direct-reads", "--data-ca-file", &ca];
+        assert!(data_identity(&args(&half)).unwrap_err().contains("both"));
     }
 }

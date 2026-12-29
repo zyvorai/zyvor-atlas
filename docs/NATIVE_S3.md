@@ -63,6 +63,102 @@ serve any request and the Deployment rolls like any stateless service. A bucket 
 the gateway can't use (a duplicate bucket, an unknown filesystem, a key granted a bucket that isn't
 configured) stops the new pod at startup, and the rollout keeps the old pods serving.
 
+## Direct reads and writes (off by default)
+
+By default every object byte passes through the metadata leader over HTTP. The gateway has the
+same two options as `atlas-native-mount` to move data between itself and the data nodes instead
+([`NATIVE_FS.md`](NATIVE_FS.md), "Direct writes"). **Neither has been measured through the
+gateway, and neither has run outside in-process tests, so there is no performance claim.**
+
+| Binary | Chart | |
+|---|---|---|
+| `--direct-reads` | `s3.directReads` | Object data is read from the data nodes and verified against the extent checksum. |
+| `--direct-writes` | `s3.directWrites` | Whole extents go to the data nodes under a write grant; the leader allocates and commits. |
+| `--rdma`, `--rdma-gid-index` | `s3.rdma` | RDMA for the two above (below). |
+| `--prefer-host` | none | Read full copies on this data-node host first. |
+| `--data-ca-file`, `--data-identity-file` | `s3.dataNodeTls.existingSecret` | mTLS to the data nodes, if it differs from the API's `--ca-file` and `--identity-file`, which are used otherwise, as by a mount. |
+| `--data-plaintext` | set by the chart without `tls.enabled` | No TLS to the data nodes even though the API uses mTLS. |
+| `--data-timeout-secs` (10) | none | How long a data-node connect or request may take before the leader is used. |
+
+```yaml
+grantKey:
+  enabled: true          # or existingSecret, with key `grant-key`
+s3:
+  directReads: true
+  directWrites: true
+  # with tls.enabled:
+  dataNodeTls:
+    existingSecret: atlas-s3-data-tls   # ca.crt, tls.crt, tls.key
+```
+
+What they need:
+
+- **A write-grant key** for direct writes (`grant_key_file` on every node; `grantKey` in the
+  chart, which refuses `s3.directWrites` without it). The gateway never holds the key. Enabling it
+  makes data nodes refuse unsigned writes, so while the pods roll, a leader that has no key yet
+  cannot write to a data node that has one: expect failed writes and do it in a maintenance window.
+- **Network access** from the gateway pods to every node pod on TCP 7481. The chart renders no
+  NetworkPolicy; if you have one, allow it.
+- **A client certificate signed by the cluster CA** when the data nodes use mTLS (`tls.enabled`).
+  Issue one for the gateways, with a name that is no node's id; don't hand them the nodes' Secret.
+
+**This widens what the gateway can reach.** Data nodes have no per-filesystem roles: whoever they
+accept can read any extent of any filesystem, whatever the gateway's scoped API token is limited
+to, and, without a grant key, overwrite any, retention-locked and snapshot data included. Enable a
+grant key even for direct reads alone.
+
+What goes direct:
+
+- Writes of whole extents of the filesystem's `extent_bytes`. The gateway hands the cluster 4 MiB
+  aligned pieces, so with an extent size that divides 4 MiB (the default) everything but an
+  object's last partial extent goes direct, for `PutObject`, parts, copies and multipart
+  completion. Smaller objects, and filesystems with extents over 4 MiB, use the leader. So do
+  clusters with compression or deduplication, and extents that are erasure coded.
+- Reads of any range. A part-extent range fetches and verifies the whole extent.
+
+What does not change: the temporary file and rename (no partial object is ever visible),
+`If-None-Match` and `If-Match`, retention locks, `Content-MD5` and request checksums, ETags
+(computed from the bytes the gateway received), quotas (the direct commit is refused, the leader
+path refuses it again, and the answer is `507 QuotaExceeded`) and the removal of the temporary
+file when a client disconnects.
+
+What does:
+
+- **No entropy sample.** Direct commits record write volume in the activity windows but sample no
+  data, so the ransomware assessment is blinder for everything written this way.
+- The extent checksum in a direct commit is computed by the gateway, not by the leader; scrub
+  checks the replicas against it.
+- Space appended on a data node by a direct write that is never committed (a refused quota, a
+  gateway that dies) is not reclaimed, as with a failed leader-side write.
+
+Fallback: any failure of a direct read or write (a data node down or unreachable, a refused or
+expired lease, a leader change, a checksum that does not match) is retried through the leader, so
+the request still succeeds if the leader path would. The gateway warns every 30 s while this
+happens (`direct data-node I/O fell back to the metadata leader`). There is no circuit breaker:
+where packets to the data nodes are silently dropped, requests pay `--data-timeout-secs` again and
+again, possibly more than once per extent, and clients may give up first. Fix the network or turn
+the options off.
+
+### RDMA
+
+`--rdma` asks each data-node connection to switch to RDMA and falls back to TCP per connection, as
+for a mount ([`NATIVE_FS.md`](NATIVE_FS.md), "RDMA to the data nodes"). **It has never run on RDMA
+hardware, and not at all through the gateway.** The gateway's API to S3 clients stays HTTP: this is
+not S3 over RDMA.
+
+- RDMA is plaintext: `--rdma` with TLS to the data nodes is refused at startup, and the chart
+  refuses `s3.rdma.enabled` with `tls.enabled`.
+- The gateway and the nodes must be built with `--features rdma` (Linux, libibverbs). The
+  published images are not; build your own, with `libibverbs1` and `ibverbs-providers` in the
+  runtime stage.
+- Nodes need `ATLAS_NATIVE_RDMA=1` (`node.rdma`).
+- Both ends need the RDMA device in the pod (usually a device plugin: request its resource in
+  `s3.resources` and `resources`) and usually a secondary network. The chart sets up neither.
+- **Locked memory.** Each connection pins about 1 MiB on each end. Kubernetes has no field for
+  `RLIMIT_MEMLOCK`, and adding `IPC_LOCK` does not help these non-root pods, so raise the limit in
+  the container runtime. Under a low limit the gateway keeps fewer RDMA connections and uses TCP
+  for the rest.
+
 ## Mapping
 
 | S3 | Filesystem |
@@ -251,7 +347,8 @@ with 501 and `x-amz-rdma-reply: 501`, and nothing is stored.
   `--domain`, and all passed ([AI_STORAGE_RECIPES.md](AI_STORAGE_RECIPES.md)). Not verified: the Helm chart's `s3.domains`,
   wildcard DNS, HTTPS, or an AWS SDK or CRT client in this mode.
 - Throughput is bounded by the gateway pod's cluster client: reads are fetched in 4 MiB chunks and
-  writes go through the client's write-back path, as for a FUSE mount.
+  writes go through the client's write-back path, as for a FUSE mount. Without the
+  [direct options](#direct-reads-and-writes-off-by-default) all of it passes through the leader.
 
 ## Verification
 
@@ -265,6 +362,13 @@ lost increment and racing multipart completions; retention locks against concurr
 behaviour against a cluster that refuses the compare-and-swap (through a proxy standing in for an
 older node, not an older binary); and tagging with its limits. The metadata capability gate and the
 retry of an applied rename are tested in `crates/atlas-native/tests/conditional_rename.rs`.
+
+With direct reads and writes on, the same in-process cluster checks that PUT and multipart objects
+read back the same directly and through the leader, with the same ETags; conditional writes,
+retention, a wrong `Content-MD5`, a quota and a disconnected upload; and fallback without a grant
+key and with the data nodes unreachable. These tests use plaintext data nodes; direct I/O over
+mTLS is covered by the client's tests, not through the gateway, and RDMA not through the gateway at
+all. The chart values are render-tested only (`scripts/helm-native-s3-direct-check.sh`).
 
 On 2026-11-28 `deploy/native/s3-conditional-check.sh` passed 43 of 43 checks with aws-cli 2.42.5 on the
 lab host: conditional puts and multipart completion, three rounds of 8 concurrent creates through two

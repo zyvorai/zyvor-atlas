@@ -91,6 +91,16 @@ secret: { secretName: {{ include "atlas-native.tokenSecret" $root }} }
 {{- end -}}
 {{- end -}}
 
+{{/* "true" when the nodes get a write-grant key (absent values mean off). */}}
+{{- define "atlas-native.grantKeyEnabled" -}}
+{{- $g := .Values.grantKey | default dict -}}
+{{- if or $g.enabled $g.existingSecret }}true{{ end -}}
+{{- end -}}
+
+{{- define "atlas-native.grantKeySecret" -}}
+{{- (.Values.grantKey | default dict).existingSecret | default (printf "%s-grant" (include "atlas-native.fullname" .)) -}}
+{{- end -}}
+
 {{- define "atlas-native.tlsSecret" -}}
 {{- if .Values.tls.certManager.enabled -}}
 {{- printf "%s-tls" (include "atlas-native.fullname" .) -}}
@@ -164,6 +174,9 @@ secret: { secretName: {{ include "atlas-native.tokenSecret" $root }} }
     "store_cache_bytes" (.Values.node.storeCacheBytes | int64)) -}}
 {{- if include "atlas-native.scopedEnabled" . -}}
 {{- $_ := set $cfg "api_tokens_file" "/etc/atlas-native/tokens/tokens.json" -}}
+{{- end -}}
+{{- if include "atlas-native.grantKeyEnabled" . -}}
+{{- $_ := set $cfg "grant_key_file" "/etc/atlas-native/grant/grant-key" -}}
 {{- end -}}
 {{- if .Values.tiering.enabled -}}
 {{- $t := .Values.tiering -}}

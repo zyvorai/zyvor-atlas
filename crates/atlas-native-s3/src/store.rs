@@ -281,6 +281,8 @@ pub struct Writer {
     tmp: Temporary,
     offset: u64,
     md5: Md5,
+    /// With direct writes: bytes short of the next [`CHUNK`] boundary, not yet written.
+    pending: Vec<u8>,
 }
 
 /// Temporary files still to be removed, as `(directory, name)`.
@@ -711,16 +713,46 @@ impl Bucket {
             },
             offset: 0,
             md5: Md5::new(),
+            pending: Vec::new(),
         })
     }
 
-    pub fn write(&self, w: &mut Writer, data: &[u8]) -> Result<(), StoreError> {
+    /// Appends `data` to the file.
+    ///
+    /// With direct writes on, the cluster is given whole [`CHUNK`]-aligned pieces whatever the
+    /// sizes of the calls (request bodies and multipart parts arrive in arbitrary ones): only
+    /// whole extents go to the data nodes directly, and a write-back run that straddles extent
+    /// boundaries would contain none. The rest follows when the file is completed.
+    pub fn write(&self, w: &mut Writer, mut data: &[u8]) -> Result<(), StoreError> {
         if data.is_empty() {
             return Ok(());
         }
-        self.ops.write(w.ino, w.offset, data).map_err(io)?;
         w.md5.update(data);
+        if self.ops.cfg.direct_writes.is_none() {
+            self.ops.write(w.ino, w.offset, data).map_err(io)?;
+            w.offset += data.len() as u64;
+            return Ok(());
+        }
         w.offset += data.len() as u64;
+        while !data.is_empty() {
+            let take = (CHUNK - w.pending.len()).min(data.len());
+            w.pending.extend_from_slice(&data[..take]);
+            data = &data[take..];
+            if w.pending.len() == CHUNK {
+                self.write_pending(w.ino, w.offset - data.len() as u64, &mut w.pending)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes `pending`, which ends at `end`, and empties it.
+    fn write_pending(&self, ino: u64, end: u64, pending: &mut Vec<u8>) -> Result<(), StoreError> {
+        if !pending.is_empty() {
+            self.ops
+                .write(ino, end - pending.len() as u64, pending)
+                .map_err(io)?;
+            pending.clear();
+        }
         Ok(())
     }
 
@@ -791,10 +823,15 @@ impl Bucket {
         publish: impl FnOnce(u64, &str, u64) -> Result<(), StoreError>,
     ) -> Result<Object, StoreError> {
         let Writer {
-            ino, mut tmp, md5, ..
+            ino,
+            mut tmp,
+            md5,
+            offset,
+            mut pending,
         } = w;
         let digest = md5.finalize();
         let result = (|| {
+            self.write_pending(ino, offset, &mut pending)?;
             self.ops.flush(ino).map_err(io)?;
             if expected_md5.is_some_and(|m| m != digest) {
                 return Err(StoreError::BadDigest);

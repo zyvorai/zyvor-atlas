@@ -20,7 +20,8 @@ use atlas_native::{
 };
 use atlas_native_fuse::{
     client::{Body, Client, ClientConfig, Retry},
-    ops::{Ops, OpsConfig},
+    direct_write::DirectWrites,
+    ops::{DirectReads, Ops, OpsConfig},
 };
 use atlas_native_s3::{
     service::{Gateway, Grant},
@@ -46,12 +47,24 @@ struct Cluster {
     _td: tempfile::TempDir,
     meta: Vec<NativeNode>,
     _data: Vec<NativeNode>,
+    /// The data nodes' addresses.
+    data_addrs: Vec<String>,
 }
 
 impl Cluster {
     fn start() -> Self {
+        Self::start_with(false)
+    }
+
+    /// Data nodes that refuse writes without a grant, and leaders that can lease them.
+    fn start_granted() -> Self {
+        Self::start_with(true)
+    }
+
+    fn start_with(grants: bool) -> Self {
         let td = tempfile::tempdir().unwrap();
         std::fs::write(td.path().join("token"), TOKEN).unwrap();
+        std::fs::write(td.path().join("grant"), "s3-test-grant-secret").unwrap();
         let data_l: Vec<(String, TcpListener)> =
             (1..=3).map(|i| (format!("d{i}"), bind())).collect();
         let meta_l: Vec<(String, TcpListener)> =
@@ -83,8 +96,9 @@ impl Cluster {
             data_node: None,
             metadata: None,
             max_request_bytes: 1 << 20,
-            grant_key_file: None,
+            grant_key_file: grants.then(|| root.join("grant")),
         };
+        let data_addrs = specs.iter().map(|s| s.addr.clone()).collect();
         let data = data_l
             .into_iter()
             .map(|(id, l)| {
@@ -150,6 +164,7 @@ impl Cluster {
             _td: td,
             meta,
             _data: data,
+            data_addrs,
         }
     }
 
@@ -1711,4 +1726,418 @@ fn uploads_asking_for_rdma_are_refused_and_store_nothing() {
     for key in ["new.bin", "dir", "marker"] {
         assert!(ops.lookup(ROOT_INO, key).is_err(), "{key} was created");
     }
+}
+
+// ---- Direct reads and writes (`--direct-reads`, `--direct-writes`) ----
+//
+// The cluster's extent size here is 64 KiB, so a 4 MiB run is 64 extents in four leases of 16.
+
+/// The settings the binary uses with both direct paths on.
+fn direct_cfg() -> OpsConfig {
+    OpsConfig {
+        max_io_bytes: 1 << 20,
+        cache_leases: true,
+        readahead_bytes: 0,
+        direct_reads: Some(DirectReads {
+            identity: None,
+            timeout: Duration::from_secs(5),
+            prefer_host: None,
+            rdma: None,
+        }),
+        direct_writes: Some(DirectWrites {
+            identity: None,
+            timeout: Duration::from_secs(5),
+            rdma: None,
+        }),
+        ..OpsConfig::default()
+    }
+}
+
+/// A gateway with both direct paths on serving `fs` through `client`, as `(bucket URL, gateway)`;
+/// the gateway gives the bucket's counters.
+fn direct_gateway(rt: &tokio::runtime::Runtime, client: Client, fs: &str) -> (String, Gateway) {
+    let bucket = Bucket {
+        name: fs.into(),
+        ops: Ops::new(client, fs, direct_cfg()),
+        read_only: false,
+        uid: 0,
+        gid: 0,
+        leftovers: Default::default(),
+    };
+    let gateway = Gateway::new(vec![bucket], None);
+    let addr = serve(rt, gateway.clone(), false);
+    (format!("http://{addr}/{fs}"), gateway)
+}
+
+/// `(leases written directly, write chunks that fell back, reads that fell back)`.
+fn direct_counts(g: &Gateway) -> (u64, u64, u64) {
+    let b = g.buckets().next().unwrap();
+    let (direct, fallbacks) = b.ops.direct_write_counts();
+    (direct, fallbacks, b.ops.direct_fallbacks())
+}
+
+/// The current Raft term: a lease lives in the leader's memory, so a write that an election
+/// cuts across rightly falls back.
+fn term(c: &Cluster) -> u64 {
+    c.client()
+        .json(Method::GET, "/v1/status", Body::Empty, Retry::Idempotent)
+        .unwrap()["metadata"]["term"]
+        .as_u64()
+        .unwrap()
+}
+
+/// The status, ETag and body of a `GET`.
+async fn get(http: &reqwest::Client, url: &str, range: Option<&str>) -> (u16, String, Vec<u8>) {
+    let mut req = http.get(url);
+    if let Some(r) = range {
+        req = req.header("range", r);
+    }
+    let r = req.send().await.unwrap();
+    let status = r.status().as_u16();
+    let etag = r
+        .headers()
+        .get("etag")
+        .map_or_else(String::new, |v| v.to_str().unwrap().to_string());
+    (status, etag, r.bytes().await.unwrap().to_vec())
+}
+
+/// Uploads `parts` as one object; returns the completion's answer.
+async fn multipart(http: &reqwest::Client, url: &str, parts: &[Vec<u8>]) -> (u16, String, String) {
+    let (s, _, xml) = send(http.post(format!("{url}?uploads"))).await;
+    assert_eq!(s, 200, "{xml}");
+    let id = tags(&xml, "UploadId").pop().unwrap();
+    let mut done = String::from("<CompleteMultipartUpload>");
+    for (i, part) in parts.iter().enumerate() {
+        let n = i + 1;
+        let req = http.put(format!("{url}?partNumber={n}&uploadId={id}"));
+        let (s, etag, text) = send(req.body(part.clone())).await;
+        assert_eq!(s, 200, "{text}");
+        done.push_str(&format!(
+            "<Part><PartNumber>{n}</PartNumber><ETag>{etag}</ETag></Part>"
+        ));
+    }
+    done.push_str("</CompleteMultipartUpload>");
+    send(http.post(format!("{url}?uploadId={id}")).body(done)).await
+}
+
+/// Bytes go to and from the data nodes directly, however the request bodies and parts are cut,
+/// and the objects, ETags and ranges are those a gateway without direct paths gives.
+#[test]
+fn direct_paths_store_and_serve_the_same_objects() {
+    // Judged on a run that kept one leader throughout.
+    for _ in 0..5 {
+        let c = Cluster::start_granted();
+        c.create_fs("fast");
+        let rt = runtime();
+        let (url, gateway) = direct_gateway(&rt, c.client(), "fast");
+        let plain = gateways(&c, &rt, "fast", 1).remove(0);
+        let http = reqwest::Client::new();
+        rt.block_on(conditions_available(&http, &plain));
+        let elected = term(&c);
+
+        // 9 MiB and a bit: two full 4 MiB runs and one of 1 MiB with a 123-byte tail.
+        let big = pattern((9 << 20) + 123, 3);
+        let parts = [
+            pattern(5 << 20, 4),
+            pattern(5 << 20, 5),
+            pattern(1 << 20, 6),
+        ];
+        let whole = parts.concat();
+        let (put, mp) = rt.block_on(async {
+            let (s, etag, text) = send(http.put(format!("{url}/big")).body(big.clone())).await;
+            assert_eq!(s, 200, "{text}");
+            let after_put = direct_counts(&gateway);
+            let done = multipart(&http, &format!("{url}/mp"), &parts).await;
+            assert!(completed(&done), "{done:?}");
+            let after_multipart = direct_counts(&gateway);
+
+            let (s, got_etag, body) = get(&http, &format!("{url}/big"), None).await;
+            assert!((s, &got_etag) == (200, &etag) && body == big);
+            // A range that starts and ends inside extents.
+            let (s, _, body) = get(&http, &format!("{url}/big"), Some("bytes=65000-4300000")).await;
+            assert!(s == 206 && body == big[65000..=4_300_000]);
+            assert!(get(&http, &format!("{url}/mp"), None).await.2 == whole);
+
+            // Through the leader, the same objects and ETags.
+            for (key, want) in [("big", &big), ("mp", &whole)] {
+                let direct = get(&http, &format!("{url}/{key}"), None).await;
+                let leader = get(&http, &format!("{plain}/{key}"), None).await;
+                assert_eq!(direct.1, leader.1, "{key}");
+                assert!(leader.2 == *want, "{key}");
+            }
+            // And the ETag is the one the same bytes get without direct writes.
+            let (_, same, _) = send(http.put(format!("{plain}/copy")).body(big.clone())).await;
+            assert_eq!(same, etag);
+            (after_put, after_multipart)
+        });
+        let end = direct_counts(&gateway);
+        if (end.1 > 0 || end.2 > 0) && term(&c) != elected {
+            continue;
+        }
+        // Two full runs of four leases, one of one lease: the body was re-cut at extent
+        // boundaries.
+        assert_eq!(put, (9, 0, 0), "after the PUT");
+        // Parts: 4 MiB (4 leases) and 1 MiB (1) twice, then 1 MiB (1). The completed copy
+        // of 11 MiB: 4 + 4 + 3, whatever the part boundaries.
+        assert_eq!(mp.0 - put.0, 11 + 11, "after the multipart upload");
+        assert_eq!((end.1, end.2), (0, 0), "nothing fell back");
+        no_temporary_files(&c.ops("fast"));
+        return;
+    }
+    panic!("every run fell back and saw an election");
+}
+
+/// Conditions, retention, digests and quotas are decided as before: they act on the temporary
+/// file and the rename, whichever way the bytes reached the file.
+#[test]
+fn direct_writes_keep_conditions_retention_digests_and_quotas() {
+    let c = Cluster::start_granted();
+    c.create_fs("rules");
+    let rt = runtime();
+    let (url, gateway) = direct_gateway(&rt, c.client(), "rules");
+    let (other, _other) = direct_gateway(&rt, c.client(), "rules");
+    let http = reqwest::Client::new();
+    rt.block_on(conditions_available(&http, &url));
+
+    rt.block_on(async {
+        // Of two concurrent creates through two gateways, exactly one wins, whole.
+        let bodies = [pattern(5 << 20, 1), pattern(5 << 20, 2)];
+        let put = |gw: &str, body: &[u8]| {
+            let req = http.put(format!("{gw}/once")).header("if-none-match", "*");
+            status(req.body(body.to_vec()))
+        };
+        let (a, b) = tokio::join!(put(&url, &bodies[0]), put(&other, &bodies[1]));
+        assert!((a, b) == (200, 412) || (a, b) == (412, 200), "{a} {b}");
+        let (_, etag, stored) = get(&http, &format!("{url}/once"), None).await;
+        assert!(stored == bodies[usize::from(a != 200)]);
+
+        // If-Match: a wrong ETag changes nothing, the right one replaces.
+        let next = pattern(5 << 20, 7);
+        let replace = |tag: &str| {
+            let req = http.put(format!("{url}/once")).header("if-match", tag);
+            status(req.body(next.clone()))
+        };
+        assert_eq!(replace("\"00000000000000000000000000000000\"").await, 412);
+        assert!(get(&http, &format!("{url}/once"), None).await.2 == stored);
+        assert_eq!(replace(&etag).await, 200);
+        assert!(get(&http, &format!("{url}/once"), None).await.2 == next);
+
+        // A locked object is not replaced, by a PUT or by a multipart upload.
+        let lock = http
+            .put(format!("{url}/once?retention"))
+            .body(locked_for_an_hour());
+        assert_eq!(status(lock).await, 200);
+        let over = http.put(format!("{url}/once")).body(pattern(5 << 20, 8));
+        assert_eq!(status(over).await, 403);
+        let part = [pattern(5 << 20, 9)];
+        let done = multipart(&http, &format!("{url}/once"), &part).await;
+        assert!(!completed(&done), "{done:?}");
+        assert!(get(&http, &format!("{url}/once"), None).await.2 == next);
+
+        // A body that does not match its Content-MD5 is not published.
+        let bad = http
+            .put(format!("{url}/digest"))
+            .header("content-md5", "AAAAAAAAAAAAAAAAAAAAAA==")
+            .body(pattern(5 << 20, 10));
+        assert_eq!(status(bad).await, 400);
+        assert_eq!(status(http.head(format!("{url}/digest"))).await, 404);
+    });
+    assert!(
+        direct_counts(&gateway).0 > 0,
+        "nothing was written directly"
+    );
+
+    // A quota is refused at the direct commit, and again by the leader it falls back to.
+    c.client()
+        .json(
+            Method::PUT,
+            "/v1/fs/rules/quota",
+            Body::Json(json!({ "max_bytes": 16 << 20 })),
+            Retry::Idempotent,
+        )
+        .unwrap();
+    rt.block_on(async {
+        let big = http
+            .put(format!("{url}/too-big"))
+            .body(pattern(20 << 20, 11));
+        let (s, _, text) = send(big).await;
+        assert_eq!(s, 507, "{text}");
+        assert!(text.contains("<Code>QuotaExceeded</Code>"), "{text}");
+        assert_eq!(status(http.head(format!("{url}/too-big"))).await, 404);
+    });
+    no_temporary_files(&c.ops("rules"));
+}
+
+/// A client that goes away part-way through its body leaves no object and no temporary file,
+/// though extents of it were already committed directly.
+#[test]
+fn a_disconnected_direct_upload_leaves_nothing() {
+    use std::io::Write;
+    let c = Cluster::start_granted();
+    c.create_fs("gone");
+    let rt = runtime();
+    let (url, gateway) = direct_gateway(&rt, c.client(), "gone");
+    let addr = url
+        .trim_start_matches("http://")
+        .split('/')
+        .next()
+        .unwrap()
+        .to_string();
+    let mut socket = std::net::TcpStream::connect(&addr).unwrap();
+    write!(
+        socket,
+        "PUT /gone/half HTTP/1.1\r\nHost: {addr}\r\nContent-Length: {}\r\n\r\n",
+        12 << 20
+    )
+    .unwrap();
+    socket.write_all(&pattern(9 << 20, 12)).unwrap();
+    let wait = |what: &str, done: &dyn Fn() -> bool| {
+        for _ in 0..600 {
+            if done() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("{what}");
+    };
+    wait("no extent was written", &|| {
+        let (direct, fallbacks, _) = direct_counts(&gateway);
+        direct + fallbacks >= 4
+    });
+    drop(socket);
+    let ops = c.ops("gone");
+    let bucket = gateway.buckets().next().unwrap().clone();
+    wait("the temporary file stayed", &|| {
+        bucket.remove_leftovers();
+        ops.readdir(ROOT_INO).unwrap().is_empty()
+    });
+    let http = reqwest::Client::new();
+    assert_eq!(rt.block_on(status(http.head(format!("{url}/half")))), 404);
+}
+
+/// Without a grant key the cluster refuses every lease: writes go through the leader, and
+/// direct reads still work.
+#[test]
+fn direct_writes_fall_back_when_the_cluster_cannot_grant() {
+    let c = Cluster::start();
+    c.create_fs("nokey");
+    let rt = runtime();
+    let (url, gateway) = direct_gateway(&rt, c.client(), "nokey");
+    let http = reqwest::Client::new();
+    let want = pattern(9 << 20, 13);
+    rt.block_on(async {
+        let put = http.put(format!("{url}/o")).body(want.clone());
+        assert_eq!(status(put).await, 200);
+        assert!(get(&http, &format!("{url}/o"), None).await.2 == want);
+    });
+    let (direct, write_fallbacks, read_fallbacks) = direct_counts(&gateway);
+    assert_eq!(direct, 0);
+    assert!(write_fallbacks > 0);
+    assert_eq!(read_fallbacks, 0);
+}
+
+/// Forwards to one metadata node, replacing every data node's address in its answers with one
+/// that refuses connections: what a gateway kept from the data nodes by a network policy sees.
+fn hiding_proxy(upstream: SocketAddr, data: Vec<String>, dead: String) -> String {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpStream;
+    fn relay(
+        mut client: TcpStream,
+        upstream: SocketAddr,
+        data: &[String],
+        dead: &str,
+    ) -> std::io::Result<()> {
+        let mut reader = BufReader::new(client.try_clone()?);
+        let (mut head, mut len) = (String::new(), 0usize);
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line)? == 0 {
+                return Ok(());
+            }
+            if line == "\r\n" {
+                break;
+            }
+            let lower = line.to_ascii_lowercase();
+            if let Some(v) = lower.strip_prefix("content-length:") {
+                len = v.trim().parse().unwrap();
+            }
+            if !lower.starts_with("connection:") {
+                head.push_str(&line);
+            }
+        }
+        let mut body = vec![0; len];
+        reader.read_exact(&mut body)?;
+        let asks_for_targets = head
+            .lines()
+            .next()
+            .is_some_and(|l| l.contains("/layout") || l.contains("/direct-write"));
+        let mut node = TcpStream::connect(upstream)?;
+        write!(node, "{head}Connection: close\r\n\r\n")?;
+        node.write_all(&body)?;
+        if !asks_for_targets {
+            std::io::copy(&mut node, &mut client)?;
+            return Ok(());
+        }
+        let mut answer = Vec::new();
+        node.read_to_end(&mut answer)?;
+        let answer = String::from_utf8_lossy(&answer);
+        let Some((head, body)) = answer.split_once("\r\n\r\n") else {
+            return Ok(());
+        };
+        let mut body = body.to_string();
+        for addr in data {
+            body = body.replace(addr.as_str(), dead);
+        }
+        let head: String = head
+            .lines()
+            .filter(|l| {
+                let l = l.to_ascii_lowercase();
+                !l.starts_with("content-length:") && !l.starts_with("connection:")
+            })
+            .map(|l| format!("{l}\r\n"))
+            .collect();
+        write!(
+            client,
+            "{head}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+    let listener = bind();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for conn in listener.incoming().flatten() {
+            let (data, dead) = (data.clone(), dead.clone());
+            std::thread::spawn(move || relay(conn, upstream, &data, &dead));
+        }
+    });
+    format!("http://{addr}")
+}
+
+/// A gateway that cannot reach the data nodes still writes and reads, through the leader.
+#[test]
+fn unreachable_data_nodes_fall_back_to_the_leader() {
+    let c = Cluster::start_granted();
+    c.create_fs("cut");
+    let rt = runtime();
+    let dead = bind().local_addr().unwrap().to_string();
+    let mut cfg = ClientConfig::new(
+        c.meta
+            .iter()
+            .map(|n| hiding_proxy(n.http_addr(), c.data_addrs.clone(), dead.clone()))
+            .collect(),
+    );
+    cfg.token = Some(TOKEN.into());
+    cfg.retry_for = Duration::from_secs(20);
+    let (url, gateway) = direct_gateway(&rt, Client::new(cfg).unwrap(), "cut");
+    let http = reqwest::Client::new();
+    let want = pattern((5 << 20) + 9, 14);
+    rt.block_on(async {
+        let put = http.put(format!("{url}/o")).body(want.clone());
+        assert_eq!(status(put).await, 200);
+        assert!(get(&http, &format!("{url}/o"), None).await.2 == want);
+    });
+    let (direct, write_fallbacks, read_fallbacks) = direct_counts(&gateway);
+    assert_eq!(direct, 0);
+    assert!(write_fallbacks > 0 && read_fallbacks > 0);
+    no_temporary_files(&c.ops("cut"));
 }

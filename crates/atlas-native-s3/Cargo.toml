@@ -11,6 +11,11 @@ authors.workspace = true
 name = "atlas-native-s3"
 path = "src/bin/atlas-native-s3.rs"
 
+[features]
+# RDMA transport to the data nodes for direct reads and writes (Linux, needs libibverbs); see
+# `docs/NATIVE_S3.md`. Without it `--rdma` is a configuration error.
+rdma = ["atlas-native-fuse/rdma"]
+
 [dependencies]
 atlas-native.workspace = true
 atlas-native-fuse = { path = "../atlas-native-fuse" }
@@ -34,5 +39,6 @@ uuid.workspace = true
 
 [dev-dependencies]
 atlas-driver-rgw.workspace = true
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
 reqwest.workspace = true
 tempfile.workspace = true

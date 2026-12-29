@@ -14,6 +14,26 @@
 {{- if include "atlas-native.httpClientAuth" . }}
 {{- $clientSecret = include "atlas-native.httpClientSecret" . }}
 {{- end }}
+{{- $rdma := .Values.s3.rdma | default dict }}
+{{- $direct := or .Values.s3.directReads .Values.s3.directWrites }}
+{{- if and .Values.s3.directWrites (not (include "atlas-native.grantKeyEnabled" .)) }}
+{{- fail "s3.directWrites needs grantKey.enabled or grantKey.existingSecret: without a write-grant key the cluster refuses every direct write" }}
+{{- end }}
+{{- if $rdma.enabled }}
+{{- if not $direct }}
+{{- fail "s3.rdma.enabled needs s3.directReads or s3.directWrites" }}
+{{- end }}
+{{- if .Values.tls.enabled }}
+{{- fail "s3.rdma.enabled cannot be combined with tls.enabled: RDMA is plaintext" }}
+{{- end }}
+{{- if not .Values.node.rdma }}
+{{- fail "s3.rdma.enabled needs node.rdma, or no node offers RDMA" }}
+{{- end }}
+{{- end }}
+{{- $dataTlsSecret := "" }}
+{{- if and $direct .Values.tls.enabled }}
+{{- $dataTlsSecret = required "s3.directReads and s3.directWrites with tls.enabled need s3.dataNodeTls.existingSecret (ca.crt, tls.crt, tls.key signed by the cluster CA)" (.Values.s3.dataNodeTls | default dict).existingSecret }}
+{{- end }}
 {{- $full := include "atlas-native.fullname" . }}
 {{- $scheme := ternary "https" "http" .Values.httpTls.enabled }}
 {{- $endpoints := list }}
@@ -115,6 +135,24 @@ spec:
             - --tls-cert=/etc/atlas-native-s3/tls/tls.crt
             - --tls-key=/etc/atlas-native-s3/tls/tls.key
             {{- end }}
+            {{- if .Values.s3.directReads }}
+            - --direct-reads
+            {{- end }}
+            {{- if .Values.s3.directWrites }}
+            - --direct-writes
+            {{- end }}
+            {{- if $rdma.enabled }}
+            - --rdma
+            - --rdma-gid-index={{ $rdma.gidIndex | default 1 }}
+            {{- end }}
+            {{- if $dataTlsSecret }}
+            - --data-ca-file=/etc/atlas-native-s3/data-tls/ca.crt
+            - --data-identity-file=/etc/atlas-native-s3/data-tls/tls.crt
+            - --data-identity-file=/etc/atlas-native-s3/data-tls/tls.key
+            {{- else if $direct }}
+            # The data nodes don't use TLS, whatever the HTTP API does.
+            - --data-plaintext
+            {{- end }}
             {{- range .Values.s3.domains }}
             - --domain={{ . }}
             {{- end }}
@@ -139,6 +177,9 @@ spec:
             {{- end }}
             {{- if $tlsSecret }}
             - { name: tls, mountPath: /etc/atlas-native-s3/tls, readOnly: true }
+            {{- end }}
+            {{- if $dataTlsSecret }}
+            - { name: data-tls, mountPath: /etc/atlas-native-s3/data-tls, readOnly: true }
             {{- end }}
           resources: {{- toYaml .Values.s3.resources | nindent 12 }}
       volumes:
@@ -167,6 +208,12 @@ spec:
           secret:
             secretName: {{ $tlsSecret }}
             items: [{ key: tls.crt, path: tls.crt }, { key: tls.key, path: tls.key }]
+        {{- end }}
+        {{- if $dataTlsSecret }}
+        - name: data-tls
+          secret:
+            secretName: {{ $dataTlsSecret }}
+            items: [{ key: ca.crt, path: ca.crt }, { key: tls.crt, path: tls.crt }, { key: tls.key, path: tls.key }]
         {{- end }}
 ---
 apiVersion: v1

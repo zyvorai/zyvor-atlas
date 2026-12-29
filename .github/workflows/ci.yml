@@ -51,6 +51,8 @@ jobs:
         run: ./scripts/check-license-headers.sh
       - name: Helm production profile renders and refuses unsafe values
         run: ./scripts/check-helm-production.sh
+      - name: atlas-native chart, S3 gateway direct reads and writes
+        run: ./scripts/helm-native-s3-direct-check.sh
       - name: Migrations parity (migrations/ vs migrations-postgres/)
         run: ./scripts/check-migrations-parity.sh
       - name: Migrations are immutable once committed (sqlx checksums)
@@ -117,9 +119,7 @@ jobs:
 
   # Code behind Linux-only cargo features, which no other job compiles: the FUSE kernel adapter
   # (without it atlas-native-mount cannot mount), the io_uring device backend, the ublk server,
-  # and the eBPF programs and their loader. Not `rdma`: the bindings ibverbs-sys generates do
-  # not compile with this runner's clang and libibverbs (`make native-features` checks it where
-  # they do).
+  # and the eBPF programs and their loader. `rdma` has a job of its own below.
   linux-features:
     runs-on: ubuntu-latest
     steps:
@@ -163,6 +163,26 @@ jobs:
         run: |
           cargo clippy --locked -p atlas-io --features bpf --all-targets -- -D warnings
           cargo test --locked -p atlas-io --features bpf
+
+  # The `rdma` feature of the native node, the mount and the S3 gateway. No RDMA device: the
+  # transport is tested over a fake, and the tests that need real verbs stay ignored.
+  # ibverbs-sys compiles the rdma-core headers it vendors (cmake, libnl) and links libibverbs.
+  rdma-feature:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@ce678459e9fc7500d337468f904b95f1b5c10b5e # 1.98.1
+        with:
+          components: clippy
+      - name: Install system packages
+        run: sudo apt-get -o DPkg::Lock::Timeout=600 update && sudo apt-get -o DPkg::Lock::Timeout=600 install -y protobuf-compiler cmake clang libclang-dev libibverbs-dev libnl-3-dev libnl-route-3-dev pkg-config
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: rdma
+      - name: Clippy, with --features rdma
+        run: cargo clippy --locked -p atlas-native -p atlas-native-fuse -p atlas-native-s3 --features atlas-native/rdma,atlas-native-fuse/rdma,atlas-native-s3/rdma --all-targets -- -D warnings
+      - name: RDMA tests
+        run: cargo test --locked -p atlas-native -p atlas-native-fuse -p atlas-native-s3 --features atlas-native/rdma,atlas-native-fuse/rdma,atlas-native-s3/rdma rdma
 
   # Runs the full atlas-gateway integration suite (~200 tests, unchanged from build-test's run —
   # see crates/atlas-gateway/tests/common/mod.rs) a second time against a real Postgres instead of

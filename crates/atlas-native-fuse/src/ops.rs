@@ -197,6 +197,40 @@ impl OpsConfig {
     }
 }
 
+/// The settings behind a client's `--rdma` flag (`None` without it), or why they cannot be
+/// had. `direct` is whether direct reads or writes are on, `tls_identity` whether the
+/// data-node connections would use TLS. Pure apart from asking whether this build carries the
+/// verbs transport, so the refusals are tested on any OS.
+pub fn rdma_config(
+    rdma: bool,
+    direct: bool,
+    tls_identity: bool,
+    gid_index: u32,
+) -> Result<Option<RdmaConfig>, String> {
+    if !rdma {
+        return Ok(None);
+    }
+    if !direct {
+        return Err("--rdma only applies with --direct-reads and/or --direct-writes".into());
+    }
+    if tls_identity {
+        return Err(
+            "--rdma cannot be combined with a client certificate for the data nodes (a CA file \
+             and an identity file): RDMA is plaintext, so it would silently drop the TLS to the \
+             data nodes"
+                .into(),
+        );
+    }
+    let transport = atlas_native::rdma_link::verbs_transport().ok_or(
+        "--rdma needs a build with `--features rdma` on Linux (libibverbs); this build has none",
+    )?;
+    // Memlock warnings and ENOMEM explanations reach the log once each.
+    let cfg = RdmaConfig::new(transport, gid_index)
+        .with_diagnostic_sink(|m| tracing::warn!(target: "atlas_native_fuse::rdma", "{m}"));
+    cfg.warn_if_memlock_low();
+    Ok(Some(cfg))
+}
+
 impl Default for OpsConfig {
     fn default() -> Self {
         Self {
