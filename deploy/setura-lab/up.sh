@@ -11,7 +11,7 @@
 #   --if-missing  do nothing when the cluster already has a Setura controller (a GatewayClass whose
 #                 controller is zyvor.dev/setura-gateway); used by deploy-remote.sh so re-runs never touch it.
 set -euo pipefail
-IMAGE="${SETURA_IMAGE:-ghcr.io/zyvorai/zyvor-setura-gateway:0.7.0}"
+IMAGE="${SETURA_IMAGE:-ghcr.io/zyvorai/zyvor-setura-gateway:0.10.0}"
 GATEWAY_API_VERSION="${GATEWAY_API_VERSION:-v1.4.0}"
 if [[ -r "$HOME/.kube/config" ]]; then export KUBECONFIG="${KUBECONFIG:-$HOME/.kube/config}"; fi
 DRY=0
@@ -33,6 +33,16 @@ if [[ "$IF_MISSING" == "1" ]] && \
    kubectl get gatewayclass -o jsonpath='{.items[*].spec.controllerName}' 2>/dev/null | grep -q 'zyvor.dev/setura-gateway'; then
   echo "==> Setura already installed in this cluster, leaving it as is"
   exit 0
+fi
+
+# The CLI writes the manifests (RBAC and controller flags) that the image runs with, so an older CLI
+# must not install the default, newer image.
+if [[ -z "${SETURA_IMAGE:-}" ]]; then
+  CLI_VERSION="$(setura version 2>/dev/null | awk '{print $2; exit}')"
+  if [[ "${CLI_VERSION#v}" != "${IMAGE##*:}" ]]; then
+    echo "setura CLI ${CLI_VERSION:-unknown} does not match ${IMAGE}; install setura ${IMAGE##*:} or set SETURA_IMAGE" >&2
+    exit 1
+  fi
 fi
 
 if ! kubectl get crd gateways.gateway.networking.k8s.io >/dev/null 2>&1; then

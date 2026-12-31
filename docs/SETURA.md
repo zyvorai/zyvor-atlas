@@ -16,7 +16,7 @@ target host, which installs Setura only when the cluster has no Setura controlle
 `setura` CLI on PATH. Pass `--no-gateway` to skip the step, and `--rollback` never runs it. By hand:
 
 ```bash
-deploy/setura-lab/up.sh               # Setura 0.7.0 + the `setura` GatewayClass (additive)
+deploy/setura-lab/up.sh               # Setura 0.10.0 + the `setura` GatewayClass (additive)
 deploy/setura-lab/up.sh --if-missing  # same, but a no-op when Setura is already there
 deploy/setura-lab/up.sh --dry-run     # print the manifests only
 ```
@@ -24,11 +24,15 @@ deploy/setura-lab/up.sh --dry-run     # print the manifests only
 which is the same as:
 
 ```bash
-setura gateway install --image ghcr.io/zyvorai/zyvor-setura-gateway:0.7.0 --namespace setura-system | kubectl apply -f -
+setura gateway install --image ghcr.io/zyvorai/zyvor-setura-gateway:0.10.0 --namespace setura-system | kubectl apply -f -
 ```
 
 This creates the `setura-system` namespace and one controller Deployment (plus the standard Gateway API
 CRDs when the cluster has none). Existing Ingress objects and workloads are untouched.
+
+Use the `setura` CLI of the same version as the image (0.10.0). `--if-missing` never upgrades an
+existing controller: to move one off 0.9.1 or older, which can keep accepting a rotated-out credential,
+read the Setura 0.10.0 release notes and run `deploy/setura-lab/up.sh` without the flag.
 
 ## Enable it in the chart
 
