@@ -8,6 +8,7 @@
 pub(crate) mod ai;
 mod app_hooks;
 mod app_recovery;
+mod ask;
 pub(crate) mod backends;
 mod ceph_devices;
 pub(crate) mod ceph_nvme;
@@ -103,6 +104,7 @@ pub fn router(state: AppState) -> Router {
         .route("/owners/{id}/workflows", get(list_owner_workflows))
         .route("/owners/{id}/workflow", post(owner_workflow))
         .route("/ai/anomalies", get(ai_anomalies))
+        .route("/ai/ask", post(ask::ai_ask))
         .route(
             "/ai/ransomware/assess",
             post(ransomware::ai_ransomware_assess),

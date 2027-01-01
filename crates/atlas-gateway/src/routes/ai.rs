@@ -21,7 +21,7 @@ use sqlx::Row;
 
 use crate::{auth::Actor, state::AppState};
 
-const MAX_QUESTION_CHARS: usize = 512;
+pub(super) const MAX_QUESTION_CHARS: usize = 512;
 const MAX_ALERTS: usize = 20;
 const MAX_MODEL_SUMMARY_CHARS: usize = 2_000;
 const MAX_TELEMETRY_AGE_MINUTES: i64 = 15;
@@ -1106,7 +1106,7 @@ pub(crate) async fn compute_what_if(
 /// shared infrastructure (clusters, pools, OSDs, the job-failure rollup); those name clusters and
 /// describe the platform, so a tenant-confined caller's advisor and incidents keep only the alerts
 /// about resources it owns.
-async fn own_open_alerts(
+pub(super) async fn own_open_alerts(
     pool: &sqlx::AnyPool,
     tenant: Option<&str>,
 ) -> AppResult<Vec<AlertRecord>> {
@@ -1123,7 +1123,10 @@ async fn own_open_alerts(
 }
 
 /// Jobs that failed in the last 15 minutes; a tenant-confined caller counts only its own tenant's.
-async fn recent_failed_jobs(pool: &sqlx::AnyPool, tenant: Option<&str>) -> AppResult<i64> {
+pub(super) async fn recent_failed_jobs(
+    pool: &sqlx::AnyPool,
+    tenant: Option<&str>,
+) -> AppResult<i64> {
     let since = atlas_inventory::now_rfc3339(chrono::Utc::now() - chrono::Duration::minutes(15));
     let row = sqlx::query(
         "SELECT COUNT(*) AS n FROM storage_jobs
@@ -2281,15 +2284,15 @@ fn parse_io_risk(body: &[u8]) -> IoRiskView {
     }
 }
 
-struct ProviderConfig {
+pub(super) struct ProviderConfig {
     base_url: String,
     api_key: Option<String>,
-    model: String,
+    pub(super) model: String,
     timeout: Duration,
 }
 
 impl ProviderConfig {
-    fn from_env() -> Option<Self> {
+    pub(super) fn from_env() -> Option<Self> {
         let base_url = std::env::var("ATLAS_AI_BASE_URL")
             .ok()?
             .trim()
@@ -2316,7 +2319,7 @@ impl ProviderConfig {
 
     /// One chat-completions call: HTTPS-enforced (HTTP only for localhost), `context` serialised as the
     /// user message, `system` carrying the untrusted-data contract. Output is trimmed and bounded.
-    async fn chat_complete(
+    pub(super) async fn chat_complete(
         &self,
         system: &str,
         max_tokens: u32,
@@ -2339,6 +2342,8 @@ impl ProviderConfig {
         });
         let client = reqwest::Client::builder()
             .timeout(self.timeout)
+            // A redirect could re-post the context to a URL the HTTPS check above never saw.
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| e.to_string())?;
         let mut request = client.post(url).json(&body);

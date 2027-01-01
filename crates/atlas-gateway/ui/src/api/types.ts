@@ -136,6 +136,23 @@ export interface AlertRecord {
   silenced_until?: string | null;
 }
 
+export interface AskResponse {
+  answer: string;
+  model: string;
+  generated_at: string;
+  scope: "platform" | "tenant";
+  sent: {
+    volumes: number;
+    volumes_total: number;
+    clusters: number;
+    pools: number;
+    osds: number;
+    alerts: number;
+    gpus: number;
+  };
+  can_execute: boolean;
+}
+
 export type AdvisorMode = "local" | "auto" | "llm";
 
 export interface AdvisorAction {

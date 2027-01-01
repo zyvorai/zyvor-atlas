@@ -18,6 +18,7 @@ import { navCrumbs } from "../nav/routes";
 import { EmptyState } from "../graphics";
 import { Badge, Button } from "../ui/kit";
 import { DashboardHero } from "../ui/templates/DashboardHero";
+import AskAtlas from "./AskAtlas";
 import "./OpsAdvisor.css";
 
 const PROMPTS = [
@@ -157,6 +158,8 @@ export default function OpsAdvisor() {
         ) : undefined
       }
     >
+      <AskAtlas />
+
       <form className="at-panel" onSubmit={analyze}>
         <div className="at-panel-bar">
           <BrainCircuit size={16} aria-hidden />

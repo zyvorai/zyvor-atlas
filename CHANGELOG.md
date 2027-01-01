@@ -9,6 +9,14 @@ before `0.2.0` were not tracked here — see `git log` for that history.
 
 ## [Unreleased]
 
+### Added (ask your data)
+
+- `POST /ai/ask` and an **Ask your data** panel on the Ops Advisor page: plain-language questions answered over
+  volumes, clusters, pools, OSDs, alerts and GPU telemetry by the configured OpenAI-compatible provider. Read-only,
+  operator role, tenant-confined, and off unless `ATLAS_AI_ASK_ENABLED` and `ATLAS_AI_BASE_URL`/`ATLAS_AI_MODEL`
+  are set. Tested against a mock endpoint only. See `docs/AI_ADVISOR.md`.
+- Calls to the AI provider no longer follow HTTP redirects.
+
 ### Added (native S3: SSE-S3 keys in HashiCorp Vault Transit)
 
 - `--sse-s3-vault-address`, `-key`, `-token-file`, `-ca-file` and `-mount` (chart: `s3.sse.s3.vault`), off by default,
