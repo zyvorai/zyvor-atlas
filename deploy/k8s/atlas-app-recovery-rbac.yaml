@@ -1,4 +1,4 @@
-# Copyright (c) 2026 ZyvorAI Labs Private Limited.
+# Copyright (c) 2027 ZyvorAI Labs Private Limited.
 # SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 # Optional: application recovery points (docs/APPLICATION_RECOVERY.md) for the plain manifests.
 # Apply on top of atlas-gateway.yaml / atlas-gateway-ceph.yaml. It lets the gateway create

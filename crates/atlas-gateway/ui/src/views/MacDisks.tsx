@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 // External-disk lifecycle for Macs (docs/MACOS.md): erase, add a volume, resize a container, eject,
 // on the Mac the gateway runs on or on a fleet Mac through its agent. The server refuses internal

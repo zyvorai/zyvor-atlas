@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! Cross-replica rate-limit sync (day-2 HA governance). Backs
 //! `crates/atlas-gateway/src/state.rs::RateLimiter`'s periodic background sync — see

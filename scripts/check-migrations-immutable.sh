@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Copyright (c) 2026 ZyvorAI Labs Private Limited.
+# Copyright (c) 2027 ZyvorAI Labs Private Limited.
 # SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 # Fail if a change modifies, renames or deletes a migration file that already existed at BASE.
 # sqlx records a checksum of every applied migration, so editing one — even a comment or a license

@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! Per-Mac agent. Fake mode (recorded fixtures) is the default so nothing touches a real disk
 //! unless `--mode real`. A non-loopback bind requires a token and TLS.

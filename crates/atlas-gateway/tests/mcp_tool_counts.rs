@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! How many MCP tools a session lists for each configuration gate, so the number quoted in the docs
 //! (`docs/STATUS.md`, `docs/ROADMAP.md`, the website) is the real one. Own test

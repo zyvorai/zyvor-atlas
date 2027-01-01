@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! SSO logins in progress (`migrations/0052_oidc_pending_logins.sql`), stored in the database so the
 //! callback may reach any replica that shares it. A login is taken at most once and only before it

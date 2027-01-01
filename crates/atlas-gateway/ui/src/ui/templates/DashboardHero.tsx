@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 // Dashboard page: header, then a sequence of `.at-mod` module blocks (an optional headline over
 // free-form content). `hero` gives the centred product-style headline (Overview); without it the

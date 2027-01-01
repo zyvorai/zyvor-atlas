@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! atlas_data MCP tools against a fake atlas_data HTTP server: identity mapping, tenant isolation,
 //! size cap, upstream-error mapping without credential leaks, two-phase guarded writes and scoped

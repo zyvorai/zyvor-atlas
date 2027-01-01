@@ -1,4 +1,4 @@
-# Copyright (c) 2026 ZyvorAI Labs Private Limited.
+# Copyright (c) 2027 ZyvorAI Labs Private Limited.
 # SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 # Single-node CephCluster override for a one-node k3s lab (1 mon, 1 mgr, one OSD on /dev/sdb).
 # NOT for production — the canonical 3-node profile is in ../02-cephcluster.yaml.

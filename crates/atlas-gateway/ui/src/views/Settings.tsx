@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 import { useUi, type Density, type Theme } from "../store/ui";
 import { THEME_OPTIONS } from "../lib/themes";

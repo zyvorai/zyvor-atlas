@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! Brute-force protection and audit for `POST /auth/login`, which sits outside the bearer
 //! middleware and so outside its per-actor rate limit.

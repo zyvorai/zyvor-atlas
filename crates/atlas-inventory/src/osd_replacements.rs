@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! State of guided OSD replacements. The gateway decides when a stage may advance; this records it.
 //! `devices`, `device_ids` and `baseline` are JSON arrays owned by the gateway.

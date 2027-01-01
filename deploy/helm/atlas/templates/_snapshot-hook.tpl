@@ -1,5 +1,5 @@
 {{/*
-Copyright (c) 2026 ZyvorAI Labs Private Limited.
+Copyright (c) 2027 ZyvorAI Labs Private Limited.
 SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 
 Pre-install/pre-upgrade Job running files/snapshot/snapshot-setup.sh. What the script creates is not

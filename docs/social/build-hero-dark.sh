@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Copyright (c) 2026 ZyvorAI Labs Private Limited.
+# Copyright (c) 2027 ZyvorAI Labs Private Limited.
 # SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 # Render docs/social/atlas-hero-dark.html to atlas-hero-dark.jpg (2400x1260): README hero and GitHub social preview.
 # Needs Google Chrome and macOS `sips`; nothing is installed.

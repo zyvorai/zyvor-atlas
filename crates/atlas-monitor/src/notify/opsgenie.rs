@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! Opsgenie Alert API (<https://docs.opsgenie.com/docs/alert-api>) — creates an alert per open
 //! Atlas alert (keyed by `alias` = Atlas's alert id, so re-firing the same condition doesn't

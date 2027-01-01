@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! External backup targets: who may register one, which endpoints are refused, tenant isolation,
 //! and that unregistering only ever changes Atlas's own records. No cluster is attached, so a

@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! Tenant isolation for gRPC `ListPools` / `GetMetricsSummary` and for the Ops Advisor and incident
 //! views (`POST /ai/advisor`, `GET /ai/incidents`): a tenant-confined caller sees only the pools of

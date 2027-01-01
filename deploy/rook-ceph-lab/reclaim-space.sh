@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Copyright (c) 2026 ZyvorAI Labs Private Limited.
+# Copyright (c) 2027 ZyvorAI Labs Private Limited.
 # SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 # reclaim-space.sh — SAFE, non-destructive host cleanup for the k3s lab node.
 # Reclaims disk on the ROOT filesystem (/dev/sda2) — NOT the Ceph OSD disk. Ceph data is untouched.

@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! Read-only planning and reporting (`docs/PLANNING.md`): capacity time-to-full forecasts, a DR
 //! readiness score with explicit gaps, and a dry-run scrub schedule. Nothing here touches a

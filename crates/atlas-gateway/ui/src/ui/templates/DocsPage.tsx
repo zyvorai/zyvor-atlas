@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 // Reference page: a header and a sequence of captioned panels, each free-form prose/code or a
 // table of endpoint-shaped rows. See docs/ATLAS_UI_CONTRACT.md ("Reference (docs)").

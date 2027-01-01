@@ -1,4 +1,4 @@
--- Copyright (c) 2026 ZyvorAI Labs Private Limited.
+-- Copyright (c) 2027 ZyvorAI Labs Private Limited.
 -- SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 -- Incremental backups (docs/CHANGED_BLOCKS.md): the backup an incremental's RBD diff applies on
 -- top of. NULL for full and manifest-only backups. Retention never deletes a referenced parent.

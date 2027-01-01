@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Copyright (c) 2026 ZyvorAI Labs Private Limited.
+# Copyright (c) 2027 ZyvorAI Labs Private Limited.
 # SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 # DR control-plane: create peer → preflight → direct-RBD → enable-mirror (soft) → delete all.
 # Live rbd mirror dataplane is not asserted (needs a second Ceph cluster).

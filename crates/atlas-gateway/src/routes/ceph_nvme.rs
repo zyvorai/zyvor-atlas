@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! `GET /ceph/nvme`: wear and health of the NVMe drives Ceph tracks, read from the SMART scrapes
 //! its device-health module holds (`ceph device get-health-metrics`). Read-only. A drive Ceph has

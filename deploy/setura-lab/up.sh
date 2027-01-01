@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Copyright (c) 2026 ZyvorAI Labs Private Limited.
+# Copyright (c) 2027 ZyvorAI Labs Private Limited.
 # SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 # Install Setura (the Gateway API controller + built-in proxy Atlas's chart targets) and the `setura`
 # GatewayClass. Additive: it creates the `setura-system` namespace and one controller Deployment, plus the

@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! Native Slack alerting via an incoming webhook URL. Independent from the generic `webhook` sink
 //! (which also happens to be Slack-payload-compatible) so a deployment can run both at once — a

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Copyright (c) 2026 ZyvorAI Labs Private Limited.
+# Copyright (c) 2027 ZyvorAI Labs Private Limited.
 # SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 # Checks a multi-replica Atlas install on YOUR cluster (current kubectl context). See
 # docs/QUALIFICATION.md. Read-only unless --disrupt is given, which deletes gateway pods one at a

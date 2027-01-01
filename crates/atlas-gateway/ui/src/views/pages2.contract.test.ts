@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 // Source-level guarantees for the observability and infrastructure pages: colour only through the
 // --a-* tokens, page styles inside the components layer, and none of the retired copy.

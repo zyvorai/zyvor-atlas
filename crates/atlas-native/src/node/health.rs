@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! What has failed for good on this node, and whether that calls for a restart
 //! ([`crate::restart`]). `/healthz`, `/readyz`, `/metrics`, `/v1/status` and the binary's main

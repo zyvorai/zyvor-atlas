@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! `atlasctl` report commands (`snapshot-hygiene`, `quota-headroom`, `schedule-coverage`,
 //! `ceph-health-explain`) end to end: the real binary against an in-process gateway.

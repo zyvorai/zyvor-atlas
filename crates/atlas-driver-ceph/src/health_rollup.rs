@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! Collapses raw `ceph status`/`osd tree`/`osd df` JSON into a 5-value operator-facing severity
 //! (`ClusterHealthState`), so a top-nav badge or an ops dashboard doesn't have to parse Ceph's own

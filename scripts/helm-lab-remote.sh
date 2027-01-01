@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Copyright (c) 2026 ZyvorAI Labs Private Limited.
+# Copyright (c) 2027 ZyvorAI Labs Private Limited.
 # SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 # Install/upgrade the Helm chart on the lab host next to the raw-manifest gateway, using the image
 # scripts/deploy-remote.sh already imported into k3s (localhost/atlas-gateway:dev). See

@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! An SSO login started on one gateway can be finished on another that shares its database, once.
 //! Runs on SQLite, or on Postgres with `ATLAS_TEST_DATABASE_URL`. The identity provider is a

@@ -1,4 +1,4 @@
--- Copyright (c) 2026 ZyvorAI Labs Private Limited.
+-- Copyright (c) 2027 ZyvorAI Labs Private Limited.
 -- SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 -- Two-person proposals. `kind` is `snapshot_unlock` (WORM: a second admin clears a retention lock)
 -- or `alert_ack` (a second operator acknowledges an alert). `state` moves pending → confirming →

@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! Follow a job the gateway queued. A `202` only says a write was accepted, so a command that
 //! stopped there reported success for writes that failed a moment later.

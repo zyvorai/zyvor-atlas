@@ -1,4 +1,4 @@
--- Copyright (c) 2026 ZyvorAI Labs Private Limited.
+-- Copyright (c) 2027 ZyvorAI Labs Private Limited.
 -- SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 -- Day-2 governance: a deny-list of revoked JWT ids (jti). The auth middleware rejects any presented
 -- token whose jti is here, giving a kill switch for a leaked/rotated service-account credential

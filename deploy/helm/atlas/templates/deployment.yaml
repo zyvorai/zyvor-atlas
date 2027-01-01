@@ -1,4 +1,4 @@
-# Copyright (c) 2026 ZyvorAI Labs Private Limited.
+# Copyright (c) 2027 ZyvorAI Labs Private Limited.
 # SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 {{- if not .Values.authRequired }}
 {{- fail "authRequired=false is not supported: the gateway listens on the pod network and refuses to start without authentication. Remove the setting and give the auth Secret jwt-secret and admin-password keys." }}

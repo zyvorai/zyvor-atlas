@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! Agent workspace MCP tools (`ATLAS_MCP_WRITE_ENABLE`): two-phase and single-use tokens, scoped-token
 //! denial, tenant isolation and creator-only reset/discard. Own test binary: the write gate is a

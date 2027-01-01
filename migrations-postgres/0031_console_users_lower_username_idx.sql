@@ -1,4 +1,4 @@
--- Copyright (c) 2026 ZyvorAI Labs Private Limited.
+-- Copyright (c) 2027 ZyvorAI Labs Private Limited.
 -- SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 -- crates/atlas-inventory/src/users.rs looks up/orders by `lower(username)` (portable replacement
 -- for SQLite's `COLLATE NOCASE`, which Postgres has no equivalent of on a plain TEXT column — see

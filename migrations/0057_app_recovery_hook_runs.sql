@@ -1,4 +1,4 @@
--- Copyright (c) 2026 ZyvorAI Labs Private Limited.
+-- Copyright (c) 2027 ZyvorAI Labs Private Limited.
 -- SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 -- Application snapshot hooks (docs/APPLICATION_RECOVERY.md): what still has to be thawed. One row
 -- per namespace, so two captures never run its hooks at once. It outlives a gateway restart.

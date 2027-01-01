@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! The DataBridge reconciler: a periodic worker (mirrors `atlas_jobs::spawn_scheduler`) that
 //! advances long-running pipeline work the single-shot job engine can't hold open — polling edge

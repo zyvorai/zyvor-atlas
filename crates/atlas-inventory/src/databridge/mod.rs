@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! DataBridge inventory: cloud-to-edge database migration records.
 //! One module per resource, each following the `buckets.rs` insert/set/get/list/row_to pattern.

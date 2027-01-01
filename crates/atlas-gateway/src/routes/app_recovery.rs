@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! Application recovery points: a namespace's manifests plus one CSI VolumeSnapshot per PVC, and a
 //! restore into a namespace that does not exist yet (docs/APPLICATION_RECOVERY.md). A point is crash

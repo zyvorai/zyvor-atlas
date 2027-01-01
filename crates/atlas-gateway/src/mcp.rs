@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! MCP (Model Context Protocol) server: exposes a small, read-only/advisory slice of Atlas's
 //! inventory + Ops Advisor as MCP tools, so an MCP host (Hermes Agent, Claude, etc.) can operate

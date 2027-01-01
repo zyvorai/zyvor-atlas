@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! Console users with a tenant: `POST /auth/users` takes an optional `tenant_id`, login mints a
 //! tenant-confined token for it. Auth on.

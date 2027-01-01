@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! The build can do TLS to Postgres. No server is needed: a stand-in accepts the client's
 //! `SSLRequest` and checks that a TLS handshake follows. A build without a TLS feature fails the

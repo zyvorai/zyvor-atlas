@@ -1,4 +1,4 @@
-# Copyright (c) 2026 ZyvorAI Labs Private Limited.
+# Copyright (c) 2027 ZyvorAI Labs Private Limited.
 # SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 # atlas-native-replicate: asynchronous filesystem replication between two native clusters
 # (docs/NATIVE_REPLICATION.md). Talks to both clusters over their HTTP APIs: no FUSE, no privileges.

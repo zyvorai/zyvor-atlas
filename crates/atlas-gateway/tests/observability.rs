@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! Fake-driver coverage for the observability / read surface and cross-cutting guards that the
 //! existing suites don't touch: Ceph-native passthrough, Prometheus + JSON metrics, the unified

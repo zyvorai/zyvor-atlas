@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! Guided OSD replacement against the fake Ceph driver (osd.0-1 on node01, 2-3 on node02, 4-5 on
 //! node03, osd.3 down): the refusal paths, and one run up to waiting for the new disk.

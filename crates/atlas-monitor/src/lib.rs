@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! Monitor worker (PDF §15): periodically refresh inventory and evaluate alert rules
 //! (cluster unhealthy, pool near-full, volume near-full, OSD down) into `storage_alerts`.

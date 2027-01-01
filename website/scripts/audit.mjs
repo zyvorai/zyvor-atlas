@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 // `npm audit` gate for the docs site: fails on any high or critical advisory except the ones
 // listed below. npm has no built-in way to ignore a single advisory.

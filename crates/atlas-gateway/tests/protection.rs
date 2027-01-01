@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! `GET /protection-status` and `GET /volumes/{id}/protection` — pin the real route → inventory
 //! synthesis path. See `atlas_inventory::protection` for the verdict logic itself (unit-tested

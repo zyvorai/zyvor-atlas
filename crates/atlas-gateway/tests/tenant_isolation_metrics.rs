@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! A tenant-confined token must not read fleet metrics, capacity history or forecasts, Ceph samples,
 //! host I/O analysis, upgrade pre-flight or native-cluster health; the Overview endpoints degrade to

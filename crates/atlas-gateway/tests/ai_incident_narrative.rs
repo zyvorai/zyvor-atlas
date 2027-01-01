@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! `GET /ai/incidents?mode=` — the optional LLM-narrated root-cause paragraph over Atlas's own
 //! (always-computed, always-correct) incident correlation. All tests here mutate the process-wide

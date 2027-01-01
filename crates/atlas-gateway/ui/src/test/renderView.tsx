@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 // Shared smoke-test harness: mount a view inside the providers it needs at runtime
 // (react-query + router) with the axios client and global fetch stubbed to resolve

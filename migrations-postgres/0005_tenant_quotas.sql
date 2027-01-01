@@ -1,4 +1,4 @@
--- Copyright (c) 2026 ZyvorAI Labs Private Limited.
+-- Copyright (c) 2027 ZyvorAI Labs Private Limited.
 -- SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 -- Per-tenant storage quotas (PDF §14: multi-tenancy). A tenant's total provisioned volume capacity
 -- and volume count are capped here; the gateway rejects a create that would exceed either limit.

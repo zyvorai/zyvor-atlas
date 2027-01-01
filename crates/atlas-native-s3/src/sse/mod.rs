@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 
 //! Server-side encryption (`docs/NATIVE_S3_SSE.md`): SSE-S3, under keys from a [`KeyProvider`],

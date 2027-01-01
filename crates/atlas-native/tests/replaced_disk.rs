@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! A data disk that is replaced or wiped: it gets no writes until rejoined, and then takes
 //! them again without anything stored on it being trusted.

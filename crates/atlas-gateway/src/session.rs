@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! Console sign-in sessions. A token from `POST /auth/login` carries a `session` claim naming the
 //! account as it was at sign-in, and is honoured only while that still holds: disabling, deleting

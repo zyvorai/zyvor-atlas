@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 // Client-side rolling history of /metrics/summary so the Command Deck can draw live trends
 // (the gateway keeps only point-in-time snapshots; real time-series lives in Prometheus).

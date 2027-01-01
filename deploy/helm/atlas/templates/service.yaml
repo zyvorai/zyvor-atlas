@@ -1,4 +1,4 @@
-# Copyright (c) 2026 ZyvorAI Labs Private Limited.
+# Copyright (c) 2027 ZyvorAI Labs Private Limited.
 # SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 {{- /* service.https.only: the console is reachable from outside only over TLS. The main Service
        (plain HTTP, and gRPC when enabled) becomes ClusterIP, and a second Service exposes just the

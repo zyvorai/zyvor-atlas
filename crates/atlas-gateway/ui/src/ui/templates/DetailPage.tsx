@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 // Detail / drill-down page: breadcrumb header, an optional stat-tile strip, then free-form
 // content — typically `DashboardModule` blocks for static sections, or a stage rail for a wizard.

@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! `GET /workspaces/{id}/changes` and the `workspace_changes` MCP tool: tenant isolation, roles and
 //! refusals over the fixture driver (which stores no file tree and says so), and the whole path over

@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! A real-mode provision whose operator CR apply fails (API server or admission webhook down)
 //! must hand the plan back to `assessed`, so the next provision can run.

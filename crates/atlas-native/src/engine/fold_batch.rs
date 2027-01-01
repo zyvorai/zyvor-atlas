@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! Committing folds in batches (`docs/NATIVE_DELTA_WRITES.md`, "Batched commits"): a folder
 //! hands each rewritten cell to the queue of its engine and goes on to the next one, while one

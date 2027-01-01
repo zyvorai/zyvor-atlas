@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! Install checks behind `GET /doctor`: things a deployment needs that otherwise only show up at
 //! first use (default RBD pool, object store, pool mirroring, StorageClasses,

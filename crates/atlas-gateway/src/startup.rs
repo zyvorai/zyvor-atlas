@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! Startup wiring shared by the binary and integration tests: open the DB, register the Ceph
 //! backend + driver, optionally attach a live Kubernetes driver, and optionally run an initial

@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! Samples the data in an `rbd export-diff --from-snap A pool/image@B -` stream (format: see
 //! [`crate::dedup`]) for the block-volume ransomware assessment.

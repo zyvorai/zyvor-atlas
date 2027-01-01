@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! Bearer-token gate on the agent API (`ATLAS_IO_TOKEN`) and, with `--features mcp`, the MCP view.
 

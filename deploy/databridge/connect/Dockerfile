@@ -1,4 +1,4 @@
-# Copyright (c) 2026 ZyvorAI Labs Private Limited.
+# Copyright (c) 2027 ZyvorAI Labs Private Limited.
 # SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 # Kafka Connect image for DataBridge CDC: Strimzi Kafka base + Debezium source connectors
 # (PostgreSQL, MySQL/MariaDB, MongoDB, Oracle, SQL Server) + the Debezium JDBC sink (every
