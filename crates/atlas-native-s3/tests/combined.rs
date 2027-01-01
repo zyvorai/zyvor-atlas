@@ -640,14 +640,17 @@ fn audit_records_hold_no_keys_tokens_or_signatures() {
         for byte in 0x61..=0x64 {
             assert!(!log.contains(&customer_key(byte)), "a key was logged");
         }
-        for secret in [
+        for (i, secret) in [
             token,
             "audit-secret-rkey",
             ADMIN.1,
             "Signature",
             "secret content",
-        ] {
-            assert!(!log.contains(secret), "{secret} was logged");
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert!(!log.contains(secret), "secret #{i} was logged");
         }
     }
 }

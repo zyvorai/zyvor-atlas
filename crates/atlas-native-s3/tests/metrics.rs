@@ -261,7 +261,7 @@ fn the_binary_serves_metrics_on_their_own_listener() {
         }
         assert_eq!(value(&page, "atlas_s3_request_bytes_total"), 100_000);
         assert!(value(&page, "atlas_s3_response_bytes_total") > 100_000);
-        for secret in [
+        for (i, secret) in [
             "private-object-name",
             "no-such-object",
             ADMIN.0,
@@ -269,8 +269,11 @@ fn the_binary_serves_metrics_on_their_own_listener() {
             TOKEN,
             "hook-token",
             "0123456789abcdef",
-        ] {
-            assert!(!page.contains(secret), "{secret} in:\n{page}");
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert!(!page.contains(secret), "secret #{i} is on the metrics page");
         }
 
         let other = http.get(format!("http://{metrics_at}/data")).send().await;
