@@ -1,0 +1,7 @@
+{
+  "name": "html-minifier-terser-removed",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Replaces html-minifier-terser, which has two high advisories and no patched release. The docs site minifies HTML with SWC instead.",
+  "main": "index.js"
+}
