@@ -89,6 +89,8 @@ tonic-prost-build = "0.14"
 [dev-dependencies]
 # Real encryption and compression for the block ransomware tests (routes/ransomware.rs).
 flate2 = "1"
+# tests/ai_ask.rs serves a TLS mock with a throwaway CA.
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
 ring = { workspace = true }
 async-trait = { workspace = true }
 futures-util = { workspace = true }

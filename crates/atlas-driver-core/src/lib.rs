@@ -19,7 +19,7 @@ pub mod dedup;
 pub mod registry;
 mod tls;
 pub use registry::DriverRegistry;
-pub use tls::{pinned_http_client, trusted_http_client};
+pub use tls::{pinned_http_client, trust_ca_from_env, trusted_http_client};
 
 #[derive(Debug, thiserror::Error)]
 pub enum DriverError {

@@ -93,3 +93,13 @@ NOTE: KubeVirt was not detected. Atlas does not install it; VirtualMachineSnapsh
 NOTE: some KubeVirt releases need the "Snapshot" feature gate on the KubeVirt resource.
 {{- end }}
 {{- end }}
+
+{{- if (.Values.nim | default dict).enabled }}
+
+NVIDIA NIM: {{ include "atlas.nimName" . }} requests {{ .Values.nim.gpu.count }} GPU(s); it stays Pending without a GPU node.
+The first start downloads the model. Watch it with:
+
+  kubectl -n {{ include "atlas.namespace" . }} rollout status deploy/{{ include "atlas.nimName" . }} --timeout=1h
+
+Its certificate must name {{ include "atlas.nimName" . }}.{{ include "atlas.namespace" . }}.svc. This setup has not been run on a GPU.
+{{- end }}

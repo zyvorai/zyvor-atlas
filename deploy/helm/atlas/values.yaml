@@ -270,6 +270,56 @@ ioAgent:
   tokenSecretName: atlas-io-agent-auth
   tokenSecretKey: token
 
+# NVIDIA NIM (an LLM server on a GPU node) to answer the "Ask your data" panel and the Ops Advisor,
+# in this cluster. Off by default, and not run on a GPU or against a real NIM (docs/AI_ADVISOR.md).
+# Needs the NVIDIA device plugin or GPU Operator. There is no default image or model: each NIM and
+# model has its own licence terms, which you must review before choosing it.
+nim:
+  enabled: false
+  # Also set ATLAS_AI_ASK_ENABLED, so the Ask your data panel answers from this NIM.
+  askData: true
+  image:
+    repository: ""  # e.g. nvcr.io/nim/<publisher>/<model>; required
+    tag: ""         # required; pin a version
+    pullPolicy: IfNotPresent
+  # Model name the NIM serves and the gateway asks for; required.
+  model: ""
+  # Names of existing docker-registry Secrets for the image, in the gateway's namespace.
+  imagePullSecrets: []
+  # Existing Secret holding the NGC API key. Empty sets no NGC_API_KEY, which only works for images
+  # and models that download without one.
+  ngcApiKeySecret:
+    name: ""
+    key: NGC_API_KEY
+  # Required: an existing Secret in the gateway's namespace with tls.crt, tls.key and ca.crt. The
+  # certificate must be signed by that CA (not self-signed itself) and name
+  # <gateway deployment>-nim.<namespace>.svc. The gateway sends data to NIM only over HTTPS.
+  tls:
+    secretName: ""
+  gpu:
+    count: 1  # nvidia.com/gpu
+  # CPU and memory requests/limits; the GPU limit above is added.
+  resources: {}
+  # Model cache, mounted at /opt/nim/.cache.
+  persistence:
+    existingClaim: ""
+    size: 50Gi
+    storageClassName: ""  # empty = cluster default (ceph.storageClassName when ceph.enabled)
+  # Size of a memory-backed /dev/shm; empty keeps the runtime's default. Multi-GPU models need it.
+  shmSize: ""
+  # Extra environment variables for the NIM container (list of name/value or valueFrom).
+  env: []
+  # NIM runs as a non-root user in group 0, which must be able to write the cache volume.
+  podSecurityContext:
+    fsGroup: 0
+  runtimeClassName: ""
+  nodeSelector: {}
+  tolerations: []
+  # NIM has no authentication: allow ingress to it from the gateway pods only (needs a CNI that
+  # enforces NetworkPolicy).
+  networkPolicy:
+    enabled: true
+
 # Distributed tracing (OpenTelemetry OTLP/HTTP exporter) — off by default; see docs/TRACING.md.
 # Port 4318 (OTLP/HTTP), not 4317 (OTLP/gRPC, which this doesn't use) — just the collector's base
 # URL, Atlas appends /v1/traces itself.

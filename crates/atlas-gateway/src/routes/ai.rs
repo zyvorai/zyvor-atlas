@@ -2340,10 +2340,13 @@ impl ProviderConfig {
                 { "role": "user", "content": context.to_string() }
             ]
         });
-        let client = reqwest::Client::builder()
+        let builder = reqwest::Client::builder()
             .timeout(self.timeout)
             // A redirect could re-post the context to a URL the HTTPS check above never saw.
-            .redirect(reqwest::redirect::Policy::none())
+            .redirect(reqwest::redirect::Policy::none());
+        // For a provider with a private CA (the chart's NIM); system roots stay trusted.
+        let client = atlas_driver_core::trust_ca_from_env(builder, "ATLAS_AI_CA_CERT")
+            .map_err(|e| e.to_string())?
             .build()
             .map_err(|e| e.to_string())?;
         let mut request = client.post(url).json(&body);

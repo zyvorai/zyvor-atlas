@@ -16,6 +16,9 @@ before `0.2.0` were not tracked here — see `git log` for that history.
   operator role, tenant-confined, and off unless `ATLAS_AI_ASK_ENABLED` and `ATLAS_AI_BASE_URL`/`ATLAS_AI_MODEL`
   are set. Tested against a mock endpoint only. See `docs/AI_ADVISOR.md`.
 - Calls to the AI provider no longer follow HTTP redirects.
+- Helm chart: `nim.enabled` (off by default) runs an NVIDIA NIM on a GPU node over HTTPS and points the gateway at
+  it; the image, model and Secrets are yours to supply. `ATLAS_AI_CA_CERT` trusts a private CA for the AI provider.
+  Not run on a GPU or against a real NIM. See `docs/AI_ADVISOR.md`.
 
 ### Added (native S3: SSE-S3 keys in HashiCorp Vault Transit)
 

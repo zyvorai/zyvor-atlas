@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! `POST /ai/ask`: plain-language questions answered by the configured OpenAI-compatible provider
 //! over a bounded, read-only view of Atlas's own data. Off unless `ATLAS_AI_ASK_ENABLED` is set and

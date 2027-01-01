@@ -386,6 +386,7 @@ The MCP server is the `mcp` feature of the gateway (`/api/atlas/v1/mcp`). Full s
 | `ATLAS_AI_MODEL` | string | unset | with BASE_URL | Model name. |
 | `ATLAS_AI_API_KEY` | string | unset | no | Provider API key. **(secret)** |
 | `ATLAS_AI_TIMEOUT_SECS` | int (clamped 1 to 60) | `15` | no | Provider request timeout. |
+| `ATLAS_AI_CA_CERT` | path | unset | no | PEM CA certificate trusted for the provider, in addition to the system roots. |
 | `ATLAS_AI_ASK_ENABLED` | `1`/`true`/`yes`/`on` | unset (off) | no | Enables `POST /ai/ask`, which sends resource names and states to the provider. |
 | `ATLAS_IO_AGENT_URL` | URL | unset (off) | no | `atlas-io-agent` base URL the gateway queries (`/io/ai`, `/io/gpu`, advisor). |
 | `ATLAS_IO_AGENT_TOKEN` | string | unset | no | Bearer token for the agent (the agent's `ATLAS_IO_TOKEN`). **(secret)** |
