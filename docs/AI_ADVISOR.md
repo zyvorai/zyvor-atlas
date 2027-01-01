@@ -86,7 +86,8 @@ from the agent's `GET /io/risk` ([IO_RISK.md](IO_RISK.md)):
   gateway, so nothing free-form from the agent reaches the advisor or an LLM. See
   [IO_EBPF.md](IO_EBPF.md).
 - The agent's output is untrusted: the level and verdicts are whitelisted, device names are
-  sanitized and capped at 8, redirects are not followed, and none of it is sent to the LLM provider.
+  sanitized and capped at 8, redirects are not followed, and the advisor sends none of it to the LLM provider
+  ([Ask your data](#ask-your-data) sends the parsed GPU figures).
 - If the agent has `ATLAS_IO_TOKEN` set, give the gateway the same value as
   `ATLAS_IO_AGENT_TOKEN` (never followed across redirects). Keep the agent on a cluster-internal
   Service either way. The gateway fetches it live per request, so the data is as fresh as the
@@ -95,6 +96,52 @@ from the agent's `GET /io/risk` ([IO_RISK.md](IO_RISK.md)):
 When authentication is enabled, the endpoint requires an operator-or-higher token and records an
 `ai.advisor` audit event. Questions are capped at 512 characters, model output at 2,000 characters,
 and only aggregate telemetry plus at most 20 alert titles is sent to the provider.
+
+## Ask your data
+
+`POST /api/atlas/v1/ai/ask` (console: the **Ask your data** panel on the Ops Advisor page) answers a
+plain-language question with the configured OpenAI-compatible model over Atlas's own inventory. It
+is read-only: it runs no action and `can_execute` is always `false`.
+
+It is off until all of these are set; otherwise it returns `503`:
+
+```bash
+ATLAS_AI_ASK_ENABLED=1
+ATLAS_AI_BASE_URL=https://your-model-endpoint.example.com/v1
+ATLAS_AI_MODEL=your-model-name
+ATLAS_AI_API_KEY=...   # if the endpoint needs one
+```
+
+Any endpoint that serves OpenAI-style `/chat/completions` should work, including NVIDIA NIM or a
+local model server. It has been tested only against a mock endpoint, not against NIM, a real model or
+GPU hardware. As for the advisor, plain HTTP is accepted only for a loopback address, so an
+in-cluster model Service needs HTTPS.
+
+```bash
+curl -sS -X POST http://127.0.0.1:5110/api/atlas/v1/ai/ask \
+  -H 'Content-Type: application/json' \
+  -d '{"question":"Which volumes are unhealthy?"}'
+```
+
+**What is sent to the model**, with the question:
+
+- capacity and resource counts, and jobs failed in the last 15 minutes;
+- volumes: totals over all of them, plus up to 50 (unhealthy first, then largest) with id, name,
+  kind, state, health, size, namespace, PVC and StorageClass names;
+- up to 20 open alerts (severity, source, resource and title; not descriptions or evidence);
+- for platform callers: up to 20 clusters, 50 pools and 50 OSDs (with host names), and GPU/storage
+  correlation figures when `ATLAS_IO_AGENT_URL` is set.
+
+These are resource and host names: enable it only for an endpoint you may share them with. Backend
+connection settings, native ids and credentials are not read into the request. The gateway's own
+secrets and words shaped like credentials are replaced with `[redacted]` in the question and data;
+this is best effort and cannot recognise every secret someone types into a question or a name.
+
+An operator token is required. A tenant-confined operator's question is answered from that tenant's
+volumes, alerts and job failures only. Each answered question records an `ai.ask` audit event with
+the model and item counts; the question and answer are not stored. Answers are model output and can
+be wrong. The assistant is not exposed as an MCP tool. It has no `bucket`, `snapshot` or `backup`
+listings, only their counts.
 
 ## Incident correlation
 
