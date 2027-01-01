@@ -1,0 +1,211 @@
+# Copyright (c) 2027 ZyvorAI Labs Private Limited.
+# SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
+{{- if (.Values.nim | default dict).enabled }}
+{{- $nim := .Values.nim }}
+{{- $name := include "atlas.nimName" . }}
+{{- $image := required "nim.enabled: set nim.image.repository (there is no default; review the NIM's licence first)" $nim.image.repository }}
+{{- $tag := required "nim.enabled: set nim.image.tag" $nim.image.tag }}
+{{- $model := required "nim.enabled: set nim.model (there is no default; review the model's licence first)" $nim.model }}
+{{- $tls := required "nim.enabled: set nim.tls.secretName to a Secret with tls.crt, tls.key and ca.crt" $nim.tls.secretName }}
+{{- if lt (int $nim.gpu.count) 1 }}{{ fail "nim.gpu.count must be at least 1" }}{{ end }}
+{{- if not $nim.persistence.existingClaim }}
+{{- $sc := $nim.persistence.storageClassName }}
+{{- if and (not $sc) .Values.ceph.enabled }}{{- $sc = .Values.ceph.storageClassName }}{{- end }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $name }}-cache
+  namespace: {{ include "atlas.namespace" . }}
+  labels:
+    app: {{ $name }}
+    app.kubernetes.io/name: atlas-nim
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+spec:
+  accessModes: ["ReadWriteOnce"]
+  {{- with $sc }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ $nim.persistence.size }}
+---
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ include "atlas.namespace" . }}
+  labels:
+    app: {{ $name }}
+    app.kubernetes.io/name: atlas-nim
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+spec:
+  replicas: 1
+  # A second pod would need its own GPU and the ReadWriteOnce cache.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: {{ $name }}
+  template:
+    metadata:
+      labels:
+        app: {{ $name }}
+        app.kubernetes.io/name: atlas-nim
+        app.kubernetes.io/instance: {{ .Release.Name }}
+    spec:
+      automountServiceAccountToken: false
+      # Service links would inject *_PORT variables that can collide with NIM_* settings.
+      enableServiceLinks: false
+      {{- with $nim.runtimeClassName }}
+      runtimeClassName: {{ . }}
+      {{- end }}
+      {{- with $nim.imagePullSecrets }}
+      imagePullSecrets:
+        {{- range . }}
+        - name: {{ . }}
+        {{- end }}
+      {{- end }}
+      {{- with $nim.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: nim
+          image: "{{ $image }}:{{ $tag }}"
+          imagePullPolicy: {{ $nim.image.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+          env:
+            - name: NIM_SERVED_MODEL_NAME
+              value: {{ $model | quote }}
+            - name: NIM_CACHE_PATH
+              value: /opt/nim/.cache
+            - name: NIM_SSL_MODE
+              value: TLS
+            - name: NIM_SSL_CERTS_PATH
+              value: /etc/nim-tls/tls.crt
+            - name: NIM_SSL_KEY_PATH
+              value: /etc/nim-tls/tls.key
+            {{- with $nim.ngcApiKeySecret.name }}
+            - name: NGC_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ . }}
+                  key: {{ $nim.ngcApiKeySecret.key }}
+            {{- end }}
+            {{- with $nim.env }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          ports:
+            - name: https
+              containerPort: 8000
+          resources:
+            {{- $res := deepCopy ($nim.resources | default dict) }}
+            {{- $limits := merge (dict "nvidia.com/gpu" (int $nim.gpu.count)) (get $res "limits" | default dict) }}
+            {{- $_ := set $res "limits" $limits }}
+            {{- toYaml $res | nindent 12 }}
+          # The first start downloads the model: allow an hour before giving up.
+          startupProbe:
+            httpGet:
+              scheme: HTTPS
+              path: /v1/health/ready
+              port: https
+            periodSeconds: 30
+            failureThreshold: 120
+          readinessProbe:
+            httpGet:
+              scheme: HTTPS
+              path: /v1/health/ready
+              port: https
+            periodSeconds: 10
+            timeoutSeconds: 8
+          livenessProbe:
+            httpGet:
+              scheme: HTTPS
+              path: /v1/health/live
+              port: https
+            periodSeconds: 20
+            timeoutSeconds: 10
+            failureThreshold: 6
+          volumeMounts:
+            - name: cache
+              mountPath: /opt/nim/.cache
+            - name: tls
+              mountPath: /etc/nim-tls
+              readOnly: true
+            {{- if $nim.shmSize }}
+            - name: shm
+              mountPath: /dev/shm
+            {{- end }}
+      volumes:
+        - name: cache
+          persistentVolumeClaim:
+            claimName: {{ $nim.persistence.existingClaim | default (printf "%s-cache" $name) }}
+        - name: tls
+          secret:
+            secretName: {{ $tls }}
+            items:
+              - { key: tls.crt, path: tls.crt }
+              - { key: tls.key, path: tls.key }
+        {{- with $nim.shmSize }}
+        - name: shm
+          emptyDir:
+            medium: Memory
+            sizeLimit: {{ . }}
+        {{- end }}
+      {{- with $nim.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $nim.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  namespace: {{ include "atlas.namespace" . }}
+  labels:
+    app: {{ $name }}
+    app.kubernetes.io/name: atlas-nim
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+spec:
+  type: ClusterIP
+  selector:
+    app: {{ $name }}
+  ports:
+    - name: https
+      port: 8000
+      targetPort: https
+{{- if $nim.networkPolicy.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  namespace: {{ include "atlas.namespace" . }}
+  labels:
+    app: {{ $name }}
+    app.kubernetes.io/name: atlas-nim
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+spec:
+  podSelector:
+    matchLabels:
+      app: {{ $name }}
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: {{ include "atlas.fullname" . }}
+      ports:
+        - port: 8000
+{{- end }}
+{{- end }}

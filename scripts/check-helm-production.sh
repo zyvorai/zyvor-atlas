@@ -56,4 +56,21 @@ refuses "database.kind must be postgres" "${PROD[@]}" "${SITE[@]}" --set databas
 refuses "auth.createSecret must be false" "${PROD[@]}" "${SITE[@]}" --set auth.createSecret=true
 refuses "requires database.kind: postgres" --set replicaCount=2
 
+# The optional NIM deployment: absent by default, no default image or model, HTTPS wiring when on.
+out=$(helm template rel "$CHART")
+lacks "nvidia.com/gpu"
+lacks "ATLAS_AI_"
+NIM=(--set nim.enabled=true --set nim.image.repository=registry.example/nim --set nim.image.tag=1
+  --set nim.model=example/model --set nim.tls.secretName=nim-tls)
+refuses "set nim.image.repository" --set nim.enabled=true
+refuses "set nim.model" "${NIM[@]}" --set nim.model=
+refuses "set nim.tls.secretName" "${NIM[@]}" --set nim.tls.secretName=
+out=$(helm template rel "$CHART" "${NIM[@]}")
+has "nvidia.com/gpu: 1"
+has "https://atlas-gateway-nim.zyvor-system.svc:8000/v1"
+has "ATLAS_AI_CA_CERT"
+has "NIM_SSL_MODE"
+has "kind: NetworkPolicy"
+lacks "NGC_API_KEY"
+
 echo "helm-production-check: ok"

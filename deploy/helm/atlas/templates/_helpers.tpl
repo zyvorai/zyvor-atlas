@@ -99,3 +99,8 @@ podAntiAffinity:
 {{- printf "%s-%s" (include "atlas.fullname" .) (include "atlas.namespace" .) -}}
 {{- end -}}
 {{- end -}}
+
+{{/* Name of the optional NIM Deployment, Service and PVC. */}}
+{{- define "atlas.nimName" -}}
+{{- printf "%s-nim" (include "atlas.fullname" .) -}}
+{{- end -}}

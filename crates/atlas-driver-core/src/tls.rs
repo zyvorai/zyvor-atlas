@@ -34,11 +34,22 @@ pub fn pinned_http_client(
     )
 }
 
-fn build(mut builder: reqwest::ClientBuilder) -> Result<reqwest::Client, DriverError> {
-    if let Ok(path) = std::env::var("ATLAS_S3_CA_CERT") {
+fn build(builder: reqwest::ClientBuilder) -> Result<reqwest::Client, DriverError> {
+    trust_ca_from_env(builder, "ATLAS_S3_CA_CERT")?
+        .build()
+        .map_err(|e| DriverError::Backend(format!("http client: {e}")))
+}
+
+/// Add the CA certificate file named by the environment variable `var`, if set, to the roots
+/// `builder` already trusts. An unreadable or non-PEM file is an error.
+pub fn trust_ca_from_env(
+    mut builder: reqwest::ClientBuilder,
+    var: &str,
+) -> Result<reqwest::ClientBuilder, DriverError> {
+    if let Ok(path) = std::env::var(var) {
         if !path.trim().is_empty() {
             let pem = std::fs::read(&path)
-                .map_err(|e| DriverError::Backend(format!("ATLAS_S3_CA_CERT {path}: {e}")))?;
+                .map_err(|e| DriverError::Backend(format!("{var} {path}: {e}")))?;
             // reqwest's own `Certificate::from_pem` defers actual PEM parsing to `.build()` time
             // with the rustls backend (it just wraps the raw bytes), and its parser silently treats
             // content with no `-----BEGIN CERTIFICATE-----` blocks at all as "zero certificates
@@ -49,27 +60,23 @@ fn build(mut builder: reqwest::ClientBuilder) -> Result<reqwest::Client, DriverE
             for result in CertificateDer::pem_slice_iter(&pem) {
                 result.map_err(|e| {
                     DriverError::Backend(format!(
-                        "ATLAS_S3_CA_CERT {path} is not a valid PEM certificate: {e}"
+                        "{var} {path} is not a valid PEM certificate: {e}"
                     ))
                 })?;
                 certs_found += 1;
             }
             if certs_found == 0 {
                 return Err(DriverError::Backend(format!(
-                    "ATLAS_S3_CA_CERT {path} contains no PEM certificate blocks"
+                    "{var} {path} contains no PEM certificate blocks"
                 )));
             }
             let cert = reqwest::Certificate::from_pem(&pem).map_err(|e| {
-                DriverError::Backend(format!(
-                    "ATLAS_S3_CA_CERT {path} is not a valid PEM certificate: {e}"
-                ))
+                DriverError::Backend(format!("{var} {path} is not a valid PEM certificate: {e}"))
             })?;
             builder = builder.add_root_certificate(cert);
         }
     }
-    builder
-        .build()
-        .map_err(|e| DriverError::Backend(format!("http client: {e}")))
+    Ok(builder)
 }
 
 #[cfg(test)]

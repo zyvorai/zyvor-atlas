@@ -280,6 +280,20 @@ spec:
                   optional: true
             {{- end }}
             {{- end }}
+            {{- if (.Values.nim | default dict).enabled }}
+            - name: ATLAS_AI_BASE_URL
+              value: "https://{{ include "atlas.nimName" . }}.{{ include "atlas.namespace" . }}.svc:8000/v1"
+            - name: ATLAS_AI_MODEL
+              value: {{ .Values.nim.model | quote }}
+            - name: ATLAS_AI_CA_CERT
+              value: /etc/atlas-nim-ca/ca.crt
+            - name: ATLAS_AI_TIMEOUT_SECS
+              value: "60"
+            {{- if .Values.nim.askData }}
+            - name: ATLAS_AI_ASK_ENABLED
+              value: "1"
+            {{- end }}
+            {{- end }}
             {{- if .Values.tracing.enabled }}
             - name: ATLAS_OTEL_EXPORTER_ENDPOINT
               value: {{ .Values.tracing.otlpEndpoint | quote }}
@@ -427,6 +441,11 @@ spec:
               mountPath: /etc/atlas-app-hooks
               readOnly: true
             {{- end }}
+            {{- if (.Values.nim | default dict).enabled }}
+            - name: nim-ca
+              mountPath: /etc/atlas-nim-ca
+              readOnly: true
+            {{- end }}
             {{- if .Values.s3.caSecretName }}
             - name: s3-ca
               mountPath: /etc/atlas-s3-ca
@@ -476,6 +495,12 @@ spec:
         - name: app-hooks
           configMap:
             name: {{ include "atlas.fullname" . }}-app-hooks
+        {{- end }}
+        {{- if (.Values.nim | default dict).enabled }}
+        - name: nim-ca
+          secret:
+            secretName: {{ .Values.nim.tls.secretName }}
+            items: [{ key: ca.crt, path: ca.crt }]
         {{- end }}
         {{- if .Values.s3.caSecretName }}
         - name: s3-ca

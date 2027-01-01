@@ -257,3 +257,57 @@ async fn provider_failure_is_a_503_that_hides_its_url() {
     let text = r.text().await.unwrap();
     assert!(!text.contains(&mock), "{text}");
 }
+
+/// A TLS mock whose certificate chains to a throwaway CA; returns its base URL and the CA PEM.
+async fn spawn_tls_mock() -> (String, String) {
+    #[allow(deprecated)] // rustls 0.23: ring provider has no post-quantum kx
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let ca_key = rcgen::KeyPair::generate().unwrap();
+    let mut ca = rcgen::CertificateParams::new(Vec::new()).unwrap();
+    ca.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    let ca_pem = ca.self_signed(&ca_key).unwrap().pem();
+    let issuer = rcgen::Issuer::new(ca, ca_key);
+    let key = rcgen::KeyPair::generate().unwrap();
+    let leaf = rcgen::CertificateParams::new(vec!["localhost".to_string()])
+        .unwrap()
+        .signed_by(&key, &issuer)
+        .unwrap();
+    let tls = axum_server::tls_rustls::RustlsConfig::from_pem(
+        leaf.pem().into_bytes(),
+        key.serialize_pem().into_bytes(),
+    )
+    .await
+    .unwrap();
+    let app = Router::new().route(
+        "/chat/completions",
+        post(|| async { Json(json!({ "choices": [{ "message": { "content": "Over TLS." } }] })) }),
+    );
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = axum_server::from_tcp_rustls(listener, tls).unwrap();
+    tokio::spawn(async move { server.serve(app.into_make_service()).await.unwrap() });
+    (format!("https://localhost:{port}"), ca_pem)
+}
+
+#[tokio::test]
+async fn private_ca_provider_is_trusted_only_with_ai_ca_cert() {
+    let _g = ENV_LOCK.lock().await;
+    let (addr, _) = spawn(false).await;
+    let (mock, ca_pem) = spawn_tls_mock().await;
+    set_env(&mock, true);
+    let dir = tempfile::tempdir().unwrap();
+    let ca_path = dir.path().join("ca.crt");
+    std::fs::write(&ca_path, ca_pem).unwrap();
+
+    std::env::remove_var("ATLAS_AI_CA_CERT");
+    assert_eq!(ask(addr, None, "volumes?").await.status(), 503);
+
+    std::env::set_var("ATLAS_AI_CA_CERT", &ca_path);
+    let r = ask(addr, None, "volumes?").await;
+    let status = r.status();
+    let body: Value = r.json().await.unwrap();
+    std::env::remove_var("ATLAS_AI_CA_CERT");
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["answer"], "Over TLS.", "{body}");
+}

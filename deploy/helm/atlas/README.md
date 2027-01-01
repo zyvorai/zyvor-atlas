@@ -66,6 +66,13 @@ pin the pod with `nodeSelector`, keep `replicaCount: 1` (the template fails othe
 disk-enabled gateway per node. The default image has `zfsutils-linux`; `Dockerfile.ceph` now does too.
 The Ceph-OSD path additionally needs Rook with `ROOK_ENABLE_DISCOVERY_DAEMON`.
 
+## NVIDIA NIM for "Ask your data" (`nim.enabled`)
+
+Off by default. Runs an NVIDIA NIM on a GPU node and points the gateway at it over HTTPS. You supply the
+image and model (review their licences), and existing Secrets for TLS, the NGC key and the image pull. It has
+not been run on a GPU or against a real NIM. Steps:
+[AI_ADVISOR.md](../../../docs/AI_ADVISOR.md#nvidia-nim-in-the-cluster-helm).
+
 ## Lab side-by-side install
 
 `scripts/helm-lab-remote.sh <host> <user> --set auth.createSecret=true` installs the chart as release

@@ -115,7 +115,8 @@ ATLAS_AI_API_KEY=...   # if the endpoint needs one
 Any endpoint that serves OpenAI-style `/chat/completions` should work, including NVIDIA NIM or a
 local model server. It has been tested only against a mock endpoint, not against NIM, a real model or
 GPU hardware. As for the advisor, plain HTTP is accepted only for a loopback address, so an
-in-cluster model Service needs HTTPS.
+in-cluster model Service needs HTTPS; for a private CA set `ATLAS_AI_CA_CERT` to its PEM file. The Helm
+chart can run NIM for you ([below](#nvidia-nim-in-the-cluster-helm)).
 
 ```bash
 curl -sS -X POST http://127.0.0.1:5110/api/atlas/v1/ai/ask \
@@ -142,6 +143,60 @@ volumes, alerts and job failures only. Each answered question records an `ai.ask
 the model and item counts; the question and answer are not stored. Answers are model output and can
 be wrong. The assistant is not exposed as an MCP tool. It has no `bucket`, `snapshot` or `backup`
 listings, only their counts.
+
+## NVIDIA NIM in the cluster (Helm)
+
+`nim.enabled=true` in the [Atlas chart](../deploy/helm/atlas/README.md) runs an NVIDIA NIM on a GPU node
+and points the gateway at it. It is off by default. **It has not been run on a GPU or against a real NIM**:
+the chart render and the gateway's TLS client are tested, the NIM settings come from NVIDIA's NIM for
+LLMs 2.x documentation.
+
+There is no default image or model. Each NIM and model has its own licence and access terms; review them
+before you choose. You need the NVIDIA device plugin or GPU Operator, a driver that your NIM supports, and
+a NIM that accepts the `NIM_SSL_*` variables.
+
+The gateway accepts plain HTTP only from a loopback address, so NIM serves HTTPS itself and the gateway
+trusts your CA in addition to the system roots (`ATLAS_AI_CA_CERT`). Create the Secrets in the gateway's
+namespace (`zyvor-system`, or `rook-ceph` with `ceph.enabled`). The certificate must be signed by the CA,
+not self-signed itself:
+
+```bash
+NS=zyvor-system
+HOST=atlas-gateway-nim.$NS.svc   # atlas-gateway-ceph-nim with ceph.enabled
+openssl req -x509 -newkey rsa:2048 -nodes -days 825 -subj /CN=atlas-nim-ca -keyout ca.key -out ca.crt
+openssl req -newkey rsa:2048 -nodes -subj "/CN=$HOST" -keyout tls.key -out tls.csr
+printf 'subjectAltName=DNS:%s\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n' "$HOST" > ext.cnf
+openssl x509 -req -in tls.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 825 -extfile ext.cnf -out tls.crt
+
+kubectl -n $NS create secret generic atlas-nim-tls --from-file=tls.crt --from-file=tls.key --from-file=ca.crt
+kubectl -n $NS create secret generic atlas-ngc-api --from-literal=NGC_API_KEY="$NGC_API_KEY"
+kubectl -n $NS create secret docker-registry atlas-ngc-pull --docker-server=nvcr.io \
+  --docker-username='$oauthtoken' --docker-password="$NGC_API_KEY"
+```
+
+Then add these values to your install or upgrade:
+
+```yaml
+nim:
+  enabled: true
+  image:
+    repository: nvcr.io/nim/<publisher>/<model>
+    tag: "<version>"
+  model: <publisher>/<model>   # the name NIM serves (NIM_SERVED_MODEL_NAME)
+  imagePullSecrets: [atlas-ngc-pull]
+  ngcApiKeySecret:
+    name: atlas-ngc-api       # leave empty if the image and model download without a key
+  tls:
+    secretName: atlas-nim-tls
+```
+
+This creates a one-replica Deployment requesting `nvidia.com/gpu` (`nim.gpu.count`), a ClusterIP Service on
+port 8000, a model-cache PVC at `/opt/nim/.cache` (`nim.persistence`) and a NetworkPolicy that admits only
+the gateway pods, because NIM has no authentication. It sets the gateway's `ATLAS_AI_BASE_URL`,
+`ATLAS_AI_MODEL`, `ATLAS_AI_CA_CERT`, a 60 second timeout and, unless `nim.askData=false`,
+`ATLAS_AI_ASK_ENABLED`. With a provider set, the Ops Advisor's narrative also uses it. The first start
+downloads the model; the startup probe allows an hour. See `values.yaml` for `/dev/shm`, node selection,
+tolerations and `runtimeClassName`. A renewed certificate needs a restart of the NIM pod.
 
 ## Incident correlation
 
