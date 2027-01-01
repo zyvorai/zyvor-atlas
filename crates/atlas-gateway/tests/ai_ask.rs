@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! `POST /ai/ask`: the read-only data assistant, against a mock OpenAI-compatible endpoint. The
 //! tests set process-wide `ATLAS_AI_*` variables, so they serialize on one mutex.
