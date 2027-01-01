@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! Volume lifecycle for a Mac's external disks (`docs/MACOS.md`): erase, add/delete an APFS volume,
 //! eject. Admin only; erase and delete need the target typed back; each runs as a job and is audited.

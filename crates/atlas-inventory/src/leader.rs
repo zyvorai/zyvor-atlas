@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! DB-backed leader election (day-2 HA). A single `leader_lease` row per lease name is held by one
 //! instance at a time; the holder renews it before it expires. On single-replica SQLite this is a

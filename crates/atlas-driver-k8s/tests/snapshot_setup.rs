@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! `deploy/helm/atlas/files/snapshot/snapshot-setup.sh` against a stand-in `kubectl`: what it
 //! creates for volume group snapshots. Unix only (it runs `sh`).

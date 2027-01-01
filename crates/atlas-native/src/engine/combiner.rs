@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! Group commit of delta writes: writers that have replicated their data queue up, and one of
 //! them at a time proposes everything queued as one command.

@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! The write confirm flow on MCP multi round-trip requests (`mcp/mrtr.rs`), driven by the rmcp client in
 //! `server/discover` (2026-07-28, stateless) mode. Own test binary: the write gate and the call budget are

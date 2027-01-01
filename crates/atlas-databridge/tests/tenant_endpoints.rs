@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! A tenant's record that points back into the platform is refused where the endpoint would be
 //! used, before its Secret is read. The API server here is unreachable, so getting as far as a

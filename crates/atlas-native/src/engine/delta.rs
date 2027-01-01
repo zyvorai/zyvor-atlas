@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! The engine side of delta writes (`docs/NATIVE_DELTA_WRITES.md`): reading a cell with its
 //! deltas laid over it, folding them back into the base, keeping snapshots clean of them, and

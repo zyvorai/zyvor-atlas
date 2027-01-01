@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 // Atlas sign-in: a centred headline, the two-step form, and the facts about this deployment.
 import { useEffect, useState, type FormEvent, useMemo } from "react";

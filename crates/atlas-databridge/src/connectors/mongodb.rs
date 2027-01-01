@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! Live MongoDB source connector (Atlas / DocumentDB / any mongod or replica set). Introspects the
 //! databases + collections over a real `mongodb` (async, pure-Rust) connection so the pipeline can

@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! Validation batch-Job builders: compare row counts of every table between the source and the edge
 //! DB, inside the cluster. Applied via `apply_cr("batch","v1","Job",…)` and watched by the reconciler

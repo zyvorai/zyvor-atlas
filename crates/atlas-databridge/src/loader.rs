@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! Full-load batch-Job builders: dump the source dataset and load it into the freshly-provisioned
 //! edge database, inside the cluster. Applied via `atlas_driver_k8s::apply_cr("batch","v1","Job",…)`

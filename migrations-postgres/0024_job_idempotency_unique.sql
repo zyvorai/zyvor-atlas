@@ -1,4 +1,4 @@
--- Copyright (c) 2026 ZyvorAI Labs Private Limited.
+-- Copyright (c) 2027 ZyvorAI Labs Private Limited.
 -- SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 -- `JobEngine::enqueue` (atlas-jobs/src/engine.rs) deduplicates on `idempotency_key` by SELECTing
 -- for an existing job and, if none is found, INSERTing a new row (PDF §17.4) — a classic

@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! Day-2 DataBridge self-heal: a stalled/errored CDC stream can be re-established. Drives a fake
 //! plan to `cdc_streaming`, forces the stream to `error`, then the restart endpoint re-establishes it

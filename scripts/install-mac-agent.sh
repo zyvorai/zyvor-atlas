@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Copyright (c) 2026 ZyvorAI Labs Private Limited.
+# Copyright (c) 2027 ZyvorAI Labs Private Limited.
 # SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 # Install atlas-mac-agent on this Mac as a launchd daemon (read-only disk inventory for an Atlas
 # gateway). Run as root:  sudo scripts/install-mac-agent.sh <path-to-atlas-mac-agent> <bind> <cert.pem> <key.pem>

@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 // Native cluster panel (Cluster page): per-node state, metadata groups, data nodes, rebuild backlog
 // and limits from GET /native/health. Every state is a word as well as a colour.

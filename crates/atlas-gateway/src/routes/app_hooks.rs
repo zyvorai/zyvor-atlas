@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! Application snapshot hooks (docs/APPLICATION_RECOVERY.md). Commands come only from the file an
 //! administrator names in `ATLAS_APP_HOOKS_FILE`; no request field reaches a command line.

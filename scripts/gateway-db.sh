@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Copyright (c) 2026 ZyvorAI Labs Private Limited.
+# Copyright (c) 2027 ZyvorAI Labs Private Limited.
 # SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 # Back up and restore the SQLite database of an Atlas gateway running on Kubernetes (raw manifests
 # or Helm chart). An upgraded database cannot be opened by an older gateway, so a rollback across a

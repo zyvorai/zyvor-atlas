@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! Concurrent commits (`metadata.concurrent_commits`, off by default): a write that creates a
 //! cell's extent or replaces all of it needs nothing the cell holds, so it places its data and

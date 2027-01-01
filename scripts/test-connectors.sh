@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Copyright (c) 2026 ZyvorAI Labs Private Limited.
+# Copyright (c) 2027 ZyvorAI Labs Private Limited.
 # SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 # Verify the DataBridge REAL source connectors against ephemeral database containers. For each engine
 # this spins a throwaway instance, seeds a tiny `customers`/`orders` schema, exports the matching

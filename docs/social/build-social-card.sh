@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Copyright (c) 2026 ZyvorAI Labs Private Limited.
+# Copyright (c) 2027 ZyvorAI Labs Private Limited.
 # SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 # Render docs/social/atlas-social-card.html (1600x900) to a JPEG for LinkedIn and X.
 # Needs Google Chrome and macOS `sips`; nothing is installed.

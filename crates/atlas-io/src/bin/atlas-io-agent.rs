@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! Node agent. Live mode is the default, so synthetic data is only ever served on request
 //! (`--mode fake`, which `make run` sets so development never needs CAP_BPF).

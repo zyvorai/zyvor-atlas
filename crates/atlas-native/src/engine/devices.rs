@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! Which of a node's devices are offered writes, and which refuse them. A node's devices share
 //! its failure domain, so a replica may go to any one of them: a device that fails is passed

@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! Gateways sharing one database: a second one leaves the first one's running jobs alone, and the
 //! maintenance pause is stored. Runs on SQLite, or on Postgres with `ATLAS_TEST_DATABASE_URL`.

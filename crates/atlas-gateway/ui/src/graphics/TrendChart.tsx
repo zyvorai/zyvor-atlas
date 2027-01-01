@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 // Throughput / latency over time: an area chart with a crosshair readout, or a bare sparkline.
 // One y-axis, at most two series (solid and dashed), gaps stay gaps.

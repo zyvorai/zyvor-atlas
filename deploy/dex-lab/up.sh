@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Copyright (c) 2026 ZyvorAI Labs Private Limited.
+# Copyright (c) 2027 ZyvorAI Labs Private Limited.
 # SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 # Stand up a throwaway Dex OIDC provider in the lab k3s cluster to test Atlas's OIDC/SSO login
 # (crates/atlas-gateway/src/routes/oidc.rs). Plain HTTP, in-memory storage, static test users —

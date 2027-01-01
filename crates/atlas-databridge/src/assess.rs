@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! Migration readiness scoring. Turns a discovered schema into a 0–100 score plus blockers and
 //! warnings, so an operator sees what stands between the source and a clean cutover before committing.

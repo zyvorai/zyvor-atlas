@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 // Per-bucket settings: versioning, lifecycle, access policy, and object versions. Every call goes
 // through the gateway's generic bucket-subresource proxy (`/buckets/{id}/subresource?<name>`),

@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 // Reviewer hints for a submission. They block nothing (docs/AGENT_SANDBOX.md, "Rules").
 import type { ChangeList, SubmissionState } from "../api/types";

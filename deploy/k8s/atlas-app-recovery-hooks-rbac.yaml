@@ -1,4 +1,4 @@
-# Copyright (c) 2026 ZyvorAI Labs Private Limited.
+# Copyright (c) 2027 ZyvorAI Labs Private Limited.
 # SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 # Optional: application snapshot hooks (docs/APPLICATION_RECOVERY.md) for the plain manifests.
 # Pod exec lets the gateway run any command in the namespace's pods, so grant it per namespace:

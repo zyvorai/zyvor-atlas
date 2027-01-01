@@ -1,5 +1,5 @@
 #!/bin/sh
-# Copyright (c) 2026 ZyvorAI Labs Private Limited.
+# Copyright (c) 2027 ZyvorAI Labs Private Limited.
 # SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 # Create the Kubernetes snapshot pieces that are missing: VolumeSnapshot and VolumeGroupSnapshot CRDs,
 # snapshot-controller, VolumeSnapshotClasses and VolumeGroupSnapshotClasses. Only ever `create`s: nothing existing is applied over, patched or deleted.

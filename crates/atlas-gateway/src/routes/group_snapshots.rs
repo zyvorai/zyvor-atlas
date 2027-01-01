@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! Kubernetes `VolumeGroupSnapshot`s of CSI volumes (docs/SNAPSHOTS.md). Kubernetes is the only
 //! record of them. Not to be confused with `/volume-groups`, the RBD groups of direct images.

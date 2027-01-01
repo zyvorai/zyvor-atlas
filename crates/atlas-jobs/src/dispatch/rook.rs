@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! Rook lifecycle jobs: create/delete a `CephBlockPool`/`CephFilesystem`/`CephObjectStore` CR plus
 //! its matching StorageClass, via the generic `apply_cr`/`delete_cr`/`apply_storage_class` k8s

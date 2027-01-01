@@ -1,4 +1,4 @@
-# Copyright (c) 2026 ZyvorAI Labs Private Limited.
+# Copyright (c) 2027 ZyvorAI Labs Private Limited.
 # SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 # atlas-gateway image WITH the Ceph Squid client (ceph/rbd CLIs) for ATLAS_CEPH_DRIVER_MODE=real.
 # The runtime installs ceph-common from the upstream Squid apt repo so the client matches the

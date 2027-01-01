@@ -1,4 +1,4 @@
-# Copyright (c) 2026 ZyvorAI Labs Private Limited.
+# Copyright (c) 2027 ZyvorAI Labs Private Limited.
 # SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 # Default values for the atlas chart. Mirrors deploy/k8s/atlas-gateway.yaml (fake/k8s driver) and
 # deploy/k8s/atlas-gateway-ceph.yaml (real Ceph driver) — see README.md for which values.yaml

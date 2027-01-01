@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! `GET /ceph/nvmeof`: the Rook `CephNVMeOFGateway` CRs, their pods, and the StorageClasses of the
 //! Ceph-CSI NVMe-oF driver. Read-only.

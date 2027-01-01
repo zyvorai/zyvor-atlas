@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! The read-only operations reports (`docs/REPORTS.md`) through the real router: seeded catalog
 //! rows in, findings out, plus the validation and role gates. Fake driver, no infra.

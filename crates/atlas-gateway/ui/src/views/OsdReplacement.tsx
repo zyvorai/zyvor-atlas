@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 // Guided replacement of a failed disk (docs/OSD_REPLACEMENT.md). The gateway decides whether a step
 // may run; this page shows the target, the instructions and takes the typed confirmation.

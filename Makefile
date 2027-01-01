@@ -1,4 +1,4 @@
-# Copyright (c) 2026 ZyvorAI Labs Private Limited.
+# Copyright (c) 2027 ZyvorAI Labs Private Limited.
 # SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 .PHONY: dev build release test lint fmt fmt-check run run-databridge run-io cli clean ui ui-dev \
 	features docker-smoke ci audit headers help status deploy-remote deploy-ceph

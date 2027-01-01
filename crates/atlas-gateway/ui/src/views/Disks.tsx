@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 // Provision a raw, unformatted disk into a new ZFS pool or a new Ceph OSD (via Rook). A rare,
 // high-consequence admin action (wipes a disk) — deliberately its own destination rather than a

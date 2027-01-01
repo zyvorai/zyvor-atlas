@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! Durable single-use record of MCP write confirmation tokens (`migrations/0039_mcp_confirm_used.sql`).
 //! The gateway redeems a token by inserting its `jti`; the primary key makes the first insert win on every

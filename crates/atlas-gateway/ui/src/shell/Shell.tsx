@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 // Atlas shell: slim translucent global nav with section flyouts, a section local nav, and a
 // full-screen navigation sheet on narrow viewports.

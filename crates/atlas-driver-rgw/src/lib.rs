@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! Minimal, generic S3 client (PDF §10.3 "Atlas → RGW: S3 API") — shared by Ceph RGW and any other
 //! S3-compatible backend (Ceph RGW, MinIO, Garage, ...). Nothing here is Ceph-specific: it's plain SigV4 signing

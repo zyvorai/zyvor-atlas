@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Copyright (c) 2026 ZyvorAI Labs Private Limited.
+# Copyright (c) 2027 ZyvorAI Labs Private Limited.
 # SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 # HA smoke: verify the workspace builds and the whole query layer (not just connect+migrate)
 # actually runs against a real Postgres via the shared `sqlx::Any` driver. Postgres support is

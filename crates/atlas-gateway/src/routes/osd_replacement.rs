@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! Guided replacement of a failed disk on a host-based Rook cluster (docs/OSD_REPLACEMENT.md),
 //! following Rook's "Remove an OSD" then "Replace an OSD" procedure. Atlas runs only `ceph osd out`

@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! Per-token, per-tool MCP call budget (`ATLAS_MCP_TOOL_CALLS_PER_MIN`). Its own test binary: the budget is read
 //! once per process, so the env var must not leak into other tests. A tool that is over its budget is refused and

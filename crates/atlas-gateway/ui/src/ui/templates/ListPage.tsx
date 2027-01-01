@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 // Index page: header, then a filter row and a content panel (table, nested browser, etc.) supplied
 // by the page. This template owns layout only, not the table, since list pages vary too much

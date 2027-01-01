@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 // Observatory: client I/O and capacity, the latency heatmap, backends and pools, and two optional
 // canvas views. Canvas colours come from the theme's custom properties.

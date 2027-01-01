@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! `atlasctl checkpoint seal` end to end: the real `atlasctl` binary against an in-process gateway
 //! on the fixture atlas-native driver, with fake DCP, Megatron and Orbax directory layouts on a

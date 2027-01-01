@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! Read-only MCP view of the agent (`/mcp`, streamable HTTP). Same data and the same
 //! never-fabricate rules as the REST routes; there are deliberately no tools that grant a

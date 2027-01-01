@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! Day-2 governance: per-actor rate limiting. In its own test binary so setting the
 //! `ATLAS_RATE_LIMIT_RPM` env var doesn't race other tests. Auth off → all requests share the

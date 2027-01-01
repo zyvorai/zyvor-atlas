@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! Console sign-in: a session ends when its account changes, and failed attempts are throttled
 //! and audited. Auth on. Runs on SQLite, or on Postgres with `ATLAS_TEST_DATABASE_URL`.

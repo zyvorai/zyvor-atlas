@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! A Mac's disks through the gateway: the backend registers, discovery fills the inventory with APFS
 //! containers (pools) and volumes, and a failing drive shows up as a critical pool. Fixture driver,

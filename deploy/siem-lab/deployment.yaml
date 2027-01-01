@@ -1,4 +1,4 @@
-# Copyright (c) 2026 ZyvorAI Labs Private Limited.
+# Copyright (c) 2027 ZyvorAI Labs Private Limited.
 # SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 # Minimal SIEM-stand-in receiver for verifying ATLAS_AUDIT_EXPORT_URL against something real (not
 # just a test's in-process mock). See receiver.py for what it does. The ConfigMap holding

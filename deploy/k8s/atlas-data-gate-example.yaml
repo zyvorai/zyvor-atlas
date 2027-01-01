@@ -1,4 +1,4 @@
-# Copyright (c) 2026 ZyvorAI Labs Private Limited.
+# Copyright (c) 2027 ZyvorAI Labs Private Limited.
 # SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 # Example workload held back by the data-ready gate (docs/AI_DATA_SERVICES.md, "Data-ready scheduling").
 # The init container exits 0 only once a trusted worker has staged and verified the job's artifacts;

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-# Copyright (c) 2026 ZyvorAI Labs Private Limited.
+# Copyright (c) 2027 ZyvorAI Labs Private Limited.
 # SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 """Rewrite Atlas source headers to the LicenseRef-Zyvor-Production-2.0 SPDX form.
 
 Replaces leading Zyvor copyright / "All rights reserved" banners with:
-  <comment> Copyright (c) 2026 ZyvorAI Labs Private Limited.
+  <comment> Copyright (c) 2027 ZyvorAI Labs Private Limited.
   <comment> SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 
 Preserves extra banner lines after the copyright (e.g. CSS product blurbs).
@@ -18,7 +18,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SPDX = "LicenseRef-Zyvor-Production-2.0"
-COPYRIGHT = "Copyright (c) 2026 ZyvorAI Labs Private Limited."
+COPYRIGHT = "Copyright (c) 2027 ZyvorAI Labs Private Limited."
 
 SKIP_DIRS = {
     ".git",
@@ -69,7 +69,7 @@ CSS_EXTS = {".css"}
 HTML_EXTS = {".html", ".htm"}
 
 OLD_COPYRIGHT_RE = re.compile(
-    r"Copyright \(c\) 2026 ZyvorAI Labs Private Limited\.?(?: All rights reserved\.)?",
+    r"Copyright \(c\) 2027 ZyvorAI Labs Private Limited\.?(?: All rights reserved\.)?",
     re.IGNORECASE,
 )
 SPDX_RE = re.compile(r"SPDX-License-Identifier:\s*\S+")

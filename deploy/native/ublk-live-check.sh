@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Copyright (c) 2026 ZyvorAI Labs Private Limited.
+# Copyright (c) 2027 ZyvorAI Labs Private Limited.
 # SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 #
 # Live kernel check of atlas-native-ublk (docs/NATIVE_UBLK.md). Needs root and a loaded ublk_drv;

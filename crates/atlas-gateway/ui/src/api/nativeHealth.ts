@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 // GET /native/health: atlas-native node, group and data-node health plus limits (docs/NATIVE_NODE.md).
 import { useQuery } from "@tanstack/react-query";

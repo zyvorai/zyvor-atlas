@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 // Overview: a health headline, the cluster itself, a grid of feature tiles, then pools, activity
 // and clusters. Every number and shape comes from the gateway; anything unknown says so.

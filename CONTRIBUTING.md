@@ -1,4 +1,4 @@
-<!-- Copyright (c) 2026 ZyvorAI Labs Private Limited. -->
+<!-- Copyright (c) 2027 ZyvorAI Labs Private Limited. -->
 <!-- SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0 -->
 # Contributing to Atlas
 
@@ -11,7 +11,7 @@ All participation is governed by the [Code of Conduct](CODE_OF_CONDUCT.md).
 - **License header** on every source file (enforced by `make headers` /
   `scripts/check-license-headers.sh`):
   ```
-  // Copyright (c) 2026 ZyvorAI Labs Private Limited.
+  // Copyright (c) 2027 ZyvorAI Labs Private Limited.
   // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
   ```
   (`#` / `<!-- -->` / `/* */` / `--` variants by file type). Workspace Cargo

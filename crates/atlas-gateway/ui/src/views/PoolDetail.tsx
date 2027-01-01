@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 // Pool detail: headline figures, how full the pool is, its open alerts, then its volumes (or the
 // cluster's disks when none are linked). Fill levels come from lib/poolUsage, never used / max.

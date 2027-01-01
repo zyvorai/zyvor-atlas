@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 // Hero illustration of a storage cluster: one chassis per host, one bay per disk, and a
 // replication bus when the pools report more than one copy. Everything drawn comes from props.

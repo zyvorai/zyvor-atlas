@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! Provision a raw, unformatted local block device into a brand-new ZFS pool. Mirrors
 //! `routes::rook`'s create-pool shape (async job, `202 Accepted`), but this mutation is genuinely

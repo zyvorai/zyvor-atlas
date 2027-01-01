@@ -1,4 +1,4 @@
-# Copyright (c) 2026 ZyvorAI Labs Private Limited.
+# Copyright (c) 2027 ZyvorAI Labs Private Limited.
 # SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 # Kafka Connect (Strimzi) uses the KubernetesSecretConfigProvider to resolve `${secrets:ns/name:key}`
 # in connector configs (source + edge DB credentials). That runs as the Connect pod's ServiceAccount,

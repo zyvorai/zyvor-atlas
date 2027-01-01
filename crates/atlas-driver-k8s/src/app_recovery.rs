@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! Kubernetes side of application recovery points: capture a namespace's manifests and restore
 //! them into a namespace that did not exist. Secrets are never read. The only writes outside the

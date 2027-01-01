@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! Guarded MCP write tools (`ATLAS_MCP_WRITE_ENABLE`). Own test binary: the gate is process-wide.
 #![cfg(feature = "mcp")]

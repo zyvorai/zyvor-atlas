@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! Rook (`ceph.rook.io/v1`) CR helpers built on the generic `apply_cr`/`get_cr_status`/`list_crs`
 //! mechanism in `lib.rs`. Returns raw `serde_json::Value`/plain structs like the rest of that

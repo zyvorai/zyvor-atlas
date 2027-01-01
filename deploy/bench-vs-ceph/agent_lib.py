@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright (c) 2026 ZyvorAI Labs Private Limited.
+# Copyright (c) 2027 ZyvorAI Labs Private Limited.
 # SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 """Shared logic of the agent profile: the plan (what a run must produce), parsers, tree checks and
 statistics. Nothing here talks to a storage system. Runs under Python 3.9 (the Ceph image) and newer.

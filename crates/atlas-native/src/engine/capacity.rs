@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! How much room the data nodes report: what `statfs` shows as free, what spread placement
 //! weighs nodes by, and what the near-full and full limits are judged against

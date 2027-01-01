@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! Records that already name a Secret their tenant may not use (stored before the check existed,
 //! or before a grant was withdrawn) are refused where the Secret would be read. The API server

@@ -1,4 +1,4 @@
-// Copyright (c) 2026 ZyvorAI Labs Private Limited.
+// Copyright (c) 2027 ZyvorAI Labs Private Limited.
 // SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 //! Tenant isolation for the core Ceph reads: `/ceph/status|osd-tree|df|osd-df|health-rollup|
 //! rook-status`, `/nodes`, `/osds`, `/osds/ok-to-stop` are platform data (a tenant-confined caller

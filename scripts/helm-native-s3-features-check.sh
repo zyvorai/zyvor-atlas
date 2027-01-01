@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Copyright (c) 2026 ZyvorAI Labs Private Limited.
+# Copyright (c) 2027 ZyvorAI Labs Private Limited.
 # SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 # Renders deploy/helm/atlas-native with the S3 gateway's server-side encryption, lifecycle pass,
 # access policies, audit log and metrics: off by default, the flags and Secret mounts when on, and the

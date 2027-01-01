@@ -1,4 +1,4 @@
--- Copyright (c) 2026 ZyvorAI Labs Private Limited.
+-- Copyright (c) 2027 ZyvorAI Labs Private Limited.
 -- SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 -- Fake-driver-mode catalog for direct RBD image snapshots (bypassing CSI). Real mode has no need
 -- for this — truth lives in Ceph itself via `rbd snap ls` — but fake mode has no `rbd` CLI and
