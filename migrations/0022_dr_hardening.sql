@@ -1,4 +1,4 @@
--- Copyright (c) 2027 ZyvorAI Labs Private Limited.
+-- Copyright (c) 2026 ZyvorAI Labs Private Limited.
 -- SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 -- DR hardening: track last failover / last error and optional force-promote metadata so drills and
 -- failed real `rbd mirror` ops are visible in the catalog (see docs/DR.md).

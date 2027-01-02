@@ -1,4 +1,4 @@
--- Copyright (c) 2027 ZyvorAI Labs Private Limited.
+-- Copyright (c) 2026 ZyvorAI Labs Private Limited.
 -- SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 -- Single-use record of MCP write confirmation tokens (docs/MCP.md). A confirmation token is a signed JWT whose
 -- `jti` is inserted here when it is redeemed; the PRIMARY KEY turns a second redemption (a replay, a retry racing

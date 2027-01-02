@@ -1,4 +1,4 @@
--- Copyright (c) 2027 ZyvorAI Labs Private Limited.
+-- Copyright (c) 2026 ZyvorAI Labs Private Limited.
 -- SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 -- Server-side metrics time-series: one row per sampler tick, so capacity/IO/job trends
 -- survive gateway restarts and page reloads (the UI previously kept these only in-memory).

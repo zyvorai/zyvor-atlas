@@ -1,4 +1,4 @@
--- Copyright (c) 2027 ZyvorAI Labs Private Limited.
+-- Copyright (c) 2026 ZyvorAI Labs Private Limited.
 -- SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 -- Guided failed-disk replacement (docs/OSD_REPLACEMENT.md). active_slot is 1 while a replacement
 -- is running and NULL once it ends, so the unique constraint allows only one at a time.

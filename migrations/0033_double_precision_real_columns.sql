@@ -1,4 +1,4 @@
--- Copyright (c) 2027 ZyvorAI Labs Private Limited.
+-- Copyright (c) 2026 ZyvorAI Labs Private Limited.
 -- SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 -- No-op on SQLite: this migration's Postgres counterpart
 -- (migrations-postgres/0033_double_precision_real_columns.sql) widens several REAL columns from

@@ -51,7 +51,12 @@ check_file() {
   # Read a small head for speed.
   local head
   head="$(head -c 2048 "$f" 2>/dev/null || true)"
-  if ! grep -qF "$COPYRIGHT_NEEDLE" <<<"$head"; then
+  # Migrations keep the year they shipped with (see below).
+  local needle="$COPYRIGHT_NEEDLE"
+  case "$f" in
+    ./migrations/*|./migrations-postgres/*) needle='ZyvorAI Labs Private Limited' ;;
+  esac
+  if ! grep -qF "$needle" <<<"$head"; then
     missing+=("$f")
     return
   fi

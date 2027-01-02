@@ -1,4 +1,4 @@
--- Copyright (c) 2027 ZyvorAI Labs Private Limited.
+-- Copyright (c) 2026 ZyvorAI Labs Private Limited.
 -- SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 -- Review and publish of agent workspaces (docs/AGENT_SANDBOX.md). A submission is one sealed snapshot
 -- of a workspace with the decision made on it. Its row outlives the workspace, so the workspace's name,

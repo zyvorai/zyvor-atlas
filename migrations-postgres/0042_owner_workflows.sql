@@ -1,4 +1,4 @@
--- Copyright (c) 2027 ZyvorAI Labs Private Limited.
+-- Copyright (c) 2026 ZyvorAI Labs Private Limited.
 -- SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 -- Intent a product owner asked Atlas to record. Atlas does not call the product.
 CREATE TABLE IF NOT EXISTS owner_workflows (
