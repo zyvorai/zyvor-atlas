@@ -1,4 +1,4 @@
--- Copyright (c) 2027 ZyvorAI Labs Private Limited.
+-- Copyright (c) 2026 ZyvorAI Labs Private Limited.
 -- SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 -- Day-2 HA: a DB-backed leader lease so the periodic workers (monitor, scheduler, reconciler, …) run
 -- on exactly one replica. On single-replica SQLite this instance always holds it (no behaviour

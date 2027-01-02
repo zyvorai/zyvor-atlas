@@ -1,4 +1,4 @@
--- Copyright (c) 2027 ZyvorAI Labs Private Limited.
+-- Copyright (c) 2026 ZyvorAI Labs Private Limited.
 -- SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 -- One row per Ops Advisor run (`POST /ai/advisor`). The advisor still cannot execute a runbook;
 -- `GET /ai/advisor/findings` reads these rows back. `payload` is the evidence, actions and warnings

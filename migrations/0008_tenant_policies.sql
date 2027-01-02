@@ -1,4 +1,4 @@
--- Copyright (c) 2027 ZyvorAI Labs Private Limited.
+-- Copyright (c) 2026 ZyvorAI Labs Private Limited.
 -- SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 -- Per-tenant policy overrides (PDF §14): a tenant can remap an intent (e.g. "database") to a
 -- different StorageClass / access+volume mode than the built-in atlas-policy catalog. When a create

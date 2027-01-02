@@ -1,4 +1,4 @@
--- Copyright (c) 2027 ZyvorAI Labs Private Limited.
+-- Copyright (c) 2026 ZyvorAI Labs Private Limited.
 -- SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 -- Scheduled KV-cache cleanup (docs/AI_INFERENCE.md), opt-in per location and off by default.
 -- schedule_anchor_at is when the schedule was switched on or last claimed a run; '' = never.

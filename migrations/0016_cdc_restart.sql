@@ -1,4 +1,4 @@
--- Copyright (c) 2027 ZyvorAI Labs Private Limited.
+-- Copyright (c) 2026 ZyvorAI Labs Private Limited.
 -- SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 -- Day-2 DataBridge: CDC self-heal. Track how many times a stream's connectors have been restarted so
 -- the reconciler can auto-restart a stalled stream a bounded number of times before giving up (and

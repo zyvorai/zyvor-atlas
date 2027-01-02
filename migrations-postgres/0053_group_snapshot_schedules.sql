@@ -1,4 +1,4 @@
--- Copyright (c) 2027 ZyvorAI Labs Private Limited.
+-- Copyright (c) 2026 ZyvorAI Labs Private Limited.
 -- SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 -- Schedules for Kubernetes VolumeGroupSnapshots. Separate from snapshot_schedules, which belong to
 -- one Atlas volume; these select PVCs by label. The snapshots themselves are recorded only by

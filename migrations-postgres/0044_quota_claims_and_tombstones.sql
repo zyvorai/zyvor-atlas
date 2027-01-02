@@ -1,4 +1,4 @@
--- Copyright (c) 2027 ZyvorAI Labs Private Limited.
+-- Copyright (c) 2026 ZyvorAI Labs Private Limited.
 -- SPDX-License-Identifier: LicenseRef-Zyvor-Production-2.0
 -- Quota claims taken at admission time, so requests that are still in flight count against a
 -- tenant's quota; tombstones that stop a discovery pass from re-inserting a volume deleted while
